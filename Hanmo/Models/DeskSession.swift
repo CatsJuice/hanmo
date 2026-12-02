@@ -11,6 +11,8 @@ final class BrushState {
     var load: Float = 0
     /// 压感灵敏度 0…1：越高，越轻的力就能把笔按开。
     var sensitivity: Float = 0.35
+    /// 防抖强度 0…1：越高，笔迹越是慢半拍地跟着手走，手抖被抹平。
+    var stabilizer: Float = 0.25
     /// 笔上墨的色料强度（吸收率 × 浓度）
     var pigment = SIMD3<Float>(repeating: 2.4)
     /// 砚池里墨的色料强度
@@ -81,6 +83,10 @@ final class DeskSession: ObservableObject {
     @Published var pressure: Double {
         didSet { brushState.sensitivity = Float(pressure); persist() }
     }
+    /// 防抖强度 0…1
+    @Published var stabilizer: Double {
+        didSet { brushState.stabilizer = Float(stabilizer); persist() }
+    }
     /// Throttled copy of `brushState.load` for UI.
     @Published var loadDisplay: Double = 0
     /// Bumped when the water is changed, to wake the bowl.
@@ -100,7 +106,9 @@ final class DeskSession: ObservableObject {
             ink = InkSettings()
         }
         pressure = defaults.object(forKey: "pressure") as? Double ?? 0.35
+        stabilizer = defaults.object(forKey: "stabilizer") as? Double ?? 0.25
         brushState.sensitivity = Float(pressure)
+        brushState.stabilizer = Float(stabilizer)
         brushState.kind = brush
         brushState.scale = Float(brushScale)
         brushState.poolPigment = ink.pigment
@@ -128,6 +136,7 @@ final class DeskSession: ObservableObject {
         defaults.set(brush.id, forKey: "brush")
         defaults.set(brushScale, forKey: "brushScale")
         defaults.set(pressure, forKey: "pressure")
+        defaults.set(stabilizer, forKey: "stabilizer")
         if let data = try? JSONEncoder().encode(ink) { defaults.set(data, forKey: "ink") }
     }
 }

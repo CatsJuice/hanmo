@@ -188,8 +188,17 @@ struct Artwork: Identifiable, Codable, Hashable {
     /// Simulation texture size the saved ink layer was written at.
     var inkWidth: Int = 0
     var inkHeight: Int = 0
+    /// The folder this work is filed in; nil on the top level.
+    var folderID: UUID?
 
     var paper: PaperKind { PaperKind.find(paperID) }
+}
+
+/// A folder of works on the gallery's top level.
+struct WorkFolder: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var createdAt = Date()
 }
 
 /// Simulation resolution for a sheet of the given physical size.

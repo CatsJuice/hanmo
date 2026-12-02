@@ -1,54 +1,54 @@
 import SwiftUI
 
-/// 作品集：每件作品是一张摊在桌上的纸。
+/// 作品集：每件作品是一张摊在桌上的纸，可以收进文件夹。
 struct GalleryView: View {
     @EnvironmentObject private var store: ArtworkStore
+    /// Thumbnails report where they are, as the source of the zoom into the desk.
+    @ObservedObject var frames: ThumbnailFrames
     let onOpen: (Artwork) -> Void
 
     @State private var creating = false
+    @State private var created: Artwork?
     @State private var renaming: Artwork?
     @State private var newTitle = ""
     @State private var deleting: Artwork?
 
-    @AppStorage("deskMaterial") private var materialID = "walnut"
-    private var cream: Color { DeskMaterial.find(materialID).textColor }
+    /// The folder being looked into; nil on the top level.
+    @State private var folderID: UUID?
+    @State private var namingFolder = false
+    @State private var renamingFolder: WorkFolder?
+    @State private var folderName = ""
+    @State private var dropTarget: UUID?
+    @State private var dropOnBack = false
+
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
+    @State private var confirmingDelete = false
+
+    @CurrentDesk private var desk
+    private var cream: Color { desk.textColor }
+    private var scheme: ColorScheme { desk.isLight ? .light : .dark }
+
+    private var folder: WorkFolder? { store.folders.first { $0.id == folderID } }
+    private var shownWorks: [Artwork] { store.works(in: folder?.id) }
+    private var shownFolders: [WorkFolder] { folder == nil ? store.folders : [] }
 
     var body: some View {
         ZStack {
             WoodSurface().ignoresSafeArea()
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("翰墨")
-                        .font(.system(size: 40, weight: .bold, design: .serif))
-                        .foregroundStyle(cream)
-                    Text("\(store.works.count) 件作品")
-                        .font(.system(size: 14, design: .serif))
-                        .foregroundStyle(cream.opacity(0.55))
-                        .padding(.leading, 8)
-                    Spacer()
-                    Button {
-                        creating = true
-                    } label: {
-                        Label("铺纸", systemImage: "plus")
-                            .font(.system(size: 16, weight: .semibold, design: .serif))
-                            .padding(.horizontal, 18)
-                            .frame(height: 44)
-                            .background(Capsule().fill(cream))
-                            .foregroundStyle(DeskMaterial.find(materialID).isLight ? Color(red: 0.96, green: 0.94, blue: 0.9) : Color(red: 0.2, green: 0.12, blue: 0.07))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 36)
-                .padding(.top, 34)
-                .padding(.bottom, 12)
+                header
+                    .padding(.horizontal, 36)
+                    .padding(.top, 34)
+                    .padding(.bottom, 12)
 
-                if store.works.isEmpty {
+                if shownWorks.isEmpty && shownFolders.isEmpty {
                     VStack(spacing: 14) {
                         Spacer()
-                        Text("案上无纸")
+                        Text(folder == nil ? "案上无纸" : "文件夹是空的")
                             .font(.system(size: 26, weight: .semibold, design: .serif))
                             .foregroundStyle(cream.opacity(0.85))
-                        Text("点右上角「铺纸」，开始第一幅字。")
+                        Text(folder == nil ? "点右上角「铺纸」，开始第一幅字。" : "把作品拖到文件夹上，或在这里铺一张新纸。")
                             .font(.system(size: 15, design: .serif))
                             .foregroundStyle(cream.opacity(0.55))
                         Spacer()
@@ -57,19 +57,28 @@ struct GalleryView: View {
                 } else {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 34)], spacing: 38) {
-                            ForEach(store.works) { work in
-                                card(work)
-                            }
+                            ForEach(shownFolders) { folderCard($0) }
+                            ForEach(shownWorks) { card($0) }
                         }
                         .padding(36)
                     }
                 }
             }
         }
-        .sheet(isPresented: $creating) {
+        .statusBarHidden()
+        .sheet(isPresented: $creating, onDismiss: {
+            // The desk is presented over the gallery, so wait for this sheet to be gone.
+            if let work = created { onOpen(work) }
+            created = nil
+        }) {
             NewWorkSheet { work in
+                var work = work
+                if let id = folder?.id {
+                    work.folderID = id
+                    store.update(work)
+                }
+                created = work
                 creating = false
-                onOpen(work)
             }
         }
         .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -83,6 +92,19 @@ struct GalleryView: View {
             }
             Button("取消", role: .cancel) { renaming = nil }
         }
+        .alert(renamingFolder == nil ? "新建文件夹" : "重命名文件夹", isPresented: $namingFolder) {
+            TextField("文件夹名", text: $folderName)
+            Button("好") {
+                let name = folderName.trimmingCharacters(in: .whitespaces)
+                if let target = renamingFolder {
+                    if !name.isEmpty { store.renameFolder(target.id, to: name) }
+                } else {
+                    store.createFolder(name: name.isEmpty ? "文件夹 \(store.folders.count + 1)" : name)
+                }
+                renamingFolder = nil
+            }
+            Button("取消", role: .cancel) { renamingFolder = nil }
+        }
         .confirmationDialog("删除「\(deleting?.title ?? "")」？此操作无法撤销",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -94,38 +116,203 @@ struct GalleryView: View {
         }
     }
 
+    // MARK: Header
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if let folder {
+                // Also a drop target: dragging a work here takes it out of the folder.
+                DeskButton(symbol: "chevron.left", label: "返回作品集") { leaveFolder() }
+                    .scaleEffect(dropOnBack ? 1.25 : 1)
+                    .animation(.spring(duration: 0.25), value: dropOnBack)
+                    .dropDestination(for: String.self) { ids, _ in
+                        move(ids, to: nil)
+                    } isTargeted: { dropOnBack = $0 }
+                Text(folder.name)
+                    .font(.system(size: 34, weight: .bold, design: .serif))
+                    .foregroundStyle(cream)
+                    .lineLimit(1)
+            } else {
+                Text("翰墨")
+                    .font(.system(size: 40, weight: .bold, design: .serif))
+                    .foregroundStyle(cream)
+            }
+            Text(selecting ? "已选 \(selection.count) 件" : "\(shownWorks.count) 件作品")
+                .font(.system(size: 14, design: .serif))
+                .foregroundStyle(cream.opacity(0.55))
+                .padding(.leading, 8)
+            Spacer()
+            if selecting {
+                Menu {
+                    if folder != nil {
+                        Button {
+                            finish { store.move(selection, to: nil) }
+                        } label: {
+                            Label("移出文件夹", systemImage: "arrow.up.left")
+                        }
+                    }
+                    ForEach(store.folders.filter { $0.id != folder?.id }) { target in
+                        Button {
+                            finish { store.move(selection, to: target.id) }
+                        } label: {
+                            Label(target.name, systemImage: "folder")
+                        }
+                    }
+                    Button {
+                        let target = store.createFolder(name: "文件夹 \(store.folders.count + 1)")
+                        finish { store.move(selection, to: target.id) }
+                    } label: {
+                        Label("新建文件夹并移入", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    pill("移动", symbol: "folder")
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
+                .opacity(selection.isEmpty ? 0.45 : 1)
+                Button {
+                    confirmingDelete = true
+                } label: {
+                    pill("删除", symbol: "trash")
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
+                .opacity(selection.isEmpty ? 0.45 : 1)
+                .confirmationDialog("删除选中的 \(selection.count) 件作品？此操作无法撤销", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                    Button("删除", role: .destructive) { finish { store.delete(selection) } }
+                    Button("取消", role: .cancel) {}
+                }
+                Button {
+                    finish {}
+                } label: {
+                    pill("完成", symbol: "checkmark")
+                }
+                .buttonStyle(.plain)
+            } else {
+                if !shownWorks.isEmpty {
+                    Button {
+                        selecting = true
+                    } label: {
+                        pill("选择", symbol: "checkmark.circle")
+                    }
+                    .buttonStyle(.plain)
+                }
+                if folder == nil {
+                    Button {
+                        renamingFolder = nil
+                        folderName = ""
+                        namingFolder = true
+                    } label: {
+                        pill("文件夹", symbol: "folder.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    creating = true
+                } label: {
+                    pill("铺纸", symbol: "plus")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(minHeight: 48)
+    }
+
+    private func pill(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.system(size: 16, weight: .semibold, design: .serif))
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .foregroundStyle(.primary)
+            .contentShape(Capsule())
+            .deskGlass(in: Capsule())
+            .environment(\.colorScheme, scheme)
+    }
+
+    private func finish(_ action: () -> Void) {
+        withAnimation(.spring(duration: 0.35)) {
+            action()
+            selecting = false
+            selection = []
+        }
+    }
+
+    private func leaveFolder() {
+        withAnimation(.spring(duration: 0.35)) {
+            folderID = nil
+            selecting = false
+            selection = []
+        }
+    }
+
+    /// Moves dragged works (their ids as strings) into a folder, or out to the top level.
+    private func move(_ ids: [String], to target: UUID?) -> Bool {
+        let works = Set(ids.compactMap(UUID.init(uuidString:)))
+        guard !works.isEmpty else { return false }
+        withAnimation(.spring(duration: 0.35)) { store.move(works, to: target) }
+        return true
+    }
+
+    // MARK: Cards
+
+    private func thumbnail(_ work: Artwork) -> some View {
+        ZStack {
+            if let image = store.thumbnail(for: work) {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle()
+                    .fill(work.paper.tint.color)
+                    .aspectRatio(work.widthCM / work.heightCM, contentMode: .fit)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
     private func card(_ work: Artwork) -> some View {
-        Button {
-            onOpen(work)
-        } label: {
-            VStack(spacing: 12) {
-                ZStack {
-                    if let image = store.thumbnail(for: work) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                    } else {
-                        Rectangle()
-                            .fill(work.paper.tint.color)
-                            .aspectRatio(work.widthCM / work.heightCM, contentMode: .fit)
+        let selected = selection.contains(work.id)
+        return VStack(spacing: 12) {
+            thumbnail(work)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.rects[work.id] = $0 }
+                // The sheet itself is in flight to or from the desk.
+                .opacity(frames.flying == work.id ? 0 : 1)
+                .animation(nil, value: frames.flying)
+                .shadow(color: .black.opacity(0.2), radius: 3, x: 0, y: 2)
+                .overlay(alignment: .bottomTrailing) {
+                    if selecting {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 26, weight: .medium))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, selected ? Color.accentColor : Color.black.opacity(0.25))
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .padding(8)
                     }
                 }
-                .shadow(color: .black.opacity(0.55), radius: 8, x: 3, y: 6)
                 .frame(height: 210)
-                VStack(spacing: 3) {
-                    Text(work.title)
-                        .font(.system(size: 16, weight: .semibold, design: .serif))
-                        .foregroundStyle(cream)
-                        .lineLimit(1)
-                    Text("\(work.paper.name) · \(Int(work.widthCM))×\(Int(work.heightCM)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.system(size: 12))
-                        .foregroundStyle(cream.opacity(0.5))
-                        .lineLimit(1)
-                }
+            VStack(spacing: 3) {
+                Text(work.title)
+                    .font(.system(size: 16, weight: .semibold, design: .serif))
+                    .foregroundStyle(cream)
+                    .lineLimit(1)
+                Text("\(work.paper.name) · \(Int(work.widthCM))×\(Int(work.heightCM)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(cream.opacity(0.5))
+                    .lineLimit(1)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .opacity(selecting && !selected ? 0.75 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selecting {
+                if selected { selection.remove(work.id) } else { selection.insert(work.id) }
+            } else {
+                onOpen(work)
+            }
+        }
+        .draggable(work.id.uuidString) {
+            thumbnail(work).frame(width: 150)
+        }
         .contextMenu {
             Button {
                 newTitle = work.title
@@ -133,10 +320,133 @@ struct GalleryView: View {
             } label: {
                 Label("重命名", systemImage: "pencil")
             }
+            Button {
+                selecting = true
+                selection.insert(work.id)
+            } label: {
+                Label("选择", systemImage: "checkmark.circle")
+            }
+            if work.folderID != nil {
+                Button {
+                    _ = move([work.id.uuidString], to: nil)
+                } label: {
+                    Label("移出文件夹", systemImage: "arrow.up.left")
+                }
+            }
             Button(role: .destructive) {
                 deleting = work
             } label: {
                 Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    /// A folder standing on the desk: a tabbed back, the first sheets tucked in, and a frosted
+    /// glass front they show through. The front tips forward while something is dragged over it.
+    private func folderArt(_ inside: [Artwork], open: Bool) -> some View {
+        GeometryReader { geo in
+            let h = geo.size.height
+            let w = min(geo.size.width, h * 1.32)
+            let frontHeight = h * 0.82
+            // The same outline as the back, without the tab, so the corners sit on each other.
+            let front = FolderBack(tab: 0.4, tabHeight: 0, radius: 18)
+            let back = FolderBack(tab: 0.4, tabHeight: 22, radius: 18)
+            let sheets = Array(inside.prefix(3).reversed())
+            // The newest sheet in front, the others fanned out behind it.
+            let pile = ZStack(alignment: .bottom) {
+                ForEach(Array(sheets.enumerated()), id: \.element.id) { i, work in
+                    let k = CGFloat(sheets.count - 1 - i)
+                    let side: CGFloat = k == 1 ? -1 : 1
+                    thumbnail(work)
+                        .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                        .frame(width: w * 0.66, height: h * 0.62, alignment: .bottom)
+                        .rotationEffect(.degrees(Double(k == 0 ? 0 : side * 7)), anchor: .bottom)
+                        .offset(x: k == 0 ? 0 : side * w * 0.11, y: -h * (open ? 0.36 : 0.29) + k * 5)
+                }
+            }
+            .frame(width: w, height: h, alignment: .bottom)
+            ZStack(alignment: .bottom) {
+                back.fill(.regularMaterial)
+                    .overlay(back.fill(cream.opacity(0.10)))
+                    .overlay(back.stroke(cream.opacity(0.18), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.16), radius: 5, y: 3)
+                pile
+                // Frosted glass: what stands behind it, softened, under a milky sheen.
+                Color.clear
+                    .frame(width: w, height: h)
+                    // Nothing shows through the panel itself: everything behind it is redrawn
+                    // out of focus, so it stays frosted when the panel tips open.
+                    .background(RGB((desk.light.r + desk.dark.r) / 2, (desk.light.g + desk.dark.g) / 2, (desk.light.b + desk.dark.b) / 2).color)
+                    .overlay {
+                        ZStack(alignment: .bottom) {
+                            back.fill(cream.opacity(0.16))
+                            back.stroke(cream.opacity(0.3), lineWidth: 2)
+                            pile
+                        }
+                        .blur(radius: 4)
+                    }
+                    .overlay(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.08)], startPoint: .center, endPoint: .bottom))
+                    .mask(alignment: .bottom) { front.frame(height: frontHeight) }
+                    .overlay(alignment: .bottom) {
+                        front.stroke(LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.12)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                            .frame(height: frontHeight)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if inside.isEmpty {
+                            Image(systemName: "tray")
+                                .font(.system(size: 30, weight: .light))
+                                .foregroundStyle(cream.opacity(0.35))
+                                .frame(height: frontHeight)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.16), radius: 4, y: -1)
+                    .rotation3DEffect(.degrees(open ? -28 : 0), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.5)
+            }
+            .frame(width: w, height: h)
+            .frame(maxWidth: .infinity)
+            .environment(\.colorScheme, scheme)
+            .animation(.spring(duration: 0.35, bounce: 0.25), value: open)
+        }
+    }
+
+    private func folderCard(_ item: WorkFolder) -> some View {
+        let inside = store.works(in: item.id)
+        let targeted = dropTarget == item.id
+        return VStack(spacing: 12) {
+            folderArt(inside, open: targeted || ProcessInfo.processInfo.arguments.contains("-folderOpen"))
+                .frame(height: 210)
+                .scaleEffect(targeted ? 1.04 : 1)
+                .animation(.spring(duration: 0.25), value: targeted)
+            VStack(spacing: 3) {
+                Text(item.name)
+                    .font(.system(size: 16, weight: .semibold, design: .serif))
+                    .foregroundStyle(cream)
+                    .lineLimit(1)
+                Text("\(inside.count) 件作品")
+                    .font(.system(size: 12))
+                    .foregroundStyle(cream.opacity(0.5))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !selecting else { return }
+            withAnimation(.spring(duration: 0.35)) { folderID = item.id }
+        }
+        .dropDestination(for: String.self) { ids, _ in
+            move(ids, to: item.id)
+        } isTargeted: { dropTarget = $0 ? item.id : (dropTarget == item.id ? nil : dropTarget) }
+        .contextMenu {
+            Button {
+                renamingFolder = item
+                folderName = item.name
+                namingFolder = true
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                withAnimation(.spring(duration: 0.35)) { store.deleteFolder(item.id) }
+            } label: {
+                Label("删除文件夹（作品移回首页）", systemImage: "trash")
             }
         }
     }
@@ -186,5 +496,35 @@ struct NewWorkSheet: View {
                 }
             }
         }
+    }
+}
+
+/// The back of a folder: a rounded board with a tab at the top left.
+private struct FolderBack: Shape {
+    /// Width of the tab as a fraction of the whole.
+    var tab: CGFloat
+    var tabHeight: CGFloat
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = radius
+        let tw = rect.width * tab
+        let top = rect.minY + tabHeight
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX + tw - r, y: rect.minY))
+        // The tab slopes down to the board's top edge.
+        p.addCurve(to: CGPoint(x: rect.minX + tw + tabHeight, y: top),
+                   control1: CGPoint(x: rect.minX + tw, y: rect.minY),
+                   control2: CGPoint(x: rect.minX + tw + tabHeight * 0.4, y: top))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: top))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: top + r), control: CGPoint(x: rect.maxX, y: top))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
     }
 }

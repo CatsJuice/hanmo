@@ -5,15 +5,16 @@ struct DeskView: View {
     @EnvironmentObject private var store: ArtworkStore
     @Environment(\.scenePhase) private var scenePhase
     @State var artwork: Artwork
+    /// Where the canvas sits on screen, for the zoom out of and back into the gallery.
+    var onCanvasFrame: (CGRect) -> Void = { _ in }
     let onClose: () -> Void
 
     @StateObject private var session = DeskSession()
-    @AppStorage("deskMaterial") private var materialID = "walnut"
-    private var desk: DeskMaterial { DeskMaterial.find(materialID) }
+    @CurrentDesk private var desk
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk
+        case brush, ink, paper, desk, pen
         var id: Self { self }
     }
     @State private var panel: Panel?
@@ -27,49 +28,20 @@ struct DeskView: View {
         GeometryReader { geo in
             let landscape = geo.size.width >= geo.size.height
             let pad: CGFloat = 12
+            // One layout for both orientations, so turning the iPad moves the sheet instead of
+            // building a new, blank one.
+            let stack = landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             ZStack {
-                WoodSurface().ignoresSafeArea()
-                if landscape {
-                    let column = min(250, max(208, geo.size.width * 0.18))
-                    HStack(spacing: 14) {
-                        sheet
-                        VStack(spacing: 10) {
-                            toolbar
-                            title
-                            inkstone(side: min(column, geo.size.height * 0.3))
-                            LoadGauge(load: session.loadDisplay, color: inkColor)
-                                .padding(.horizontal, 6)
-                            sideRow(width: column)
-                            Spacer(minLength: 0)
-                            brushDock
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .padding(.trailing, -pad)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(width: column)
-                    }
-                    .padding(pad)
-                } else {
-                    VStack(spacing: 12) {
-                        sheet
-                        HStack(alignment: .center, spacing: 14) {
-                            inkstone(side: 230)
-                            VStack(spacing: 10) {
-                                toolbar
-                                title
-                                LoadGauge(load: session.loadDisplay, color: inkColor)
-                                sideRow(width: 260)
-                            }
-                            .frame(maxWidth: 260)
-                            Spacer(minLength: 0)
-                            brushDock.padding(.trailing, -pad)
-                        }
-                        .frame(height: 290)
-                    }
-                    .padding(pad)
+                WoodSurface()
+                // The sheet runs edge to edge; the header floats over it rather than taking
+                // room from it.
+                stack {
+                    sheet
+                    dock(landscape: landscape, size: geo.size)
                 }
             }
         }
+        .ignoresSafeArea()
         .task { open() }
         .onChange(of: artwork.paperID) { _, _ in
             canvas.setPaper(artwork.paper)
@@ -85,23 +57,39 @@ struct DeskView: View {
             if phase != .active { save() }
         }
         .persistentSystemOverlays(.hidden)
+        .statusBarHidden()
     }
 
     // MARK: Pieces
 
-    private var toolbar: some View {
-        HStack(spacing: 0) {
+    /// Back, history, export, new sheet and desk, top left, over a blur that fades out into the sheet.
+    private var header: some View {
+        HStack(spacing: 8) {
             DeskButton(symbol: "chevron.left", label: "返回作品集") {
                 save()
                 onClose()
             }
-            Spacer(minLength: 4)
             DeskButton(symbol: "arrow.uturn.backward", label: "撤销", enabled: canvas.canUndo) {
                 canvas.undo()
                 markDirty()
             }
-            Spacer(minLength: 4)
-            DeskButton(symbol: "doc", label: "换一张新纸") { confirmingClear = true }
+            DeskButton(symbol: "arrow.uturn.forward", label: "重做", enabled: canvas.canRedo) {
+                canvas.redo()
+                markDirty()
+            }
+            ShareLink(item: SheetPicture(canvas: canvas, title: artwork.title, guides: true), preview: sharePreview) {
+                DeskGlyph(symbol: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("分享或保存图片")
+            .contextMenu {
+                if artwork.guide.style != .none {
+                    ShareLink(item: SheetPicture(canvas: canvas, title: artwork.title, guides: false), preview: sharePreview) {
+                        Label("分享图片（不含格线）", systemImage: "square.and.arrow.up.on.square")
+                    }
+                }
+            }
+            DeskButton(symbol: "doc.badge.plus", label: "换一张新纸") { confirmingClear = true }
                 .confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $confirmingClear, titleVisibility: .visible) {
                     Button("换新纸", role: .destructive) {
                         canvas.clear()
@@ -109,94 +97,125 @@ struct DeskView: View {
                     }
                     Button("取消", role: .cancel) {}
                 }
-            Spacer(minLength: 4)
-            DeskButton(symbol: "square.stack.3d.down.right", label: "书桌：桌面材质、毛毡颜色") { panel = .desk }
-                .popover(isPresented: panelBinding(.desk)) { DeskPanel().presentationBackground(.thickMaterial) }
+            DeskButton(symbol: "square.stack.3d.down.right", label: "书桌：桌面材质") { panel = .desk }
+                .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
+            DeskButton(symbol: "pencil.tip", label: "笔：压感灵敏度、防抖") { panel = .pen }
+                .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+            title.padding(.leading, 6)
+            Spacer(minLength: 12)
+            if canvas.isZoomed {
+                DeskButton(symbol: "arrow.down.right.and.arrow.up.left", label: "还原缩放") { canvas.resetZoom() }
+            }
         }
-        .frame(height: 44)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .background(alignment: .top) {
+            // Progressive blur: full strength under the buttons, gone by the bottom edge.
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.35),
+                                             .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                .frame(height: 104)
+                .allowsHitTesting(false)
+                .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        }
+    }
+
+    private var sharePreview: SharePreview<Image, Never> {
+        SharePreview(artwork.title, image: store.thumbnail(for: artwork).map(Image.init(uiImage:)) ?? Image(systemName: "photo"))
     }
 
     private var title: some View {
         TextField("作品名", text: $artwork.title)
-            .font(.system(size: 16, weight: .semibold, design: .serif))
-            .multilineTextAlignment(.center)
+            .font(.system(size: 18, weight: .semibold, design: .serif))
             .foregroundStyle(desk.textColor)
             .tint(desk.textColor)
             .shadow(color: desk.textShadow, radius: 1, y: 1)
-            .frame(height: 24)
+            .frame(maxWidth: 320, alignment: .leading)
+            .frame(height: 44)
     }
 
     private var sheet: some View {
-        ZStack(alignment: .topTrailing) {
-            FeltMat()
-            PaperCanvas(controller: canvas, brush: session.brushState)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
-            if canvas.isZoomed {
-                DeskButton(symbol: "arrow.down.right.and.arrow.up.left", label: "还原缩放") { canvas.resetZoom() }
-                    .padding(8)
-            }
-        }
+        PaperCanvas(controller: canvas, brush: session.brushState)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onCanvasFrame($0) }
+            .overlay(alignment: .top) { header }
     }
 
-    /// 砚台
+    /// A small glass button sitting on the rim of a bowl.
+    private func rimButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.9))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+                .deskGlass(in: Circle())
+        }
+        .buttonStyle(.plain)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .accessibilityLabel(label)
+    }
+
+    /// 砚台，右下角换墨色。
     private func inkstone(side: CGFloat) -> some View {
         InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush)
             .frame(width: side, height: side)
-    }
-
-    /// 墨锭
-    private var inkStick: some View {
-        Button {
-            panel = .ink
-        } label: {
-            VStack(spacing: 5) {
-                InkStick(color: inkColor).frame(width: 26, height: 64)
-                DeskLabel(text: "墨")
+            .overlay(alignment: .bottomTrailing) {
+                rimButton("paintpalette", label: "墨：颜色、浓淡、风干速度") { panel = .ink }
+                    .popover(isPresented: panelBinding(.ink)) { InkPanel(session: session).panelBackground() }
+                    .offset(x: 4, y: 4)
             }
-            .frame(minWidth: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("墨：颜色、浓淡、风干速度")
-        .popover(isPresented: panelBinding(.ink)) { InkPanel(session: session).presentationBackground(.thickMaterial) }
     }
 
-    /// 清水盂：把笔伸进去涮动洗笔，水浑了点「换水」。
+    /// 清水盂：把笔伸进去涮动洗笔，水浑了点右下角换水。
     private func waterBowl(side: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush, water: true, epoch: session.waterEpoch)
-                .frame(width: side, height: side)
-            Button {
-                session.changeWater()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10, weight: .semibold))
-                    DeskLabel(text: "换清水")
-                }
-                .foregroundStyle(desk.textColor.opacity(0.65))
-                .frame(minWidth: 80, minHeight: 30)
-                .contentShape(Rectangle())
+        InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush, water: true, epoch: session.waterEpoch)
+            .frame(width: side, height: side)
+            .overlay(alignment: .bottomTrailing) {
+                rimButton("arrow.triangle.2.circlepath", label: "换一盂清水") { session.changeWater() }
+                    .offset(x: 4, y: 4)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("换一盂清水")
-        }
     }
 
-    /// 清水、墨锭、纸
-    private func sideRow(width: CGFloat) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            waterBowl(side: min(150, width * 0.58))
-            VStack(spacing: 8) {
-                inkStick
-                paperCorner.frame(height: 62)
+    /// The tools, on a floating glass dock: down the right in landscape, along the bottom in
+    /// portrait. Inkstone and water bowl are the same size; the paper settings come last.
+    private func dock(landscape: Bool, size: CGSize) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        let stack = landscape ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
+        let bowl: CGFloat = landscape ? min(176, size.height * 0.165) : min(170, size.width * 0.17)
+        return stack {
+            inkstone(side: bowl)
+            waterBowl(side: bowl)
+            LoadGauge(load: session.loadDisplay, color: inkColor)
+                .frame(width: landscape ? nil : 170)
+                .padding(.top, landscape ? 6 : 0)
+            Spacer(minLength: 0)
+            if landscape {
+                brushDock
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, -14)
+            } else {
+                // Only the heads, as in landscape; the handles are cut off at the frame.
+                brushDock
+                    .frame(width: 260, alignment: .leading)
+                    .clipped()
             }
-            .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+            paperCorner(landscape: landscape).frame(width: landscape ? bowl : nil, height: landscape ? nil : bowl + 30)
         }
+        .padding(14)
+        .frame(width: landscape ? bowl + 52 : nil, height: landscape ? nil : bowl + 64)
+        .frame(maxWidth: landscape ? nil : size.width - 24)
+        .clipShape(shape)
+        .deskClearGlass(in: shape)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .padding(landscape ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 12) : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
     }
 
     private var brushDock: some View {
         // Bigger brushes where the screen has the room.
-        let dockScale: CGFloat = UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.4 : 1.15
+        let dockScale: CGFloat = UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
         return BrushDock(session: session, scale: dockScale) { kind in
             if session.brush.id == kind.id {
                 panel = .brush
@@ -204,15 +223,18 @@ struct DeskView: View {
                 session.brush = kind
             }
         }
-        .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).presentationBackground(.thickMaterial) }
+        .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
     }
 
-    private var paperCorner: some View {
+    private func paperCorner(landscape: Bool) -> some View {
         Button {
             panel = .paper
         } label: {
             VStack(spacing: 4) {
+                // A sheet in the proportions of writing paper: lying across the upright dock,
+                // standing in the one along the bottom.
                 PaperStack(paper: artwork.paper)
+                    .aspectRatio(landscape ? 2.0.squareRoot() : 1 / 2.0.squareRoot(), contentMode: .fit)
                 DeskLabel(text: "\(Int(artwork.widthCM))×\(Int(artwork.heightCM))")
             }
             .contentShape(Rectangle())
@@ -227,7 +249,7 @@ struct DeskView: View {
                 panel = nil
                 markDirty()
             }
-            .presentationBackground(.thickMaterial)
+            .panelBackground()
         }
     }
 
@@ -241,7 +263,7 @@ struct DeskView: View {
         canvas.setPaper(artwork.paper)
         canvas.setGuide(artwork.guide)
         canvas.setEvaporation(session.ink.evaporation)
-        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork))
+        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork), fine: store.loadFine(for: artwork))
         canvas.onStrokeEnd = { markDirty() }
         if ProcessInfo.processInfo.arguments.contains("-demo") { canvas.view?.runDemo() }
     }
@@ -264,6 +286,6 @@ struct DeskView: View {
         dirty = false
         artwork.inkWidth = export.width
         artwork.inkHeight = export.height
-        store.saveInk(export.ink, thumbnail: export.thumbnail, for: artwork)
+        store.saveInk(export.ink, fine: export.fine, thumbnail: export.thumbnail, for: artwork)
     }
 }

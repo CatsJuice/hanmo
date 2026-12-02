@@ -4,11 +4,11 @@ import SwiftUI
 
 /// The desk top, in whichever material is chosen (or a given one, for swatches).
 struct WoodSurface: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @CurrentDesk private var current
     var material: DeskMaterial?
 
     var body: some View {
-        let m = material ?? DeskMaterial.find(materialID)
+        let m = material ?? current
         GeometryReader { geo in
             Rectangle()
                 .fill(m.dark.color)
@@ -39,10 +39,9 @@ struct FeltMat: View {
 }
 
 struct DeskLabel: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @CurrentDesk private var desk
     let text: String
     var body: some View {
-        let desk = DeskMaterial.find(materialID)
         Text(text)
             .font(.system(size: 11, weight: .medium, design: .serif))
             .tracking(2)
@@ -224,7 +223,7 @@ struct BrushHead: View {
 /// The brushes, laid so that only their heads reach in from the edge of the screen. The one in
 /// use is drawn further out.
 struct BrushDock: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @CurrentDesk private var desk
     @ObservedObject var session: DeskSession
     var scale: CGFloat = 1.4
     let onPick: (BrushKind) -> Void
@@ -232,8 +231,7 @@ struct BrushDock: View {
     private var slide: CGFloat { 46 * scale }
 
     var body: some View {
-        let desk = DeskMaterial.find(materialID)
-        return VStack(alignment: .trailing, spacing: 6 * scale) {
+        VStack(alignment: .trailing, spacing: 6 * scale) {
             ForEach(BrushKind.presets) { kind in
                 let selected = kind.id == session.brush.id
                 let m = BrushHead.metrics(kind, scale: scale)
@@ -279,15 +277,16 @@ struct PaperStack: View {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(paper.tint.color)
                     .brightness(-0.05 + Double(i) * 0.012)
-                    .shadow(color: .black.opacity(0.4), radius: 1.5, x: 1, y: 1.5)
-                    .rotationEffect(.degrees([-2.5, 1.6, -0.9, 0.7, 0][i]))
-                    .offset(x: CGFloat([-3, 2, -1, 1, 0][i]), y: CGFloat(4 - i))
+                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(.black.opacity(0.07), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.12), radius: 1.5, x: 0, y: 1)
+                    .rotationEffect(.degrees([-8, 6, -4, 3, 0][i]))
+                    .offset(x: CGFloat([-7, 7, -4, 4, 0][i]), y: CGFloat([6, -5, 5, -3, 0][i]))
             }
             Text(paper.name)
                 .font(.system(size: 13, weight: .medium, design: .serif))
                 .foregroundStyle(paper.flecks > 0 ? Color(red: 0.95, green: 0.8, blue: 0.4) : Color.black.opacity(0.42))
         }
-        .padding(8)
+        .padding(16)
     }
 }
 
@@ -297,11 +296,12 @@ struct PaperStack: View {
 struct InkStick: View {
     let color: Color
 
+    /// Lying on its side: the maker's name along it, a seal of the ink's colour at the end.
     var body: some View {
         RoundedRectangle(cornerRadius: 4)
-            .fill(LinearGradient(colors: [Color(white: 0.2), Color(white: 0.05), Color(white: 0.11)], startPoint: .leading, endPoint: .trailing))
+            .fill(LinearGradient(colors: [Color(white: 0.2), Color(white: 0.05), Color(white: 0.11)], startPoint: .top, endPoint: .bottom))
             .overlay(
-                VStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("翰").font(.system(size: 13, weight: .bold, design: .serif))
                     Text("墨").font(.system(size: 13, weight: .bold, design: .serif))
                     Spacer(minLength: 2)
@@ -311,15 +311,15 @@ struct InkStick: View {
                         .frame(width: 16, height: 16)
                 }
                 .foregroundStyle(Color(red: 0.86, green: 0.71, blue: 0.36))
-                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
             )
-            .shadow(color: .black.opacity(0.6), radius: 4, x: 3, y: 5)
+            .shadow(color: .black.opacity(0.45), radius: 3, x: 2, y: 3)
     }
 }
 
 /// How much ink the brush is carrying.
 struct LoadGauge: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @CurrentDesk private var desk
     let load: Double
     let color: Color
 
@@ -328,7 +328,7 @@ struct LoadGauge: View {
             DeskLabel(text: "含墨")
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(DeskMaterial.find(materialID).textColor.opacity(0.2))
+                    Capsule().fill(desk.textColor.opacity(0.2))
                     Capsule()
                         .fill(color)
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
@@ -340,30 +340,47 @@ struct LoadGauge: View {
                         .offset(x: geo.size.width * 0.8)
                 }
             }
-            .frame(height: 7)
+            .frame(height: 12)
         }
     }
 }
 
 struct DeskButton: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @CurrentDesk private var desk
     let symbol: String
     let label: String
     var enabled = true
     let action: () -> Void
 
     var body: some View {
-        let desk = DeskMaterial.find(materialID)
-        return Button(action: action) {
+        Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(desk.textColor.opacity(enabled ? 0.9 : 0.28))
+                .foregroundStyle(.primary.opacity(enabled ? 0.9 : 0.3))
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(Color.black.opacity(desk.isLight ? 0.07 : 0.32)))
                 .contentShape(Circle())
+                .deskGlass(in: Circle(), interactive: enabled)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        // Glass picks its tone from the colour scheme: dark glass on a dark desk.
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .accessibilityLabel(label)
+    }
+}
+
+/// The look of a `DeskButton`, for controls that are not plain buttons (a share link, a menu).
+struct DeskGlyph: View {
+    @CurrentDesk private var desk
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.primary.opacity(0.9))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .deskGlass(in: Circle())
+            .environment(\.colorScheme, desk.isLight ? .light : .dark)
     }
 }

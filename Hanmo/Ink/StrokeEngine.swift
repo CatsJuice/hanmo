@@ -31,6 +31,8 @@ final class StrokeEngine {
     private(set) var boundsMax = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
 
     private var root = SIMD2<Float>()
+    /// Where the hand is taken to be: the Pencil's position with its tremor smoothed away.
+    private var aim = SIMD2<Float>()
     private var tip = SIMD2<Float>()
     private var width: Float = 1
     private var press: Float = 0
@@ -94,6 +96,7 @@ final class StrokeEngine {
         lastSample = s
         isPencil = s.isPencil
         root = s.position
+        aim = s.position
         tip = s.position
         lastTime = s.time
         startTime = s.time
@@ -113,8 +116,12 @@ final class StrokeEngine {
         lastTime = s.time
 
         // Drag of the hairs on the paper: rough paper and soft brushes trail the hand more.
+        // Stabiliser: follow the hand through a low-pass filter, up to about a tenth of a
+        // second behind at full strength. Quick wobbles cancel out; the line's course stays.
+        let steady = brush.stabilizer * brush.stabilizer * 0.11
+        aim = steady > 0.0005 ? aim + (s.position - aim) * (1 - exp(-dt / steady)) : s.position
         let tau = 0.004 + 0.03 * Float(paper.friction) * (0.5 + softness)
-        let newRoot = root + (s.position - root) * (1 - exp(-dt / tau))
+        let newRoot = root + (aim - root) * (1 - exp(-dt / tau))
 
         press += (targetPress(s) - press) * (1 - exp(-dt / 0.028))
         let tiltAmount = tilt(s)
@@ -182,6 +189,15 @@ final class StrokeEngine {
 
     func end() {
         guard isActive else { return }
+        // The stabiliser runs behind the hand: let the line arrive where the Pencil left.
+        if var held = lastSample, isPencil, simd_distance(aim, held.position) > 1.5 {
+            for _ in 0..<10 where simd_distance(aim, held.position) > 0.75 {
+                held.time = lastTime + 1.0 / 120.0
+                // Lifting off: the pressure is on its way to nothing.
+                held.force *= 0.8
+                move(held)
+            }
+        }
         // A finger cannot ease off pressure, so finish the stroke with a short taper.
         if !isPencil, speed > pxPerCM * 2 {
             var w = width
@@ -210,10 +226,16 @@ final class StrokeEngine {
 
     private var speedN: Float { min(1.5, speed / (pxPerCM * 60)) }
 
-    /// 0 = every hair wet, towards 1 = only a few hairs and the high points of the paper take ink.
+    /// 0 = every hair wet, 1 = only the wettest hairs still leave their tracks, beyond 1 the
+    /// last of them give out. How much ink is left decides it; speed only pushes a brush that is
+    /// already running low further along, so a fast stroke and a slow one differ in degree.
     private var currentDryness: Float {
         let load = brush.load
-        return min(0.9, max(0, 0.86 - 2.6 * load + 0.42 * speedN * (1.3 - load) + Float(paper.grain - 0.5) * 0.3))
+        let empty = min(1, max(0, (0.5 - load) / 0.5))
+        let base = 0.78 * pow(empty, 1.4)
+        let hurry = speedN * (0.1 + 0.3 * empty)
+        let last = 0.35 * (1 - min(1, load / 0.04))
+        return min(1.35, max(0, base + hurry + Float(paper.grain - 0.5) * 0.2 + last))
     }
 
     /// Footprint of the moving brush. Wherever a wet hair touches, the paper takes on ink to the
@@ -223,12 +245,13 @@ final class StrokeEngine {
         guard load > 0.003 else { return }
         let absorb = Float(paper.absorbency)
         let thin = min(1.35, max(0.9, 1.35 - 0.15 * simd_reduce_max(brush.pigment)))
-        let pigment = 2.6 * min(1, 0.35 + load / 0.2)
+        // The tone holds while there is ink to spare, then greys a little as the hairs dry out.
+        let pigment = 2.6 * (0.55 + 0.45 * min(1, load / 0.3))
         // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
         let water = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin / (1 + 0.5 * speedN)
         stamps.append(instance(root: r, tip: tp, width: w, pigment: pigment, water: water))
         // A dry brush only touches here and there, so it gives up its last ink slowly.
-        let touching = max(0.3, 1 - currentDryness)
+        let touching = max(0.2, 1 - 0.8 * currentDryness)
         consume(area: stepLength * w * (0.45 + 1.1 * load) * touching)
     }
 

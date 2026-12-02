@@ -32,6 +32,42 @@ private struct ChoiceChip: View {
     }
 }
 
+// MARK: - Pencil
+
+/// How the Pencil is read: pressure response and stabilising. Kept between launches.
+struct PenPanel: View {
+    @ObservedObject var session: DeskSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            PanelSection(title: "压感灵敏度") {
+                HStack {
+                    Text("沉稳").font(.system(size: 13, design: .serif))
+                    Slider(value: $session.pressure, in: 0...1)
+                    Text("灵敏").font(.system(size: 13, design: .serif))
+                }
+                Text("越灵敏，越轻的力就能把笔按开；偏沉稳时要用力才会写粗。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            PanelSection(title: "防抖强度") {
+                HStack {
+                    Text("关").font(.system(size: 13, design: .serif))
+                    Slider(value: $session.stabilizer, in: 0...1)
+                    Text("强").font(.system(size: 13, design: .serif))
+                }
+                Text("越强，线条越平滑、手抖越不明显，但笔迹会略微慢于手；写小字或快速转折时宜调低。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+}
+
 // MARK: - 笔
 
 struct BrushPanel: View {
@@ -70,17 +106,6 @@ struct BrushPanel: View {
                     Slider(value: $session.brushScale, in: 0.5...1.8)
                     Circle().fill(.primary).frame(width: 15, height: 15)
                 }
-            }
-            PanelSection(title: "压感") {
-                HStack {
-                    Text("沉稳").font(.system(size: 13, design: .serif))
-                    Slider(value: $session.pressure, in: 0...1)
-                    Text("灵敏").font(.system(size: 13, design: .serif))
-                }
-                Text("越灵敏，越轻的力就能把笔按开；偏沉稳时要用力才会写粗。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("用力下压笔画变粗；放倒 Pencil 可出侧锋；行笔快、墨少时出飞白。")
                 .font(.system(size: 12))
@@ -280,9 +305,8 @@ struct PaperPanel: View {
 // MARK: - 书桌
 
 struct DeskPanel: View {
-    @AppStorage("deskMaterial") private var materialID = "walnut"
-    @AppStorage("feltColor") private var feltID = "slate"
-
+    @AppStorage("deskMaterial") private var materialID = DeskMaterial.automaticID
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PanelSection(title: "桌面") {
@@ -293,33 +317,12 @@ struct DeskPanel: View {
                             materialID = material.id
                         } label: {
                             VStack(spacing: 5) {
-                                WoodSurface(material: material)
+                                WoodSurface(material: DeskMaterial.find(material.id, dark: scheme == .dark))
                                     .frame(height: 62)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.12), lineWidth: selected ? 2.5 : 1))
                                 Text(material.name).font(.system(size: 12, weight: selected ? .semibold : .regular, design: .serif))
                             }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            PanelSection(title: "毛毡") {
-                HStack(spacing: 0) {
-                    ForEach(FeltColor.presets) { felt in
-                        let selected = felt.id == feltID
-                        Button {
-                            feltID = felt.id
-                        } label: {
-                            VStack(spacing: 5) {
-                                Circle()
-                                    .fill(felt.rgb.color)
-                                    .frame(width: 30, height: 30)
-                                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.15), lineWidth: selected ? 2.5 : 1).padding(-4))
-                                Text(felt.name).font(.system(size: 11, design: .serif))
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 60)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

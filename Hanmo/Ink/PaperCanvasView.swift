@@ -7,21 +7,32 @@ import simd
 final class CanvasController: ObservableObject {
     fileprivate(set) weak var view: PaperCanvasView?
     @Published var canUndo = false
+    @Published var canRedo = false
     @Published var isZoomed = false
     var onStrokeEnd: (() -> Void)?
 
     func undo() { view?.undo() }
+    func redo() { view?.redo() }
     func clear() { view?.clearSheet() }
     func resetZoom() { view?.resetZoom(animated: true) }
     func setPaper(_ paper: PaperKind) { view?.setPaper(paper) }
     func setGuide(_ guide: GuideConfig) { view?.setGuide(guide) }
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
-    func layOut(widthCM: Double, heightCM: Double, ink: Data?) { view?.layOut(widthCM: widthCM, heightCM: heightCM, ink: ink) }
+    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil) {
+        view?.layOut(widthCM: widthCM, heightCM: heightCM, ink: ink, fine: fine)
+    }
 
-    /// Settled ink layer plus a thumbnail, for saving.
-    func export() -> (ink: Data, width: Int, height: Int, thumbnail: UIImage?)? {
-        guard let renderer = view?.renderer, let ink = renderer.inkData() else { return nil }
-        return (ink, renderer.width, renderer.height, renderer.image(maxSide: 900))
+    /// Settled ink layers plus a thumbnail, for saving.
+    func export() -> (ink: Data, fine: Data?, width: Int, height: Int, thumbnail: UIImage?)? {
+        guard let view, let renderer = view.renderer, let ink = renderer.inkData() else { return nil }
+        let fine = renderer.fineData()
+        view.syncHistory()
+        return (ink, fine, renderer.width, renderer.height, renderer.image(maxSide: 900))
+    }
+
+    /// The sheet as a picture at the full resolution it was written in.
+    func picture(guides: Bool) -> UIImage? {
+        view?.renderer?.image(maxSide: 6000, guides: guides)
     }
 }
 
@@ -53,6 +64,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var lastFrame: CFTimeInterval = 0
     private var lastActivity: CFTimeInterval = 0
     private var lastPinchPoint: CGPoint = .zero
+    /// The finished picture, kept between frames so that only what changed is drawn again.
+    private var cache: MTLTexture?
+    private var needsFull = true
+    private var drawnHover = SIMD4<Float>(repeating: 0)
+    private var frameCount = 0
 
     init(brush: BrushState) {
         engine = StrokeEngine(brush: brush)
@@ -64,19 +80,31 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         isOpaque = false
         backgroundColor = .clear
-        framebufferOnly = true
+        // The cached picture is copied straight into the drawable.
+        framebufferOnly = false
         preferredFramesPerSecond = 120
         isMultipleTouchEnabled = true
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.delegate = self
         addGestureRecognizer(pinch)
 
-        let reset = UITapGestureRecognizer(target: self, action: #selector(handleReset))
-        reset.numberOfTouchesRequired = 2
-        reset.numberOfTapsRequired = 2
-        reset.allowedTouchTypes = pinch.allowedTouchTypes
-        addGestureRecognizer(reset)
+        // Two fingers also slide the sheet about, with or without pinching.
+        let slide = UIPanGestureRecognizer(target: self, action: #selector(handleSlide(_:)))
+        slide.minimumNumberOfTouches = 2
+        slide.maximumNumberOfTouches = 2
+        slide.allowedTouchTypes = pinch.allowedTouchTypes
+        slide.delegate = self
+        addGestureRecognizer(slide)
+
+        // Two fingers tapped together take the last stroke back; three bring it back.
+        for (fingers, action) in [(2, #selector(handleUndoTap)), (3, #selector(handleRedoTap))] {
+            let tap = UITapGestureRecognizer(target: self, action: action)
+            tap.numberOfTouchesRequired = fingers
+            tap.allowedTouchTypes = pinch.allowedTouchTypes
+            addGestureRecognizer(tap)
+        }
 
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
@@ -86,11 +114,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     // MARK: Sheet configuration
 
-    func layOut(widthCM: Double, heightCM: Double, ink: Data?) {
+    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil) {
         guard let renderer else { return }
         let size = simulationSize(widthCM: widthCM, heightCM: heightCM)
-        renderer.resize(width: size.width, height: size.height)
+        // An iPad shows 132 points to the inch: at life size a centimetre is this many pixels.
+        let screenPxPerCM = 132.0 * Double(UIScreen.main.nativeScale) / 2.54
+        renderer.resize(width: size.width, height: size.height, detail: Float(screenPxPerCM / size.pxPerCM))
         if let ink { renderer.loadInk(ink) }
+        if let fine { renderer.loadFine(fine) }
         engine.pxPerCM = Float(size.pxPerCM)
         zoom = 1
         pan = .zero
@@ -117,6 +148,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         wake()
     }
 
+    func redo() {
+        renderer?.redo(now: CACurrentMediaTime())
+        syncController()
+        wake()
+    }
+
+    func syncHistory() { syncController() }
+
     func clearSheet() {
         renderer?.beginUndoStep(wholeSheet: true)
         renderer?.clear()
@@ -126,6 +165,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     private func syncController() {
         controller?.canUndo = renderer?.canUndo ?? false
+        controller?.canRedo = renderer?.canRedo ?? false
         controller?.isZoomed = abs(zoom - 1) > 0.01 || pan != .zero
     }
 
@@ -133,7 +173,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func runDemo() {
         guard let renderer, renderer.width > 0 else { return }
         renderer.clear()
-        demo = DemoPlayer(strokes: DemoStroke.suite, renderer: renderer, sheetSize: SIMD2(Float(renderer.width), Float(renderer.height)))
+        demo = DemoPlayer(strokes: ProcessInfo.processInfo.arguments.contains("-demoDry") ? DemoStroke.drySuite : DemoStroke.suite, renderer: renderer, sheetSize: SIMD2(Float(renderer.width), Float(renderer.height)))
         wake()
     }
 
@@ -174,7 +214,17 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         wake()
     }
 
-    @objc private func handleReset() { resetZoom(animated: true) }
+    @objc private func handleUndoTap() {
+        guard renderer?.canUndo == true else { return }
+        undo()
+        controller?.onStrokeEnd?()
+    }
+
+    @objc private func handleRedoTap() {
+        guard renderer?.canRedo == true else { return }
+        redo()
+        controller?.onStrokeEnd?()
+    }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
         let point = g.location(in: self)
@@ -186,8 +236,6 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             let anchor = CGPoint(x: (point.x - before.minX) / before.width, y: (point.y - before.minY) / before.height)
             zoom = min(6, max(1, zoom * g.scale))
             g.scale = 1
-            pan.x += point.x - lastPinchPoint.x
-            pan.y += point.y - lastPinchPoint.y
             let after = sheetRect
             // Keep the sheet point under the fingers where it was.
             pan.x += point.x - (after.minX + anchor.x * after.width)
@@ -202,6 +250,24 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
     }
 
+    @objc private func handleSlide(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .changed:
+            let d = g.translation(in: self)
+            g.setTranslation(.zero, in: self)
+            pan.x += d.x
+            pan.y += d.y
+            clampPan()
+            wake()
+        case .ended, .cancelled:
+            clampPan()
+            syncController()
+            wake()
+        default:
+            break
+        }
+    }
+
     // MARK: Hover
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
@@ -213,7 +279,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         default:
             renderer.hover = .zero
         }
-        wake()
+        wake(full: false)
     }
 
     // MARK: Touches
@@ -241,7 +307,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if strokeHasSnapshot { renderer.beginUndoStep() }
         renderer.beginStroke()
         engine.begin(sample(touch))
-        wake()
+        wake(full: false)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -249,7 +315,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         for t in event?.coalescedTouches(for: touch) ?? [touch] {
             engine.move(sample(t))
         }
-        wake()
+        wake(full: false)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -259,7 +325,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         drawingTouch = nil
         syncController()
         if strokeHasSnapshot { controller?.onStrokeEnd?() }
-        wake()
+        wake(full: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -274,7 +340,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     // MARK: Rendering
 
-    private func wake() {
+    /// `full` when anything but the brush changed the picture: the whole view is drawn again,
+    /// not just where the ink is moving.
+    private func wake(full: Bool = true) {
+        if full { needsFull = true }
         lastActivity = CACurrentMediaTime()
         if isPaused {
             lastFrame = 0
@@ -308,18 +377,77 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if engine.isActive { engine.tick(dt: Float(dt), now: uptime) }
         let pending = engine.takeStamps()
         renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: now)
-        renderer.encodeSimulation(into: cb, dt: dt, now: now)
+        if !ProcessInfo.processInfo.arguments.contains("-perfNoSim") { renderer.encodeSimulation(into: cb, dt: dt, now: now) }
 
         let scale = drawableSize.width / max(bounds.width, 1)
         let r = sheetRect
-        renderer.encodeComposite(into: cb, pass: pass,
-                                 rect: SIMD4(Float(r.minX * scale), Float(r.minY * scale), Float(r.width * scale), Float(r.height * scale)),
-                                 shadow: true)
+        let rect = SIMD4(Float(r.minX * scale), Float(r.minY * scale), Float(r.width * scale), Float(r.height * scale))
+        let dw = Int(drawableSize.width), dh = Int(drawableSize.height)
+        if cache == nil || cache?.width != dw || cache?.height != dh {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: colorPixelFormat, width: max(1, dw), height: max(1, dh), mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            cache = device?.makeTexture(descriptor: d)
+            needsFull = true
+        }
+        guard let cache else { return }
+
+        // Shading the whole view is by far the dearest thing here, so between full redraws
+        // only the places that changed are shaded: under the brush, where ink is still wet,
+        // and under the shadow of the hovering tip.
+        frameCount += 1
+        var boxes: [PaperRenderer.Box] = []
+        if !needsFull {
+            if !(pending.contact.isEmpty && pending.seep.isEmpty) {
+                boxes.append((Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24))
+            }
+            boxes += renderer.retiredRects
+            // Drying is slow to the eye: every other frame is plenty.
+            if frameCount % (engine.isActive ? 3 : 2) == 0 { boxes += renderer.wetRects }
+            if renderer.hover != drawnHover {
+                for h in [drawnHover, renderer.hover] where h.w > 0 {
+                    let cx = Int(h.x * Float(renderer.width)), cy = Int(h.y * Float(renderer.height))
+                    let reach = Int(0.15 * Float(renderer.height)) + 4
+                    boxes.append((cx - reach, cy - reach, cx + reach, cy + reach))
+                }
+            }
+        }
+        drawnHover = renderer.hover
+        let sx = rect.z / Float(renderer.width), sy = rect.w / Float(renderer.height)
+        let scissors: [MTLScissorRect] = boxes.compactMap { b in
+            let x0 = max(0, Int((rect.x + Float(b.x0) * sx).rounded(.down)) - 2), y0 = max(0, Int((rect.y + Float(b.y0) * sy).rounded(.down)) - 2)
+            let x1 = min(dw, Int((rect.x + Float(b.x1) * sx).rounded(.up)) + 2), y1 = min(dh, Int((rect.y + Float(b.y1) * sy).rounded(.up)) + 2)
+            return x1 > x0 && y1 > y0 ? MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0) : nil
+        }
+        if needsFull || !scissors.isEmpty {
+            let cp = MTLRenderPassDescriptor()
+            cp.colorAttachments[0].texture = cache
+            cp.colorAttachments[0].loadAction = needsFull ? .dontCare : .load
+            cp.colorAttachments[0].storeAction = .store
+            renderer.encodeComposite(into: cb, pass: cp, rect: rect, shadow: true, scissors: needsFull ? nil : scissors)
+        }
+        needsFull = false
+        if let blit = cb.makeBlitCommandEncoder() {
+            blit.copy(from: cache, to: drawable.texture)
+            blit.endEncoding()
+        }
+        _ = pass
         cb.present(drawable)
+        Perf.track("paper", cb)
         cb.commit()
 
         // Stop the display link once the ink has dried and nothing is moving.
         if engine.isActive || renderer.isWet { lastActivity = now }
-        if now - lastActivity > 0.4 { isPaused = true }
+        // Full rate only while the brush is down; drying ink does not need it.
+        let rate = engine.isActive ? 120 : 60
+        if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
+        if now - lastActivity > 0.4, !ProcessInfo.processInfo.arguments.contains("-perfAwake") { isPaused = true }
+    }
+}
+
+extension PaperCanvasView: UIGestureRecognizerDelegate {
+    /// Pinching and sliding happen in the same two-finger movement.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
     }
 }

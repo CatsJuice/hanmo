@@ -340,12 +340,16 @@ final class InkstoneView: MTKView, MTKViewDelegate {
             encode(enc, renderPSO, [dye[0], wave[0], prs[0], film[0]], &u)
         }
         cb.present(drawable)
+        Perf.track(water ? "water" : "inkstone", cb)
         cb.commit()
 
         // A resting brush stops dragging the ink.
         velocity *= 0.82
         if touching || tuftVisible { lastActivity = now }
+        // Settling ripples can run at half rate.
+        let rate = touching || hovering ? 60 : 30
+        if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
         // Let the ripples and the film settle before sleeping.
-        if now - lastActivity > 12 { isPaused = true }
+        if now - lastActivity > 6 { isPaused = true }
     }
 }

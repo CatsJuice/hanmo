@@ -64,6 +64,16 @@ struct DemoStroke {
         DemoStroke(points: line(SIMD2(0.68, 0.44), SIMD2(0.94, 0.47)), duration: 0.7,
                    force: { _ in 0.3 }, load: 0.5, altitude: 0.35),
     ]
+
+    /// The same line written slowly (left) and fast (right) as the brush empties, row by row.
+    /// Launch with `-demo -demoDry`.
+    static let drySuite: [DemoStroke] = [0.5, 0.35, 0.25, 0.17, 0.11, 0.06, 0.03].enumerated().flatMap { i, load -> [DemoStroke] in
+        let y = 0.08 + 0.13 * Float(i)
+        return [
+            DemoStroke(points: line(SIMD2(0.05, y), SIMD2(0.45, y)), duration: 2.2, force: { _ in 0.36 }, load: Float(load), pause: 0.1),
+            DemoStroke(points: line(SIMD2(0.55, y), SIMD2(0.95, y)), duration: 0.22, force: { _ in 0.36 }, load: Float(load), pause: 0.1),
+        ]
+    }
 }
 
 /// Feeds a list of strokes to the engine in real time.

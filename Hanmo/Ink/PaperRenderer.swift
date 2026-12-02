@@ -34,6 +34,9 @@ final class PaperRenderer {
     private let stepPSO: MTLRenderPipelineState
     private let genPSO: MTLRenderPipelineState
     private let compositePSO: MTLRenderPipelineState
+    private let finePSO: MTLRenderPipelineState
+    private let mergePSO: MTLRenderPipelineState
+    private let copyPSO: MTLRenderPipelineState
     private let sampler: MTLSamplerState
 
     private(set) var width = 0
@@ -46,24 +49,62 @@ final class PaperRenderer {
     private var layerDone: MTLTexture?
     private var cur = 0
 
-    /// What one undo step puts back: the sheet as it was before, inside the area the step touched.
+    typealias Box = (x0: Int, y0: Int, x1: Int, y1: Int)
+    private static func union(_ a: Box?, _ b: Box) -> Box {
+        guard let a else { return b }
+        return (min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1))
+    }
+
+    // The simulation is too coarse to show a small brush at life size, and making it finer would
+    // cost memory by the square and slow the ink's spread. So the pigment that fixes where the
+    // hairs touch is kept apart, at the resolution of the screen: `fine` for finished strokes,
+    // `fineStroke` (max-blended) for the one being written. Only the part that travels with the
+    // water goes through the simulation, and that part is soft by nature.
+    private var fine: MTLTexture?
+    private var fineStroke: MTLTexture?
+    private(set) var fineWidth = 0
+    private(set) var fineHeight = 0
+    /// Detail px per sim px.
+    private var fineScale: Float = 1
+    /// Share of the pigment that fixes where it lands.
+    private let fixedShare: Float = 0.72
+    /// Part of `fineStroke` written to since it was last folded into `fine`.
+    private var fineBox: Box?
+    /// Part of `fine` that may hold ink.
+    private var fineContent: Box?
+    /// `fine` as it was before a whole-sheet step, kept until that step is filed.
+    private var pendingFine: (box: Box, tex: MTLTexture)?
+
+    /// What one history step puts back: the sheet as it was, inside the area the step touched.
     private struct UndoEntry {
         var x: Int, y: Int, w: Int, h: Int
         var wet: MTLTexture, dry: MTLTexture
-        var bytes: Int { w * h * 16 }
+        var fineBox: Box?
+        var fine: MTLTexture?
+        var bytes: Int {
+            var n = w * h * 16
+            if let b = fineBox { n += (b.x1 - b.x0) * (b.y1 - b.y0) * 8 }
+            return n
+        }
     }
     private var undoStack: [UndoEntry] = []
+    private var redoStack: [UndoEntry] = []
     private var undoBytes = 0
     private let maxUndoSteps = 200
-    private let undoBudget = 320 << 20
+    private let undoBudget = 480 << 20
     /// The sheet as it was when the step in progress began.
     private var base: (wet: MTLTexture, dry: MTLTexture)?
     private var stepOpen = false
-    private var stepBox: (x0: Int, y0: Int, x1: Int, y1: Int)?
+    private var stepBox: Box?
 
-    /// Region that may still contain water, in sim px. The simulation only runs inside it.
-    private var liveBox: (x0: Int, y0: Int, x1: Int, y1: Int)?
-    private var liveUntil: CFTimeInterval = 0
+    /// The sheet in tiles, each with the time until which it may still hold water (0 = dry).
+    /// The simulation only runs in the wet ones, so a page of writing costs what the last few
+    /// strokes cost, not the whole sheet.
+    private let tileSize = 96
+    private var tilesX = 0
+    private var tilesY = 0
+    private var tileUntil: [CFTimeInterval] = []
+    private var liveCount = 0
     private var simClock: Double = 0
     private let stepDT: Double = 1.0 / 240.0
 
@@ -75,7 +116,8 @@ final class PaperRenderer {
     var hover = SIMD4<Float>(repeating: 0)
 
     var canUndo: Bool { (stepOpen && stepBox != nil) || !undoStack.isEmpty }
-    var isWet: Bool { liveBox != nil }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var isWet: Bool { liveCount > 0 }
 
     init?(device: MTLDevice) {
         guard let queue = device.makeCommandQueue(), let library = device.makeDefaultLibrary() else { return nil }
@@ -114,7 +156,13 @@ final class PaperRenderer {
               let transfer = pipeline("fs_vert", "transfer_frag", [.rgba16Float, .rgba16Float], additive: true),
               let step = pipeline("fs_vert", "step_frag", [.rgba16Float, .rgba16Float]),
               let gen = pipeline("fs_vert", "papergen_frag", [.rgba8Unorm]),
-              let comp = pipeline("fs_vert", "composite_frag", [.bgra8Unorm]) else { return nil }
+              let comp = pipeline("fs_vert", "composite_frag", [.bgra8Unorm]),
+              let fineP = pipeline("stamp_vert", "stamp_fine_frag", [.rgba16Float], maximum: true),
+              let merge = pipeline("fs_vert", "copy_frag", [.rgba16Float], additive: true),
+              let copy = pipeline("fs_vert", "copy_frag", [.rgba16Float]) else { return nil }
+        finePSO = fineP
+        mergePSO = merge
+        copyPSO = copy
         stampPSO = stamp
         layerPSO = layerP
         transferPSO = transfer
@@ -140,10 +188,22 @@ final class PaperRenderer {
         return device.makeTexture(descriptor: d)!
     }
 
-    /// Lays out a fresh, blank sheet.
-    func resize(width w: Int, height h: Int) {
+    /// Lays out a fresh, blank sheet. `detail` is how many times finer than the simulation the
+    /// crisp layer should be (the screen's own resolution, memory allowing).
+    func resize(width w: Int, height h: Int, detail: Float = 1) {
         width = w
         height = h
+        // 16 Mpx of RGBA16F is 128 MB, and there are two such textures.
+        let cap = (16_000_000 / Float(max(1, w * h))).squareRoot()
+        fineScale = max(1, min(detail, cap))
+        fineWidth = Int((Float(w) * fineScale).rounded())
+        fineHeight = Int((Float(h) * fineScale).rounded())
+        fine = makeTexture(.rgba16Float, fineWidth, fineHeight)
+        fineStroke = makeTexture(.rgba16Float, fineWidth, fineHeight)
+        fineBox = nil
+        fineContent = nil
+        pendingFine = nil
+        redoStack = []
         wet = (0..<2).map { _ in makeTexture(.rgba16Float, w, h) }
         dry = (0..<2).map { _ in makeTexture(.rgba16Float, w, h) }
         paperTex = makeTexture(.rgba8Unorm, w, h)
@@ -155,6 +215,10 @@ final class PaperRenderer {
         stepOpen = false
         stepBox = nil
         cur = 0
+        tilesX = (w + tileSize - 1) / tileSize
+        tilesY = (h + tileSize - 1) / tileSize
+        tileUntil = Array(repeating: 0, count: tilesX * tilesY)
+        liveCount = 0
         clear()
         regeneratePaper()
     }
@@ -171,9 +235,64 @@ final class PaperRenderer {
             }
             cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
         }
+        for tex in [fine, fineStroke].compactMap({ $0 }) { encodeClear(tex, into: cb) }
+        fineBox = nil
+        fineContent = nil
         cb.commit()
         cb.waitUntilCompleted()
-        liveBox = nil
+        for i in tileUntil.indices { tileUntil[i] = 0 }
+        liveCount = 0
+    }
+
+    private func tileRect(_ tx0: Int, _ ty: Int, _ tx1: Int) -> Box {
+        (tx0 * tileSize, ty * tileSize, min(width, tx1 * tileSize), min(height, (ty + 1) * tileSize))
+    }
+
+    /// Keeps the tiles under `box` simulating until `until`.
+    private func markLive(_ box: Box, until: CFTimeInterval) {
+        guard tilesX > 0, box.x1 > box.x0, box.y1 > box.y0 else { return }
+        if liveCount == 0 { simClock = 0 }
+        let tx0 = max(0, box.x0 / tileSize), ty0 = max(0, box.y0 / tileSize)
+        let tx1 = min(tilesX - 1, (box.x1 - 1) / tileSize), ty1 = min(tilesY - 1, (box.y1 - 1) / tileSize)
+        guard tx1 >= tx0, ty1 >= ty0 else { return }
+        for ty in ty0...ty1 {
+            for tx in tx0...tx1 {
+                let i = ty * tilesX + tx
+                if tileUntil[i] == 0 { liveCount += 1 }
+                tileUntil[i] = max(tileUntil[i], until)
+            }
+        }
+    }
+
+    /// The wet tiles, as one rectangle per run along each row.
+    /// Tiles that dried out in the last simulation call; they want one last redraw.
+    private(set) var retiredRects: [Box] = []
+    var wetRects: [Box] { liveRects() }
+
+    private func liveRects() -> [Box] {
+        var rects: [Box] = []
+        for ty in 0..<tilesY {
+            var tx = 0
+            while tx < tilesX {
+                guard tileUntil[ty * tilesX + tx] > 0 else {
+                    tx += 1
+                    continue
+                }
+                let start = tx
+                while tx < tilesX, tileUntil[ty * tilesX + tx] > 0 { tx += 1 }
+                rects.append(tileRect(start, ty, tx))
+            }
+        }
+        return rects
+    }
+
+    private func encodeClear(_ tex: MTLTexture, into cb: MTLCommandBuffer) {
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = tex
+        rp.colorAttachments[0].loadAction = .clear
+        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        rp.colorAttachments[0].storeAction = .store
+        cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
     }
 
     /// Builds the fibre structure of the current paper kind.
@@ -203,38 +322,81 @@ final class PaperRenderer {
                   to: to, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: target.0, y: target.1, z: 0))
     }
 
-    /// Files the step in progress: keeps what the sheet looked like before it, but only inside
-    /// the area it touched.
-    private func fileStep(_ blit: MTLBlitCommandEncoder) {
+    private func snapshot(_ blit: MTLBlitCommandEncoder, of tex: MTLTexture, _ box: Box) -> MTLTexture {
+        let w = box.x1 - box.x0, h = box.y1 - box.y0
+        let copy = makeTexture(.rgba16Float, w, h, storage: .private)
+        copyBox(blit, from: tex, at: (box.x0, box.y0), size: (w, h), to: copy, at: (0, 0))
+        return copy
+    }
+
+    /// Files the step in progress as a history entry (what the sheet looked like before it,
+    /// inside the area it touched) and folds the finished stroke's detail into the sheet.
+    /// Safe to call at any time; after it, the whole history is in the stacks.
+    private func closeStep() {
         defer {
             stepOpen = false
             stepBox = nil
+            pendingFine = nil
         }
-        guard stepOpen, let box = stepBox, let base else { return }
-        let w = box.x1 - box.x0, h = box.y1 - box.y0
-        guard w > 0, h > 0 else { return }
-        let entry = UndoEntry(x: box.x0, y: box.y0, w: w, h: h,
-                              wet: makeTexture(.rgba16Float, w, h, storage: .private),
-                              dry: makeTexture(.rgba16Float, w, h, storage: .private))
-        copyBox(blit, from: base.wet, at: (box.x0, box.y0), size: (w, h), to: entry.wet, at: (0, 0))
-        copyBox(blit, from: base.dry, at: (box.x0, box.y0), size: (w, h), to: entry.dry, at: (0, 0))
-        undoStack.append(entry)
-        undoBytes += entry.bytes
-        while undoStack.count > maxUndoSteps || (undoBytes > undoBudget && undoStack.count > 1) {
-            undoBytes -= undoStack.removeFirst().bytes
+        guard let cb = queue.makeCommandBuffer() else { return }
+        var entry: UndoEntry?
+        if let blit = cb.makeBlitCommandEncoder() {
+            if stepOpen, let box = stepBox, let base, box.x1 > box.x0, box.y1 > box.y0 {
+                entry = UndoEntry(x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0,
+                                  wet: snapshot(blit, of: base.wet, box), dry: snapshot(blit, of: base.dry, box))
+                if let pending = pendingFine {
+                    entry?.fineBox = pending.box
+                    entry?.fine = pending.tex
+                } else if let fb = fineBox, let fine {
+                    entry?.fineBox = fb
+                    entry?.fine = snapshot(blit, of: fine, fb)
+                }
+            }
+            blit.endEncoding()
+        }
+        if let fb = fineBox, let fine, let fineStroke {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = fine
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                enc.setScissorRect(MTLScissorRect(x: fb.x0, y: fb.y0, width: fb.x1 - fb.x0, height: fb.y1 - fb.y0))
+                enc.setRenderPipelineState(mergePSO)
+                enc.setFragmentTexture(fineStroke, index: 0)
+                enc.setFragmentSamplerState(sampler, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+            encodeClear(fineStroke, into: cb)
+            fineContent = Self.union(fineContent, fb)
+            fineBox = nil
+        }
+        cb.commit()
+        if let entry {
+            undoStack.append(entry)
+            undoBytes += entry.bytes
+            redoStack.removeAll()
+            while undoStack.count > maxUndoSteps || (undoBytes > undoBudget && undoStack.count > 1) {
+                undoBytes -= undoStack.removeFirst().bytes
+            }
         }
     }
 
     /// Call before anything that should be undoable as one step (a stroke, clearing the sheet).
     func beginUndoStep(wholeSheet: Bool = false) {
-        guard !wet.isEmpty, let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() else { return }
-        fileStep(blit)
+        guard !wet.isEmpty else { return }
+        closeStep()
+        redoStack.removeAll()
+        guard let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() else { return }
         if base == nil {
             base = (makeTexture(.rgba16Float, width, height, storage: .private), makeTexture(.rgba16Float, width, height, storage: .private))
         }
         if let base {
             blit.copy(from: wet[cur], to: base.wet)
             blit.copy(from: dry[cur], to: base.dry)
+        }
+        if wholeSheet, let fine, let content = fineContent {
+            pendingFine = (content, snapshot(blit, of: fine, content))
         }
         blit.endEncoding()
         cb.commit()
@@ -245,51 +407,59 @@ final class PaperRenderer {
     /// Takes back the step in progress (a cancelled stroke) without touching older ones.
     func abandonStep(now: CFTimeInterval) {
         guard stepOpen else { return }
-        if stepBox != nil {
+        let marked = stepBox != nil
+        closeStep()
+        if marked {
             undo(now: now)
-        } else {
-            stepOpen = false
+            if !redoStack.isEmpty { redoStack.removeLast() }
         }
     }
 
-    func undo(now: CFTimeInterval) {
-        guard let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() else { return }
-        var restored: (x0: Int, y0: Int, x1: Int, y1: Int)?
-        if stepOpen, let box = stepBox, let base {
-            // The newest step is still only in `base`.
-            let size = (box.x1 - box.x0, box.y1 - box.y0)
-            for i in 0..<2 {
-                copyBox(blit, from: base.wet, at: (box.x0, box.y0), size: size, to: wet[i], at: (box.x0, box.y0))
-                copyBox(blit, from: base.dry, at: (box.x0, box.y0), size: size, to: dry[i], at: (box.x0, box.y0))
-            }
-            restored = box
-        } else if let entry = undoStack.popLast() {
-            undoBytes -= entry.bytes
-            for i in 0..<2 {
-                copyBox(blit, from: entry.wet, at: (0, 0), size: (entry.w, entry.h), to: wet[i], at: (entry.x, entry.y))
-                copyBox(blit, from: entry.dry, at: (0, 0), size: (entry.w, entry.h), to: dry[i], at: (entry.x, entry.y))
-            }
-            restored = (entry.x, entry.y, entry.x + entry.w, entry.y + entry.h)
+    /// Puts an entry's contents on the sheet and returns the entry that would put back what was
+    /// there, so undo and redo are the same move in opposite directions.
+    private func exchange(_ entry: UndoEntry, now: CFTimeInterval) -> UndoEntry? {
+        guard let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() else { return nil }
+        let box: Box = (entry.x, entry.y, entry.x + entry.w, entry.y + entry.h)
+        var inverse = UndoEntry(x: entry.x, y: entry.y, w: entry.w, h: entry.h,
+                                wet: snapshot(blit, of: wet[cur], box), dry: snapshot(blit, of: dry[cur], box))
+        for i in 0..<2 {
+            copyBox(blit, from: entry.wet, at: (0, 0), size: (entry.w, entry.h), to: wet[i], at: (entry.x, entry.y))
+            copyBox(blit, from: entry.dry, at: (0, 0), size: (entry.w, entry.h), to: dry[i], at: (entry.x, entry.y))
         }
-        stepOpen = false
-        stepBox = nil
+        if let fb = entry.fineBox, let saved = entry.fine, let fine {
+            inverse.fineBox = fb
+            inverse.fine = snapshot(blit, of: fine, fb)
+            copyBox(blit, from: saved, at: (0, 0), size: (fb.x1 - fb.x0, fb.y1 - fb.y0), to: fine, at: (fb.x0, fb.y0))
+            fineContent = Self.union(fineContent, fb)
+        }
         blit.endEncoding()
         cb.commit()
-        guard let r = restored else { return }
         // The restored area may still have been wet.
-        if let box = liveBox {
-            liveBox = (min(box.x0, r.x0), min(box.y0, r.y0), max(box.x1, r.x1), max(box.y1, r.y1))
-        } else {
-            liveBox = r
-            simClock = 0
+        markLive(box, until: now + dryingTime)
+        return inverse
+    }
+
+    func undo(now: CFTimeInterval) {
+        closeStep()
+        guard let entry = undoStack.popLast() else { return }
+        undoBytes -= entry.bytes
+        if let inverse = exchange(entry, now: now) { redoStack.append(inverse) }
+    }
+
+    func redo(now: CFTimeInterval) {
+        guard let entry = redoStack.popLast() else { return }
+        if let inverse = exchange(entry, now: now) {
+            undoStack.append(inverse)
+            undoBytes += inverse.bytes
         }
-        liveUntil = now + dryingTime
     }
 
     // MARK: Per-frame encoding
 
     /// Starts a fresh stroke layer.
     func beginStroke() {
+        // Without an undo step open (the demo), the last stroke's detail still has to be folded in.
+        if !stepOpen { closeStep() }
         guard let layer, let layerDone, let cb = queue.makeCommandBuffer() else { return }
         for tex in [layer, layerDone] {
             let rp = MTLRenderPassDescriptor()
@@ -333,6 +503,24 @@ final class PaperRenderer {
                 drawStamps(enc, contact, pso: layerPSO)
                 enc.endEncoding()
             }
+            if let fineStroke {
+                let fp = MTLRenderPassDescriptor()
+                fp.colorAttachments[0].texture = fineStroke
+                fp.colorAttachments[0].loadAction = .load
+                fp.colorAttachments[0].storeAction = .store
+                if let enc = cb.makeRenderCommandEncoder(descriptor: fp) {
+                    var u = SIMD4<Float>(fineScale, fixedShare, Float(width), Float(height))
+                    enc.setFragmentBytes(&u, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+                    enc.setFragmentSamplerState(sampler, index: 0)
+                    drawStamps(enc, contact, pso: finePSO)
+                    enc.endEncoding()
+                }
+                // The footprints reach a little past the path the engine reports.
+                let pad: Float = 12
+                let fx0 = max(0, Int((bounds.min.x - pad) * fineScale)), fy0 = max(0, Int((bounds.min.y - pad) * fineScale))
+                let fx1 = min(fineWidth, Int((bounds.max.x + pad) * fineScale) + 1), fy1 = min(fineHeight, Int((bounds.max.y + pad) * fineScale) + 1)
+                if fx1 > fx0, fy1 > fy0 { fineBox = Self.union(fineBox, (fx0, fy0, fx1, fy1)) }
+            }
         }
 
         let rp = MTLRenderPassDescriptor()
@@ -344,7 +532,7 @@ final class PaperRenderer {
         }
         guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
         if !contact.isEmpty {
-            var u = SIMD4<Float>(0.72, 0, 0, 0)
+            var u = SIMD4<Float>(fineStroke == nil ? fixedShare : 0, 1 - fixedShare, 0, 0)
             enc.setScissorRect(MTLScissorRect(x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0))
             enc.setRenderPipelineState(transferPSO)
             enc.setFragmentTexture(layer, index: 0)
@@ -368,20 +556,8 @@ final class PaperRenderer {
         let x0 = max(0, Int(bounds.min.x - pad)), y0 = max(0, Int(bounds.min.y - pad))
         let x1 = min(width, Int(bounds.max.x + pad)), y1 = min(height, Int(bounds.max.y + pad))
         guard x1 > x0, y1 > y0 else { return }
-        if let box = liveBox {
-            liveBox = (min(box.x0, x0), min(box.y0, y0), max(box.x1, x1), max(box.y1, y1))
-        } else {
-            liveBox = (x0, y0, x1, y1)
-            simClock = 0
-        }
-        liveUntil = now + dryingTime
-        if stepOpen {
-            if let box = stepBox {
-                stepBox = (min(box.x0, x0), min(box.y0, y0), max(box.x1, x1), max(box.y1, y1))
-            } else {
-                stepBox = (x0, y0, x1, y1)
-            }
-        }
+        markLive((x0, y0, x1, y1), until: now + dryingTime)
+        if stepOpen { stepBox = Self.union(stepBox, (x0, y0, x1, y1)) }
     }
 
     private func stepUniforms(settle: Bool) -> StepUniforms {
@@ -392,49 +568,75 @@ final class PaperRenderer {
             b: SIMD4((0.2 + 1.4 * evaporation) * dt, settle ? 1 : 0, 3.0, 0))
     }
 
-    private func encodeStep(_ cb: MTLCommandBuffer, settle: Bool, box: (x0: Int, y0: Int, x1: Int, y1: Int)?) {
+    private func encodeStep(_ cb: MTLCommandBuffer, settle: Bool, rects: [Box]?) {
         guard let paperTex else { return }
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = wet[1 - cur]
         rp.colorAttachments[1].texture = dry[1 - cur]
         for i in 0..<2 {
-            rp.colorAttachments[i].loadAction = box == nil ? .dontCare : .load
+            rp.colorAttachments[i].loadAction = rects == nil ? .dontCare : .load
             rp.colorAttachments[i].storeAction = .store
         }
         guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
         var u = stepUniforms(settle: settle)
         enc.setRenderPipelineState(stepPSO)
-        if let box {
-            enc.setScissorRect(MTLScissorRect(x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0))
-        }
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
         enc.setFragmentTexture(paperTex, index: 2)
         enc.setFragmentBytes(&u, length: MemoryLayout<StepUniforms>.stride, index: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        if let rects {
+            for box in rects {
+                enc.setScissorRect(MTLScissorRect(x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0))
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+        } else {
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
         enc.endEncoding()
     }
 
     /// Advances capillary flow and drying by `dt` seconds of wall time.
     func encodeSimulation(into cb: MTLCommandBuffer, dt: Double, now: CFTimeInterval) {
-        guard let box = liveBox else { return }
-        if now > liveUntil {
-            liveBox = nil
-            return
+        retiredRects = []
+        guard liveCount > 0 else { return }
+        // Tiles that have dried drop out. Both copies of the sheet are made to agree there, so
+        // a retired tile cannot flicker while its neighbours go on stepping.
+        var retired: [Box] = []
+        for ty in 0..<tilesY {
+            for tx in 0..<tilesX {
+                let i = ty * tilesX + tx
+                if tileUntil[i] > 0, now > tileUntil[i] {
+                    tileUntil[i] = 0
+                    liveCount -= 1
+                    retired.append(tileRect(tx, ty, tx + 1))
+                }
+            }
         }
+        if !retired.isEmpty, let blit = cb.makeBlitCommandEncoder() {
+            for b in retired {
+                let size = (b.x1 - b.x0, b.y1 - b.y0)
+                copyBox(blit, from: wet[cur], at: (b.x0, b.y0), size: size, to: wet[1 - cur], at: (b.x0, b.y0))
+                copyBox(blit, from: dry[cur], at: (b.x0, b.y0), size: size, to: dry[1 - cur], at: (b.x0, b.y0))
+            }
+            blit.endEncoding()
+        }
+        retiredRects = retired
+        guard liveCount > 0 else { return }
+        let rects = liveRects()
         simClock += min(dt, 0.05)
         var steps = 0
         while simClock >= stepDT, steps < 6 {
             simClock -= stepDT
             steps += 1
-            encodeStep(cb, settle: false, box: box)
+            encodeStep(cb, settle: false, rects: rects)
             cur = 1 - cur
         }
         if steps == 6 { simClock = 0 }
     }
 
-    func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool) {
-        guard let paperTex, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+    func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,
+                         scissors: [MTLScissorRect]? = nil) {
+        guard let paperTex, let fine, let fineStroke, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         let gold = paper.flecks > 0
         var u = CompositeUniforms(
             rect: rect,
@@ -442,14 +644,24 @@ final class PaperRenderer {
             guide: SIMD4(guide.style.shaderIndex, Float(guide.rows), Float(guide.cols), Float(guide.margin)),
             guideColor: SIMD4(paper.guide.vec, gold ? 0.75 : 0.55),
             hover: hover,
-            misc: SIMD4(Float(paper.flecks), shadow ? 1 : 0, Float(width) / Float(max(height, 1)), 0))
+            misc: SIMD4(Float(paper.flecks), shadow ? 1 : 0, Float(width) / Float(max(height, 1)), guides ? 1 : 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
         enc.setFragmentTexture(paperTex, index: 2)
+        enc.setFragmentTexture(fine, index: 3)
+        enc.setFragmentTexture(fineStroke, index: 4)
         enc.setFragmentSamplerState(sampler, index: 0)
         enc.setFragmentBytes(&u, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        if let scissors {
+            // Only these parts of the picture have changed.
+            for scissor in scissors {
+                enc.setScissorRect(scissor)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+        } else {
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
         enc.endEncoding()
     }
 
@@ -459,7 +671,7 @@ final class PaperRenderer {
     func inkData() -> Data? {
         guard !wet.isEmpty, let cb = queue.makeCommandBuffer() else { return nil }
         // Settle into the spare pair; the next simulation step overwrites it anyway.
-        encodeStep(cb, settle: true, box: nil)
+        encodeStep(cb, settle: true, rects: nil)
         cb.commit()
         cb.waitUntilCompleted()
         let rowBytes = width * 8
@@ -488,11 +700,70 @@ final class PaperRenderer {
         }
     }
 
-    /// Renders the sheet (paper, guides and ink) to an image.
-    func image(maxSide: Int) -> UIImage? {
+    private static let fineMagic: Int32 = 0x31464D48 // "HMF1"
+
+    /// The detail layer: a header (magic, full size, box) and the raw RGBA16F inside the box that
+    /// holds ink. Most of a sheet is blank, so the box keeps this far smaller than the texture.
+    func fineData() -> Data? {
+        closeStep()
+        guard let fine, let cb = queue.makeCommandBuffer() else { return nil }
+        cb.commit()
+        cb.waitUntilCompleted()
+        let box = fineContent ?? (0, 0, 0, 0)
+        let w = box.x1 - box.x0, h = box.y1 - box.y0
+        let header: [Int32] = [Self.fineMagic, Int32(fineWidth), Int32(fineHeight), Int32(box.x0), Int32(box.y0), Int32(w), Int32(h)]
+        var data = header.withUnsafeBufferPointer { Data(buffer: $0) }
+        guard w > 0, h > 0 else { return data }
+        let offset = data.count
+        data.count += w * h * 8
+        data.withUnsafeMutableBytes { raw in
+            fine.getBytes(raw.baseAddress! + offset, bytesPerRow: w * 8, from: MTLRegionMake2D(box.x0, box.y0, w, h), mipmapLevel: 0)
+        }
+        return data
+    }
+
+    func loadFine(_ data: Data) {
+        let headerBytes = 7 * MemoryLayout<Int32>.size
+        guard let fine, data.count >= headerBytes else { return }
+        let header = data.withUnsafeBytes { raw in (0..<7).map { raw.loadUnaligned(fromByteOffset: $0 * 4, as: Int32.self) } }
+        let fullW = Int(header[1]), fullH = Int(header[2]), x = Int(header[3]), y = Int(header[4]), w = Int(header[5]), h = Int(header[6])
+        guard header[0] == Self.fineMagic, w > 0, h > 0, fullW > 0, fullH > 0, x >= 0, y >= 0, x + w <= fullW, y + h <= fullH,
+              data.count == headerBytes + w * h * 8 else { return }
+        data.withUnsafeBytes { raw in
+            let pixels = raw.baseAddress! + headerBytes
+            if fullW == fineWidth, fullH == fineHeight {
+                fine.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 8)
+                fineContent = (x, y, x + w, y + h)
+                return
+            }
+            // Saved on a screen of another resolution: rescale into this one's.
+            let source = makeTexture(.rgba16Float, w, h)
+            source.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 8)
+            let sx = Double(fineWidth) / Double(fullW), sy = Double(fineHeight) / Double(fullH)
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = fine
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            guard let cb = queue.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+            enc.setViewport(MTLViewport(originX: Double(x) * sx, originY: Double(y) * sy, width: Double(w) * sx, height: Double(h) * sy, znear: 0, zfar: 1))
+            enc.setRenderPipelineState(copyPSO)
+            enc.setFragmentTexture(source, index: 0)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            fineContent = (max(0, Int(Double(x) * sx)), max(0, Int(Double(y) * sy)),
+                           min(fineWidth, Int((Double(x + w) * sx).rounded(.up))), min(fineHeight, Int((Double(y + h) * sy).rounded(.up))))
+        }
+    }
+
+    /// Renders the sheet (paper, guides and ink) to an image, at most `maxSide` on its long side
+    /// and never larger than the detail it holds.
+    func image(maxSide: Int, guides: Bool = true) -> UIImage? {
         guard !wet.isEmpty, let cb = queue.makeCommandBuffer() else { return nil }
-        let scale = min(1, Double(maxSide) / Double(max(width, height)))
-        let w = max(1, Int(Double(width) * scale)), h = max(1, Int(Double(height) * scale))
+        let scale = min(1, Double(maxSide) / Double(max(fineWidth, fineHeight)))
+        let w = max(1, Int(Double(fineWidth) * scale)), h = max(1, Int(Double(fineHeight) * scale))
         let target = makeTexture(.bgra8Unorm, w, h)
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = target
@@ -500,7 +771,7 @@ final class PaperRenderer {
         rp.colorAttachments[0].storeAction = .store
         let savedHover = hover
         hover = .zero
-        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false)
+        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false, guides: guides)
         hover = savedHover
         cb.commit()
         cb.waitUntilCompleted()

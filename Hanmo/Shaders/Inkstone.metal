@@ -237,8 +237,9 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     float3 L = normalize(float3(-0.45, -0.6, 0.66));
 
     // Shadow on the desk.
-    float sr = length(c - float2(0.03, 0.045));
-    float4 outc = float4(0.0, 0.0, 0.0, 0.5 * (1.0 - smoothstep(RO - 0.06, RO + 0.06, sr)));
+    // It has to die away inside the view, or its lower edge is cut off straight.
+    float sr = length(c - float2(0.008, 0.018));
+    float4 outc = float4(0.0, 0.0, 0.0, 0.42 * (1.0 - smoothstep(RO - 0.08, RO + 0.03, sr)));
 
     // Ink left on the porcelain.
     float ft = u.prev.w;

@@ -21,7 +21,13 @@ struct DeskMaterial: Identifiable, Hashable {
     }
     var textShadow: Color { isLight ? .clear : .black.opacity(0.6) }
 
+    /// Follows the system appearance: a white top by day, charcoal by night.
+    static let automaticID = "auto"
+    private static let automaticDark = DeskMaterial(id: automaticID, name: "默认", kind: 3,
+                                                    dark: RGB(0.105, 0.107, 0.112), light: RGB(0.125, 0.127, 0.132), sheen: 0.3)
+
     static let presets: [DeskMaterial] = [
+        DeskMaterial(id: automaticID, name: "默认", kind: 3, dark: RGB(0.93, 0.93, 0.92), light: RGB(0.955, 0.955, 0.95), sheen: 0.04),
         DeskMaterial(id: "white", name: "纯白", kind: 3, dark: RGB(0.93, 0.93, 0.92), light: RGB(0.955, 0.955, 0.95), sheen: 0.04),
         DeskMaterial(id: "mist", name: "雾灰", kind: 3, dark: RGB(0.74, 0.745, 0.75), light: RGB(0.78, 0.785, 0.79), sheen: 0.06),
         DeskMaterial(id: "black", name: "哑光黑", kind: 3, dark: RGB(0.085, 0.087, 0.092), light: RGB(0.105, 0.107, 0.112), sheen: 0.35),
@@ -39,7 +45,20 @@ struct DeskMaterial: Identifiable, Hashable {
         DeskMaterial(id: "slate", name: "青石", kind: 2, dark: RGB(0.105, 0.125, 0.135), light: RGB(0.265, 0.295, 0.305), sheen: 0.3),
     ]
 
-    static func find(_ id: String) -> DeskMaterial { presets.first { $0.id == id } ?? presets[0] }
+    static func find(_ id: String, dark: Bool) -> DeskMaterial {
+        if id == automaticID, dark { return automaticDark }
+        return presets.first { $0.id == id } ?? presets[0]
+    }
+}
+
+/// The desk the user has chosen, resolved for the current appearance.
+@propertyWrapper
+struct CurrentDesk: DynamicProperty {
+    @AppStorage("deskMaterial") private var id = DeskMaterial.automaticID
+    @Environment(\.colorScheme) private var scheme
+
+    var wrappedValue: DeskMaterial { DeskMaterial.find(id, dark: scheme == .dark) }
+    var projectedValue: Binding<String> { $id }
 }
 
 /// 毛毡的颜色
