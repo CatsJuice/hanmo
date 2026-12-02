@@ -25,6 +25,8 @@ struct GalleryView: View {
     @State private var selection: Set<UUID> = []
     @State private var confirmingDelete = false
     @State private var showingCloud = false
+    /// A work being played back, with how it was written.
+    @State private var replay: (work: Artwork, recording: InkRecording)?
 
     /// Sheets packed in columns at their own proportions, without captions, instead of the
     /// captioned grid.
@@ -74,6 +76,11 @@ struct GalleryView: View {
             }
         }
         .statusBarHidden()
+        .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
+            if let replay {
+                PlaybackView(artwork: replay.work, recording: replay.recording) { self.replay = nil }
+            }
+        }
         .sheet(isPresented: $creating, onDismiss: {
             // The desk is presented over the gallery, so wait for this sheet to be gone.
             if let work = created { onOpen(work) }
@@ -386,6 +393,15 @@ struct GalleryView: View {
                 renaming = work
             } label: {
                 Label("重命名", systemImage: "pencil")
+            }
+            if work.replayable == true {
+                Button {
+                    if let recording = store.loadRecording(for: work), recording.isReplayable {
+                        replay = (work, recording)
+                    }
+                } label: {
+                    Label("书写回放", systemImage: "play.circle")
+                }
             }
             Button {
                 withAnimation(.spring(duration: 0.4, bounce: 0.15)) { _ = store.duplicate(work) }

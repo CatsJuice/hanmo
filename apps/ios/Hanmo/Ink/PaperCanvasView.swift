@@ -9,6 +9,12 @@ final class CanvasController: ObservableObject {
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var isZoomed = false
+    /// The writing on the sheet can be played back from a blank sheet.
+    @Published var canReplay = false
+    /// Playback: seconds played and in all, and whether it is running.
+    @Published var playhead: Double = 0
+    @Published var playLength: Double = 0
+    @Published var isPlaying = false
     var onStrokeEnd: (() -> Void)?
 
     func undo() { view?.undo() }
@@ -20,17 +26,36 @@ final class CanvasController: ObservableObject {
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
     /// nil puts the brush back in the hand.
     func setRubber(_ rubber: Rubber?) { view?.setRubber(rubber) }
-    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil) {
-        view?.layOut(widthCM: widthCM, heightCM: heightCM, ink: ink, fine: fine)
+    /// `recording` is how the ink being loaded was written, if it was recorded.
+    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil, recording: InkRecording? = nil) {
+        view?.layOut(widthCM: widthCM, heightCM: heightCM, ink: ink, fine: fine, recording: recording)
     }
 
-    /// Settled ink layers plus a thumbnail, for saving.
-    func export() -> (ink: Data, fine: Data?, width: Int, height: Int, thumbnail: UIImage?)? {
+    /// Settled ink layers, how they were written, and a thumbnail, for saving.
+    func export() -> (ink: Data, fine: Data?, recording: InkRecording?, width: Int, height: Int, thumbnail: UIImage?)? {
         guard let view, let renderer = view.renderer, let ink = renderer.inkData() else { return nil }
         let fine = renderer.fineData()
         view.syncHistory()
-        return (ink, fine, renderer.width, renderer.height, renderer.image(maxSide: 900))
+        return (ink, fine, view.recorder.recording, renderer.width, renderer.height, renderer.image(maxSide: 900))
     }
+
+    /// How what is on the sheet now was written.
+    var recording: InkRecording? { view?.recorder.recording }
+
+    // MARK: Playback
+
+    /// Turns the canvas into a player: the pen no longer writes, fingers still zoom.
+    func play(_ recording: InkRecording) { view?.play(recording) }
+    func pause() { view?.setPaused(true) }
+    func resume() {
+        if let view, playLength > 0, playhead >= playLength {
+            view.restart()
+        } else {
+            view?.setPaused(false)
+        }
+    }
+    func restart() { view?.restart() }
+    func setSpeed(_ speed: Double) { view?.playbackSpeed = speed }
 
     /// The sheet as a picture, by default at the full resolution it was written in.
     /// `paper: false` gives the ink alone on a transparent ground.
@@ -63,6 +88,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private(set) var renderer: PaperRenderer?
     private let engine: StrokeEngine
     weak var controller: CanvasController?
+    /// Keeps step with the undo history, so the writing can be played back.
+    let recorder = InkRecorder()
+    private var strokeTag = 0
+    /// Set while the canvas plays a recording instead of taking the pen.
+    private var player: InkPlayer?
+    private var playbackPaused = false
+    var playbackSpeed: Double = 1
+    private var lastPlayheadSync: CFTimeInterval = 0
 
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
@@ -143,7 +176,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     // MARK: Sheet configuration
 
-    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil) {
+    func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil, recording: InkRecording? = nil) {
         guard let renderer else { return }
         let size = simulationSize(widthCM: widthCM, heightCM: heightCM)
         // An iPad shows 132 points to the inch: at life size a centimetre is this many pixels.
@@ -151,6 +184,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         renderer.resize(width: size.width, height: size.height, detail: Float(screenPxPerCM / size.pxPerCM))
         if let ink { renderer.loadInk(ink) }
         if let fine { renderer.loadFine(fine) }
+        recorder.reset(width: size.width, height: size.height, continuing: recording, blank: ink == nil)
         engine.pxPerCM = Float(size.pxPerCM)
         zoom = 1
         pan = .zero
@@ -172,13 +206,13 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     func undo() {
-        renderer?.undo(now: CACurrentMediaTime())
+        if let tag = renderer?.undo(now: CACurrentMediaTime()) { recorder.undid(tag) }
         syncController()
         wake()
     }
 
     func redo() {
-        renderer?.redo(now: CACurrentMediaTime())
+        if let tag = renderer?.redo(now: CACurrentMediaTime()) { recorder.redid(tag) }
         syncController()
         wake()
     }
@@ -186,7 +220,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func syncHistory() { syncController() }
 
     func clearSheet() {
-        renderer?.beginUndoStep(wholeSheet: true)
+        guard player == nil else { return }
+        renderer?.beginUndoStep(wholeSheet: true, tag: recorder.clear())
         renderer?.clear()
         syncController()
         wake()
@@ -236,12 +271,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         case .free(let diameter):
             let radius = Float(diameter) / 2 * engine.pxPerCM
             if let box = renderer.erase(from: rubbedAt ?? p, to: p, radius: radius) { rubbedBoxes.append(box) }
+            recorder.erased(at: p, time: touch.timestamp)
             rubbedAt = p
         case .cell:
             guard let cell = renderer.guideCell(at: p) else { return }
             if let last = rubbedCell, last == cell { return }
             rubbedCell = cell
             if let box = renderer.erase(box: cell) { rubbedBoxes.append(box) }
+            recorder.erased(cell: cell, time: touch.timestamp)
         }
     }
 
@@ -249,6 +286,38 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         controller?.canUndo = renderer?.canUndo ?? false
         controller?.canRedo = renderer?.canRedo ?? false
         controller?.isZoomed = abs(zoom - 1) > 0.01 || pan != .zero
+        controller?.canReplay = player == nil && recorder.isReplayable
+    }
+
+    // MARK: Playback
+
+    func play(_ recording: InkRecording) {
+        guard let renderer, renderer.width > 0 else { return }
+        renderer.clear()
+        player = InkPlayer(recording: recording)
+        playbackPaused = false
+        controller?.playLength = player?.duration ?? 0
+        syncPlayhead()
+        wake()
+    }
+
+    func restart() {
+        guard let recording = player?.recording else { return }
+        engine.cancel()
+        play(recording)
+    }
+
+    func setPaused(_ paused: Bool) {
+        playbackPaused = paused
+        syncPlayhead()
+        if !paused { wake() }
+    }
+
+    private func syncPlayhead() {
+        guard let player else { return }
+        let playing = !playbackPaused && player.clock < player.duration
+        if controller?.isPlaying != playing { controller?.isPlaying = playing }
+        controller?.playhead = player.clock
     }
 
     /// Writes the reference strokes on a fresh sheet.
@@ -297,13 +366,13 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     @objc private func handleUndoTap() {
-        guard renderer?.canUndo == true else { return }
+        guard player == nil, renderer?.canUndo == true else { return }
         undo()
         controller?.onStrokeEnd?()
     }
 
     @objc private func handleRedoTap() {
-        guard renderer?.canRedo == true else { return }
+        guard player == nil, renderer?.canRedo == true else { return }
         redo()
         controller?.onStrokeEnd?()
     }
@@ -383,15 +452,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard drawingTouch == nil, let renderer, renderer.width > 0 else { return }
+        guard player == nil, drawingTouch == nil, let renderer, renderer.width > 0 else { return }
         guard let touch = touches.first(where: { $0.type == .pencil }) ?? (pencilSeen ? nil : touches.first) else { return }
         if touch.type == .pencil { pencilSeen = true }
         // Fingers only write when they are alone on the sheet; two fingers zoom.
         if touch.type != .pencil, (event?.allTouches?.count ?? 1) > 1 { return }
         drawingTouch = touch
         renderer.hover.w = 0
-        if rubber != nil {
-            renderer.beginUndoStep()
+        if let rubber {
+            let radius: Float = if case .free(let diameter) = rubber { Float(diameter) / 2 * engine.pxPerCM } else { 0 }
+            renderer.beginUndoStep(tag: recorder.beginErase(radius: radius, time: touch.timestamp))
             rubbedAt = nil
             rubbedCell = nil
             rub(touch)
@@ -401,9 +471,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         // A dry brush leaves no mark, so there is nothing to undo.
         strokeHasSnapshot = engine.brush.load > 0.003
-        if strokeHasSnapshot { renderer.beginUndoStep() }
+        let first = sample(touch)
+        let seed = Float.random(in: 0...1)
+        if strokeHasSnapshot {
+            renderer.beginUndoStep(tag: recorder.beginStroke(brush: engine.brush, paper: engine.paper,
+                                                             evaporation: renderer.evaporation, seed: seed, first: first))
+        }
         renderer.beginStroke()
-        engine.begin(sample(touch))
+        engine.begin(first, seed: seed)
         wake(full: false)
     }
 
@@ -418,7 +493,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             return
         }
         for t in event?.coalescedTouches(for: touch) ?? [touch] {
-            engine.move(sample(t))
+            let s = sample(t)
+            engine.move(s)
+            if strokeHasSnapshot { recorder.add(s) }
         }
         wake(full: false)
     }
@@ -427,6 +504,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         if rubber != nil {
             rub(touch)
+            recorder.finish()
             drawingTouch = nil
             // A finger takes the outline away with it; a hovering pen brings it back.
             showCursor(at: nil)
@@ -435,8 +513,13 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             wake(full: false)
             return
         }
-        engine.move(sample(touch))
+        let last = sample(touch)
+        engine.move(last)
         engine.end()
+        if strokeHasSnapshot {
+            recorder.add(last)
+            recorder.finish()
+        }
         drawingTouch = nil
         syncController()
         if strokeHasSnapshot { controller?.onStrokeEnd?() }
@@ -448,6 +531,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if rubber != nil {
             drawingTouch = nil
             showCursor(at: nil)
+            recorder.abandon()
             renderer?.abandonStep(now: CACurrentMediaTime())
             syncController()
             wake()
@@ -455,6 +539,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         // A second finger arrived (pinch) or the palm was rejected: take the stroke back.
         engine.cancel()
+        recorder.abandon()
         drawingTouch = nil
         if strokeHasSnapshot { renderer?.abandonStep(now: CACurrentMediaTime()) }
         syncController()
@@ -499,7 +584,22 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             lastActivity = now
             if demo.isFinished { self.demo = nil }
         }
-        if engine.isActive { engine.tick(dt: Float(dt), now: uptime) }
+        if let player {
+            if !playbackPaused, !player.isFinished || player.clock < player.duration {
+                // The player ticks the engine itself, on its own clock.
+                let result = player.advance(dt: dt * playbackSpeed, engine: engine, renderer: renderer)
+                rubbedBoxes += result.rubbed
+                if result.cleared { needsFull = true }
+                lastActivity = now
+                lastInput = now
+            }
+            if now - lastPlayheadSync > 0.1 || playbackPaused || player.clock >= player.duration {
+                lastPlayheadSync = now
+                syncPlayhead()
+            }
+        } else if engine.isActive {
+            engine.tick(dt: Float(dt), now: uptime)
+        }
         let pending = engine.takeStamps()
         renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: now)
         if !Perf.noSim { renderer.encodeSimulation(into: cb, dt: dt, now: now) }

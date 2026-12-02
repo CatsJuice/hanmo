@@ -84,6 +84,8 @@ final class PaperRenderer {
         var wet: MTLTexture, dry: MTLTexture
         var fineBox: Box?
         var fine: MTLTexture?
+        /// The caller's name for the step, handed back when it is undone or redone.
+        var tag = 0
         var bytes: Int {
             var n = w * h * 16
             if let b = fineBox { n += (b.x1 - b.x0) * (b.y1 - b.y0) * 8 }
@@ -99,6 +101,7 @@ final class PaperRenderer {
     private var base: (wet: MTLTexture, dry: MTLTexture)?
     private var stepOpen = false
     private var stepBox: Box?
+    private var stepTag = 0
 
     /// The sheet in tiles, each with the time until which it may still hold water (0 = dry).
     /// The simulation only runs in the wet ones, so a page of writing costs what the last few
@@ -359,6 +362,7 @@ final class PaperRenderer {
             if stepOpen, let box = stepBox, let base, box.x1 > box.x0, box.y1 > box.y0 {
                 entry = UndoEntry(x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0,
                                   wet: snapshot(blit, of: base.wet, box), dry: snapshot(blit, of: base.dry, box))
+                entry?.tag = stepTag
                 if let pending = pendingFine {
                     entry?.fineBox = pending.box
                     entry?.fine = pending.tex
@@ -398,7 +402,8 @@ final class PaperRenderer {
     }
 
     /// Call before anything that should be undoable as one step (a stroke, clearing the sheet).
-    func beginUndoStep(wholeSheet: Bool = false) {
+    /// `tag` names the step; `undo` and `redo` hand it back.
+    func beginUndoStep(wholeSheet: Bool = false, tag: Int = 0) {
         guard !wet.isEmpty else { return }
         closeStep()
         redoStack.removeAll()
@@ -416,6 +421,7 @@ final class PaperRenderer {
         blit.endEncoding()
         cb.commit()
         stepOpen = true
+        stepTag = tag
         stepBox = wholeSheet ? (0, 0, width, height) : nil
     }
 
@@ -437,6 +443,7 @@ final class PaperRenderer {
         let box: Box = (entry.x, entry.y, entry.x + entry.w, entry.y + entry.h)
         var inverse = UndoEntry(x: entry.x, y: entry.y, w: entry.w, h: entry.h,
                                 wet: snapshot(blit, of: wet[cur], box), dry: snapshot(blit, of: dry[cur], box))
+        inverse.tag = entry.tag
         for i in 0..<2 {
             copyBox(blit, from: entry.wet, at: (0, 0), size: (entry.w, entry.h), to: wet[i], at: (entry.x, entry.y))
             copyBox(blit, from: entry.dry, at: (0, 0), size: (entry.w, entry.h), to: dry[i], at: (entry.x, entry.y))
@@ -454,19 +461,25 @@ final class PaperRenderer {
         return inverse
     }
 
-    func undo(now: CFTimeInterval) {
+    /// Returns the tag of the step taken back.
+    @discardableResult
+    func undo(now: CFTimeInterval) -> Int? {
         closeStep()
-        guard let entry = undoStack.popLast() else { return }
+        guard let entry = undoStack.popLast() else { return nil }
         undoBytes -= entry.bytes
         if let inverse = exchange(entry, now: now) { redoStack.append(inverse) }
+        return entry.tag
     }
 
-    func redo(now: CFTimeInterval) {
-        guard let entry = redoStack.popLast() else { return }
+    /// Returns the tag of the step brought back.
+    @discardableResult
+    func redo(now: CFTimeInterval) -> Int? {
+        guard let entry = redoStack.popLast() else { return nil }
         if let inverse = exchange(entry, now: now) {
             undoStack.append(inverse)
             undoBytes += inverse.bytes
         }
+        return entry.tag
     }
 
     // MARK: Rubbing out

@@ -42,7 +42,8 @@ final class StrokeEngine {
     private var lastTime: TimeInterval = 0
     private var startTime: TimeInterval = 0
     private var distance: Float = 0
-    private var seed: Float = 0
+    /// Random phase of the bristle pattern for the current stroke.
+    private(set) var seed: Float = 0
     private var isPencil = false
     private var lastSample: BrushSample?
 
@@ -91,7 +92,8 @@ final class StrokeEngine {
 
     // MARK: Stroke lifecycle
 
-    func begin(_ s: BrushSample) {
+    /// `seed` repeats a recorded stroke's bristle pattern; nil picks a fresh one.
+    func begin(_ s: BrushSample, seed fixedSeed: Float? = nil) {
         isActive = true
         lastSample = s
         isPencil = s.isPencil
@@ -102,7 +104,7 @@ final class StrokeEngine {
         startTime = s.time
         speed = 0
         distance = 0
-        seed = Float.random(in: 0...1)
+        seed = fixedSeed ?? Float.random(in: 0...1)
         press = targetPress(s) * 0.5
         width = footprintWidth(press: press, tilt: tilt(s))
         axis = simd_length(s.azimuth) > 0.1 ? simd_normalize(s.azimuth) : SIMD2(0.5, 0.86)

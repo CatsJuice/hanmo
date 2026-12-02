@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// File-backed library of works: `Documents/works/<id>/{meta.json, ink.bin, thumb.jpg}`.
+/// File-backed library of works: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg}`.
 @MainActor
 final class ArtworkStore: ObservableObject {
     @Published private(set) var works: [Artwork] = []
@@ -56,6 +56,7 @@ final class ArtworkStore: ObservableObject {
     func thumbURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("thumb.jpg") }
     private func inkURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("ink.bin") }
     private func fineURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("fine.bin") }
+    private func strokesURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("strokes.bin") }
     private var foldersURL: URL { root.appendingPathComponent("folders.json") }
     private func metaURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("meta.json") }
 
@@ -201,13 +202,25 @@ final class ArtworkStore: ObservableObject {
 
     /// Raw RGBA16F ink layer (absorbance), LZFSE-compressed on disk.
     /// `fine` is the display-resolution detail layer (see `PaperRenderer.fineData`).
-    func saveInk(_ raw: Data, fine: Data?, thumbnail: UIImage?, for work: Artwork) {
+    /// `recording` is how the ink was written (see `InkRecording`); nil removes any older one.
+    func saveInk(_ raw: Data, fine: Data?, recording: InkRecording?, thumbnail: UIImage?, for work: Artwork) {
         var work = work
         work.updatedAt = Date()
+        work.replayable = recording?.isReplayable ?? false
         update(work)
+        if let i = works.firstIndex(where: { $0.id == work.id }), works[i].replayable != work.replayable {
+            works[i].replayable = work.replayable
+            writeMeta(works[i])
+        }
         if let thumbnail { thumbnails[work.id] = thumbnail }
         let inkURL = inkURL(work.id), thumbURL = thumbURL(work.id), fineURL = fineURL(work.id), id = work.id
+        let strokesURL = strokesURL(work.id)
         Task.detached(priority: .utility) {
+            if let packed = recording?.encoded() {
+                try? packed.write(to: strokesURL, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: strokesURL)
+            }
             if let packed = try? (raw as NSData).compressed(using: .lzfse) {
                 try? (packed as Data).write(to: inkURL, options: .atomic)
             }
@@ -236,6 +249,12 @@ final class ArtworkStore: ObservableObject {
               let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data,
               raw.count == work.inkWidth * work.inkHeight * 8 else { return nil }
         return raw
+    }
+
+    /// How the work's ink was written, if that was recorded.
+    func loadRecording(for work: Artwork) -> InkRecording? {
+        guard let data = try? Data(contentsOf: strokesURL(work.id)) else { return nil }
+        return InkRecording.decode(data)
     }
 
     func loadFine(for work: Artwork) -> Data? {

@@ -128,7 +128,12 @@ struct ShareAnchor: UIViewRepresentable {
 
         /// Brings up the system share sheet for `url`, once whatever is on top has gone away.
         func present(_ url: URL, attempt: Int = 0) {
-            guard let view, let root = view.window?.rootViewController else { return }
+            guard let view, view.window != nil else { return }
+            // The controller the button belongs to, so that inside a full-screen cover the sheet
+            // goes over the cover, not the screen under it.
+            var responder: UIResponder? = view
+            while let r = responder, !(r is UIViewController) { responder = r.next }
+            guard let root = (responder as? UIViewController) ?? view.window?.rootViewController else { return }
             if root.presentedViewController != nil, attempt < 30 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.present(url, attempt: attempt + 1) }
                 return

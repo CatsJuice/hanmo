@@ -22,6 +22,8 @@ struct DeskView: View {
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
     @State private var confirmingClear = false
+    /// The writing being played back over the desk.
+    @State private var replay: InkRecording?
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -64,6 +66,11 @@ struct DeskView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { save() }
         }
+        .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
+            if let replay {
+                PlaybackView(artwork: artwork, recording: replay) { self.replay = nil }
+            }
+        }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
     }
@@ -94,6 +101,10 @@ struct DeskView: View {
                     }
                     .panelBackground()
                 }
+            DeskButton(symbol: "play.circle", label: "书写回放", enabled: canvas.canReplay) {
+                save()
+                replay = canvas.recording
+            }
             DeskButton(symbol: "doc.badge.plus", label: "换一张新纸") { confirmingClear = true }
                 .confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $confirmingClear, titleVisibility: .visible) {
                     Button("换新纸", role: .destructive) {
@@ -277,7 +288,8 @@ struct DeskView: View {
         canvas.setPaper(artwork.paper)
         canvas.setGuide(artwork.guide)
         canvas.setEvaporation(session.ink.evaporation)
-        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork), fine: store.loadFine(for: artwork))
+        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
+                      fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
         canvas.onStrokeEnd = { markDirty() }
         if ProcessInfo.processInfo.arguments.contains("-demo") { canvas.view?.runDemo() }
     }
@@ -300,6 +312,7 @@ struct DeskView: View {
         dirty = false
         artwork.inkWidth = export.width
         artwork.inkHeight = export.height
-        store.saveInk(export.ink, fine: export.fine, thumbnail: export.thumbnail, for: artwork)
+        store.saveInk(export.ink, fine: export.fine, recording: export.recording, thumbnail: export.thumbnail, for: artwork)
+        artwork.replayable = export.recording?.isReplayable ?? false
     }
 }

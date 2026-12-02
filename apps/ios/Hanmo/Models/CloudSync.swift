@@ -7,7 +7,7 @@ import Foundation
 /// replaces the older; deletions travel as a list of what was deleted and when, so a work
 /// removed on one device does not come back from another.
 ///
-/// Layout in the container: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, thumb.jpg}`,
+/// Layout in the container: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg}`,
 /// `Documents/folders.json`, `Documents/deleted.json`.
 final class CloudSync: @unchecked Sendable {
     enum State: Equatable {
@@ -20,7 +20,7 @@ final class CloudSync: @unchecked Sendable {
         case waiting
     }
 
-    static let workFiles = ["ink.bin", "fine.bin", "thumb.jpg"]
+    static let workFiles = ["ink.bin", "fine.bin", "strokes.bin", "thumb.jpg"]
 
     private let local: URL
     private let queue = DispatchQueue(label: "hanmo.cloud", qos: .utility)
@@ -257,6 +257,9 @@ final class CloudSync: @unchecked Sendable {
                     for name in Self.workFiles {
                         if let data = try? Data(contentsOf: ldir.appendingPathComponent(name)) {
                             write(data, to: cdir.appendingPathComponent(name))
+                        } else if name == "strokes.bin", cnames.contains(name) {
+                            // The ink went on without a recording: the old one no longer matches.
+                            remove(cdir.appendingPathComponent(name))
                         }
                     }
                 }
@@ -283,6 +286,10 @@ final class CloudSync: @unchecked Sendable {
                 }
                 try? fm.createDirectory(at: ldir, withIntermediateDirectories: true)
                 for (name, data) in files { try? data.write(to: ldir.appendingPathComponent(name), options: .atomic) }
+                // New ink without a recording: an older recording here would not match it.
+                if l != nil, l!.inkRev != c.inkRev, !files.contains(where: { $0.0 == "strokes.bin" }) {
+                    try? fm.removeItem(at: ldir.appendingPathComponent("strokes.bin"))
+                }
                 try? cmetaData.write(to: ldir.appendingPathComponent("meta.json"), options: .atomic)
                 changedLocal = true
             default:

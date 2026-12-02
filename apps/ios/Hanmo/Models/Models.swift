@@ -195,6 +195,8 @@ struct Artwork: Identifiable, Codable, Hashable {
     var changedAt: Date? = Date()
     /// Changes whenever the ink is saved, so syncing knows whether the heavy files differ.
     var inkRev: String?
+    /// How the ink was written is on disk and can be played back from a blank sheet.
+    var replayable: Bool?
 
     var paper: PaperKind { PaperKind.find(paperID) }
     var stamp: Date { changedAt ?? updatedAt }
