@@ -106,6 +106,26 @@ final class ArtworkStore: ObservableObject {
         return work
     }
 
+    /// A second copy of a work, ink and all, filed next to the original.
+    @discardableResult
+    func duplicate(_ work: Artwork) -> Artwork {
+        var copy = work
+        copy.id = UUID()
+        copy.title = work.title + " 副本"
+        copy.createdAt = Date()
+        copy.updatedAt = Date()
+        // Everything the work has on disk goes along; the record is then written over.
+        do {
+            try FileManager.default.copyItem(at: dir(work.id), to: dir(copy.id))
+        } catch {
+            try? FileManager.default.createDirectory(at: dir(copy.id), withIntermediateDirectories: true)
+        }
+        // A thumbnail still on its way to disk exists only here.
+        if let fresh = thumbnails[work.id] { thumbnails[copy.id] = fresh }
+        update(copy)
+        return copy
+    }
+
     func update(_ work: Artwork) {
         writeMeta(work)
         if let i = works.firstIndex(where: { $0.id == work.id }) {

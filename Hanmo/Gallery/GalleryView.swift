@@ -348,6 +348,11 @@ struct GalleryView: View {
                 Label("重命名", systemImage: "pencil")
             }
             Button {
+                withAnimation(.spring(duration: 0.4, bounce: 0.15)) { _ = store.duplicate(work) }
+            } label: {
+                Label("复制一份", systemImage: "plus.square.on.square")
+            }
+            Button {
                 selecting = true
                 selection.insert(work.id)
             } label: {
