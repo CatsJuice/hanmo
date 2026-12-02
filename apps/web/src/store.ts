@@ -1,6 +1,10 @@
 // Port of apps/ios/Hanmo/Models/ArtworkStore.swift onto IndexedDB: work metadata, folders, and
-// per-work blobs (gzip-compressed ink layers and a JPEG thumbnail).
-import { newArtwork, type Artwork, type GuideConfig, type PaperSize, type WorkFolder } from '@hanmo/core';
+// per-work blobs (gzip-compressed ink layers and recording, and a JPEG thumbnail).
+import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
+import { rebuildInk } from './rebuild';
+
+/** Everything a work keeps in the blob store, by key suffix. */
+const BLOBS = ['ink', 'fine', 'strokes', 'thumb'];
 
 const DB_NAME = 'hanmo';
 const DB_VERSION = 1;
@@ -41,6 +45,9 @@ export class ArtworkStore {
   /** Object URLs of thumbnails, by work id. */
   thumbnails = new Map<string, string>();
   ready: Promise<void>;
+  /** Works whose ink is still being written from their recording, with how far along (0…1).
+   *  They cannot be opened until it is done. */
+  preparing = new Map<string, number>();
   private db!: IDBDatabase;
   private listeners = new Set<Listener>();
   private version = 0;
@@ -68,6 +75,7 @@ export class ArtworkStore {
 
   private async load() {
     this.db = await openDB();
+    await this.addSamplesOnce();
     const tx = this.db.transaction(['works', 'folders'], 'readonly');
     this.works = await request(tx.objectStore('works').getAll() as IDBRequest<Artwork[]>);
     this.folders = (await request(tx.objectStore('folders').getAll() as IDBRequest<WorkFolder[]>)).sort((a, b) => a.createdAt - b.createdAt);
@@ -87,6 +95,90 @@ export class ArtworkStore {
       }),
     );
     this.emit();
+    void this.prepareInk();
+  }
+
+  // MARK: Samples
+
+  /**
+   * The first time the library opens, the sample works go into it: their meta, recording and
+   * thumbnail. Their ink is written afterwards from the recording (see `prepareInk`).
+   */
+  private async addSamplesOnce() {
+    if (localStorage.getItem('hanmo.samplesAdded')) return;
+    try {
+      const base = new URL('samples/', document.baseURI);
+      const slugs = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      const known = new Set((await request(this.db.transaction('works', 'readonly').objectStore('works').getAllKeys())) as string[]);
+      for (const slug of slugs) {
+        const dir = new URL(`${slug}/`, base);
+        const [meta, strokes, thumb] = await Promise.all([
+          fetch(new URL('meta.json', dir)).then((r) => r.json() as Promise<Artwork>),
+          fetch(new URL('strokes.bin', dir)).then((r) => r.blob()),
+          fetch(new URL('thumb.jpg', dir)).then((r) => r.blob()),
+        ]);
+        if (known.has(meta.id)) continue;
+        await this.putBlob(`${meta.id}/strokes`, strokes);
+        await this.putBlob(`${meta.id}/thumb`, thumb);
+        await this.put('works', meta);
+      }
+      localStorage.setItem('hanmo.samplesAdded', '1');
+    } catch (e) {
+      // Offline or the files are missing: try again next time.
+      console.warn('Sample works not added', e);
+    }
+  }
+
+  /** Writes the ink of every work that has a playable recording but no ink yet, one at a time. */
+  private async prepareInk() {
+    const todo: Artwork[] = [];
+    for (const w of this.works) {
+      if (await this.getBlob(`${w.id}/ink`)) continue;
+      const recording = await this.loadRecording(w);
+      if (isReplayable(recording)) todo.push(w);
+    }
+    if (!todo.length) return;
+    for (const w of todo) this.preparing.set(w.id, 0);
+    this.emit();
+    for (const w of todo) {
+      try {
+        await this.rebuild(w);
+      } catch (e) {
+        console.warn('Could not write the ink of', w.title, e);
+      }
+      this.preparing.delete(w.id);
+      this.emit();
+    }
+  }
+
+  private async rebuild(work: Artwork) {
+    const recording = await this.loadRecording(work);
+    if (!recording) return;
+    let shown = 0;
+    const gone = () => !this.works.some((w) => w.id === work.id);
+    const result = await rebuildInk(
+      work,
+      recording,
+      (p) => {
+        // Redraw the ring only when it has moved visibly.
+        if (p - shown < 0.01 && p < 1) return;
+        shown = p;
+        this.preparing.set(work.id, p);
+        this.emit();
+      },
+      gone,
+    );
+    if (!result || gone()) return;
+    // The fine layer first: the ink is what says the work is ready.
+    await this.putBlob(`${work.id}/fine`, await compress(result.fine));
+    await this.putBlob(`${work.id}/ink`, await compress(result.ink));
+    // Its size goes on record without touching its dates, so it keeps its place in the library.
+    const current = this.works.find((w) => w.id === work.id);
+    if (current) {
+      current.inkWidth = result.width;
+      current.inkHeight = result.height;
+      await this.put('works', current);
+    }
   }
 
   private put(store: 'works' | 'folders', value: unknown) {
@@ -167,7 +259,7 @@ export class ArtworkStore {
           this.emit();
         }
       }
-      for (const k of ['ink', 'fine', 'thumb']) {
+      for (const k of BLOBS) {
         const blob = await this.getBlob(`${work.id}/${k}`);
         if (blob) await this.putBlob(`${copy.id}/${k}`, blob);
       }
@@ -189,7 +281,7 @@ export class ArtworkStore {
     const tx = this.db.transaction(['works', 'blobs'], 'readwrite');
     for (const id of ids) {
       tx.objectStore('works').delete(id);
-      for (const k of ['ink', 'fine', 'thumb']) tx.objectStore('blobs').delete(`${id}/${k}`);
+      for (const k of BLOBS) tx.objectStore('blobs').delete(`${id}/${k}`);
       const url = this.thumbnails.get(id);
       if (url) URL.revokeObjectURL(url);
       this.thumbnails.delete(id);
@@ -198,9 +290,10 @@ export class ArtworkStore {
     this.emit();
   }
 
-  /** Raw RGBA16F ink layer (absorbance) and the display-resolution detail layer. */
-  async saveInk(work: Artwork, ink: Uint16Array, fine: ArrayBuffer | null, thumbnail: Blob | null) {
-    this.update({ ...work, updatedAt: Date.now() });
+  /** Raw RGBA16F ink layer (absorbance) and the display-resolution detail layer.
+   *  `recording` is how the ink was written; null removes any older one. */
+  async saveInk(work: Artwork, ink: Uint16Array, fine: ArrayBuffer | null, recording: InkRecording | null, thumbnail: Blob | null) {
+    this.update({ ...work, updatedAt: Date.now(), replayable: isReplayable(recording) });
     if (thumbnail) {
       const old = this.thumbnails.get(work.id);
       if (old) URL.revokeObjectURL(old);
@@ -208,8 +301,21 @@ export class ArtworkStore {
       this.emit();
       await this.putBlob(`${work.id}/thumb`, thumbnail);
     }
+    if (recording) await this.putBlob(`${work.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(recording))));
+    else await request(this.db.transaction('blobs', 'readwrite').objectStore('blobs').delete(`${work.id}/strokes`));
     await this.putBlob(`${work.id}/ink`, await compress(ink));
     if (fine) await this.putBlob(`${work.id}/fine`, await compress(fine));
+  }
+
+  /** How the work's ink was written, if that was recorded. */
+  async loadRecording(work: Artwork): Promise<InkRecording | null> {
+    const blob = await this.getBlob(`${work.id}/strokes`);
+    if (!blob) return null;
+    try {
+      return decodeRecording(new TextDecoder().decode(await decompress(blob)));
+    } catch {
+      return null;
+    }
   }
 
   async loadInk(work: Artwork): Promise<Uint16Array | null> {

@@ -182,6 +182,8 @@ export interface Artwork {
   inkHeight: number;
   /** The folder this work is filed in; null on the top level. */
   folderID: string | null;
+  /** How the ink was written is stored and can be played back from a blank sheet. */
+  replayable?: boolean;
 }
 
 export interface WorkFolder {

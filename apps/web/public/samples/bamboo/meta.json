@@ -1,0 +1,19 @@
+{
+  "createdAt" : 1790811600000,
+  "folderID" : null,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.059999999999999998,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 69,
+  "id" : "8277a224-0781-593a-b0e6-b6286f5c8119",
+  "inkHeight" : 0,
+  "inkWidth" : 0,
+  "paperID" : "sheng",
+  "replayable" : true,
+  "title" : "墨竹",
+  "updatedAt" : 1790811600000,
+  "widthCM" : 34
+}

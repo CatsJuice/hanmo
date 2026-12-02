@@ -1,8 +1,9 @@
 // Port of RootView in apps/ios/Hanmo/App/HanmoApp.swift: the gallery, with the desk opened over
 // it; the sheet flies between its thumbnail and its place on the desk. Everything is drawn into
 // one WebGL canvas.
-import { defaultGuide, findPaper, PAPER_SIZES, type Artwork } from '@hanmo/core';
+import { defaultGuide, findPaper, PAPER_SIZES, type Artwork, type InkRecording } from '@hanmo/core';
 import { DeskScreen } from './desk/desk';
+import { PlaybackScreen } from './desk/playback';
 import { GalleryScreen, type Shade } from './gallery/gallery';
 import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
@@ -54,6 +55,8 @@ export class App {
   readonly ui: UI;
   private gallery: GalleryScreen;
   private desk: DeskScreen | null = null;
+  /** 书写回放, over the desk or the gallery. */
+  private playback: PlaybackScreen | null = null;
   private flight: Flight | null = null;
   private raf = 0;
 
@@ -61,7 +64,7 @@ export class App {
     this.gfx = new Compositor(canvas);
     this.ui = new UI(this.gfx);
     this.ui.onInvalidate = this.invalidate;
-    this.gallery = new GalleryScreen({ invalidate: this.invalidate, open: (w, from) => this.open(w, from) });
+    this.gallery = new GalleryScreen({ invalidate: this.invalidate, open: (w, from) => this.open(w, from), replay: (w, r) => this.replay(w, r) });
     store.subscribe(this.invalidate);
     onPrefsChange(() => {
       this.gfx.redrawAll();
@@ -94,13 +97,21 @@ export class App {
     this.raf = 0;
     this.render(now / 1000);
     const desk = this.desk;
-    if (this.ui.wantsFrame || this.flight || (desk && desk.active)) this.invalidate();
+    if (this.ui.wantsFrame || this.flight || (desk && desk.active) || this.playback?.active) this.invalidate();
   };
 
   private render(t: number) {
     const ui = this.ui, gfx = this.gfx;
     const W = innerWidth, H = innerHeight;
     gfx.resize(W, H, Math.min(2, devicePixelRatio || 1));
+    if (this.playback) {
+      this.playback.step();
+      ui.begin(t, W, H);
+      this.playback.build(ui);
+      ui.end();
+      gfx.render(ui.ops);
+      return;
+    }
     this.desk?.step();
     ui.begin(t, W, H);
     this.land(t);
@@ -166,8 +177,26 @@ export class App {
 
   // MARK: Moving between the gallery and the desk
 
+  /** Plays back how a work was written, over whatever is showing. */
+  private replay(work: Artwork, recording: InkRecording) {
+    if (this.playback || this.flight) return;
+    this.ui.blur();
+    this.playback = new PlaybackScreen(this.gfx, work, recording, {
+      invalidate: this.invalidate,
+      close: () => {
+        this.playback?.dispose();
+        this.playback = null;
+        this.ui.blur();
+        this.gfx.redrawAll();
+        this.invalidate();
+      },
+    });
+    this.gfx.redrawAll();
+    this.invalidate();
+  }
+
   private showDesk(work: Artwork) {
-    const desk = new DeskScreen(this.gfx, work, { invalidate: this.invalidate, close: (w) => this.close(w) });
+    const desk = new DeskScreen(this.gfx, work, { invalidate: this.invalidate, close: (w) => this.close(w), replay: (w, r) => this.replay(w, r) });
     this.desk = desk;
     this.ui.blur();
     void desk.load().catch((e) => {
@@ -252,6 +281,15 @@ export class App {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('keydown', (e) => {
       if (ui.focus) return;
+      if (this.playback) {
+        if (e.key === 'Escape') this.playback.escape();
+        else if (e.key === ' ') {
+          e.preventDefault();
+          this.playback.togglePlaying();
+        }
+        this.invalidate();
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'z' && this.desk) {
         e.preventDefault();

@@ -1,7 +1,7 @@
 // Port of apps/ios/Hanmo/Gallery/GalleryView.swift onto the canvas: every work a sheet lying on
 // the desk, which can be filed into folders (drag a work onto a folder, or select several and
 // move them). The works scroll under the glass controls at the top.
-import { defaultGuide, findPaper, PAPER_SIZES, type Artwork, type GuideConfig, type WorkFolder } from '@hanmo/core';
+import { defaultGuide, findPaper, isReplayable, PAPER_SIZES, type Artwork, type GuideConfig, type InkRecording, type WorkFolder } from '@hanmo/core';
 import type { Rect } from '../gfx/compositor';
 import type { Sprite } from '../gfx/sprites';
 import type { PEvent, UI } from '../gfx/ui';
@@ -115,7 +115,7 @@ export class GalleryScreen {
   /** A work not drawn in its place (it is in flight). */
   hidden: string | null = null;
 
-  constructor(private hooks: { invalidate: () => void; open: (work: Artwork, from: Rect | null) => void }) {
+  constructor(private hooks: { invalidate: () => void; open: (work: Artwork, from: Rect | null) => void; replay: (work: Artwork, recording: InkRecording) => void }) {
     this.thumbs = new Thumbs(hooks.invalidate);
     store.subscribe(hooks.invalidate);
   }
@@ -399,6 +399,30 @@ export class GalleryScreen {
     return { x: ui.spring(`${key}.x`, to.x, o), y: ui.spring(`${key}.y`, to.y, o), w: ui.spring(`${key}.w`, to.w, o), h: ui.spring(`${key}.h`, to.h, o) };
   }
 
+  /** 铺墨中: a pale veil over the card with a ring that fills as the ink is written. */
+  private preparingVeil(ui: UI, key: string, r: Rect, progress: number, opacity: number, radius: number) {
+    ui.rect(`${key}.veilbg`, r, radius, { fill: [1, 1, 1, 0.55 * opacity] });
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2 - 10;
+    const shown = ui.spring(`${key}.ring`, progress, { stiffness: 90, damping: 20 });
+    const ink: [number, number, number, number] = [0, 0, 0, 0.75 * opacity];
+    // The ring is drawn in hundredths, so a sprite is made at most a hundred times.
+    const ring = (part: number) => {
+      const steps = Math.round(Math.max(0.03, Math.min(1, part)) * 100);
+      return ui.sprites.get(`ring|26|${steps}`, 26, 26, (ctx) => {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(13, 13, 11.5, -Math.PI / 2, -Math.PI / 2 + (2 * Math.PI * steps) / 100);
+        ctx.stroke();
+      });
+    };
+    const tint = (c: [number, number, number, number]) => ({ tint: [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]] as [number, number, number, number] });
+    ui.sprite(`${key}.ringbg`, ring(1), cx - 13, cy - 13, tint([0, 0, 0, 0.15 * opacity]));
+    ui.sprite(`${key}.ringfg`, ring(shown), cx - 13, cy - 13, tint(ink));
+    ui.text(`${key}.veiltx`, '铺墨中', SERIF(12, 500), cx, cy + 20, ink, { align: 'center' });
+  }
+
   /** The "···" under the pointer (always on touch screens) that opens a card's menu. */
   private moreButton(ui: UI, key: string, mr: Rect, look: Look, open: () => void, onPicture: boolean) {
     const touch = matchMedia('(hover: none)').matches;
@@ -424,6 +448,10 @@ export class GalleryScreen {
       img = this.thumb(ui, key, w, box, { lift: hov, radius: waterfall ? 4 : 6, faint: waterfall });
     }
     this.thumbRects.set(w.id, img);
+    // Its ink is still being written from the recording: it cannot be opened yet.
+    const preparing = store.preparing.get(w.id);
+    const veil = ui.spring(`${key}.veil`, preparing !== undefined ? 1 : 0, { stiffness: 120, damping: 24 });
+    if (veil > 0.01) this.preparingVeil(ui, key, img, preparing ?? 1, veil, waterfall ? 4 : 6);
     if (this.selecting) {
       const mx = img.x + img.w - 34, my = img.y + img.h - 34;
       ui.rect(`${key}.mark`, { x: mx, y: my, w: 26, h: 26 }, 13, { fill: selected ? BLUE : [0, 0, 0, 0.25], stroke: [1, 1, 1, 1], strokeWidth: 2, shadow: { dx: 0, dy: 1, blur: 2, color: [0, 0, 0, 0.3] } });
@@ -450,12 +478,15 @@ export class GalleryScreen {
           if (selected) next.delete(w.id);
           else next.add(w.id);
           this.selection = next;
-        } else {
+        } else if (!store.preparing.has(w.id)) {
           this.hooks.open(w, img);
         }
       },
-      onContext: (p) => (this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'work', work: w }),
+      onContext: (p) => {
+        if (!store.preparing.has(w.id)) this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'work', work: w };
+      },
       onDragStart: (p) => {
+        if (store.preparing.has(w.id)) return false;
         const ids = this.selecting && this.selection.has(w.id) ? [...this.selection] : [w.id];
         if (this.selecting && !this.selection.has(w.id)) return false;
         const t = findPaper(w.paperID).tint;
@@ -479,7 +510,7 @@ export class GalleryScreen {
     if (!this.selecting) {
       // Without captions the button sits on the sheet itself.
       const mr = waterfall ? { x: img.x + img.w - 36, y: img.y + 8, w: 28, h: 28 } : { x: box.x + box.w - 34, y: cy + 14, w: 30, h: 26 };
-      this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'work', work: w }), waterfall);
+      if (!store.preparing.has(w.id)) this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'work', work: w }), waterfall);
     }
   }
 
@@ -666,6 +697,20 @@ export class GalleryScreen {
             this.menu = null;
           },
         },
+        ...(w.replayable
+          ? [
+              {
+                label: '书写回放',
+                icon: 'replay',
+                onClick: () =>
+                  this.finish(() => {
+                    void store.loadRecording(w).then((r) => {
+                      if (r && isReplayable(r)) this.hooks.replay(w, r);
+                    });
+                  }),
+              },
+            ]
+          : []),
         { label: '复制一份', icon: 'duplicate', onClick: () => this.finish(() => store.duplicate(w)) },
         ...(w.folderID ? [{ label: '移出文件夹', icon: 'out', onClick: () => this.finish(() => store.move(new Set([w.id]), null)) }] : []),
         ...store.folders.filter((f) => f.id !== w.folderID).map((f) => ({ label: `移到「${f.name}」`, icon: 'folder', onClick: () => this.finish(() => store.move(new Set([w.id]), f.id)) })),

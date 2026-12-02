@@ -1,6 +1,6 @@
 // Port of apps/ios/Hanmo/Desk/DeskView.swift onto the canvas: the sheet on the desk, the tools on
 // a clear glass dock to the right (along the bottom in portrait), glass controls along the top.
-import { BRUSHES, findPaper, inkEvaporation, type Artwork } from '@hanmo/core';
+import { BRUSHES, findPaper, inkEvaporation, type Artwork, type InkRecording } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
@@ -71,7 +71,7 @@ export class DeskScreen {
   constructor(
     private gfx: Compositor,
     artwork: Artwork,
-    private hooks: { invalidate: () => void; close: (work: Artwork) => void },
+    private hooks: { invalidate: () => void; close: (work: Artwork) => void; replay: (work: Artwork, recording: InkRecording) => void },
   ) {
     this.artwork = artwork;
     const gl = gfx.gl;
@@ -109,9 +109,9 @@ export class DeskScreen {
   /** Reads the ink and lays the sheet out. */
   async load() {
     const work = this.artwork;
-    const [ink, fine] = await Promise.all([store.loadInk(work), store.loadFine(work)]);
+    const [ink, fine, recording] = await Promise.all([store.loadInk(work), store.loadFine(work), store.loadRecording(work)]);
     if (this.disposed) return;
-    this.paper.layOut(work.widthCM, work.heightCM, ink, fine);
+    this.paper.layOut(work.widthCM, work.heightCM, ink, fine, recording);
     this.loaded = true;
     if (new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
     this.hooks.invalidate();
@@ -146,7 +146,7 @@ export class DeskScreen {
     }
     const saved = { ...work, inkWidth: exp.width, inkHeight: exp.height };
     this.artwork = saved;
-    await store.saveInk(saved, exp.ink, exp.fine, exp.thumbnail);
+    await store.saveInk(saved, exp.ink, exp.fine, exp.recording, exp.thumbnail);
   }
 
   private markDirty() {
@@ -207,6 +207,13 @@ export class DeskScreen {
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  private async replay() {
+    this.panel = null;
+    const recording = this.paper.recorder.recording;
+    await this.save();
+    this.hooks.replay(this.artwork, recording);
   }
 
   private async back() {
@@ -329,6 +336,7 @@ export class DeskScreen {
     btn('h.undo', 'undo', '撤销 (⌘Z)', () => this.undo(), { disabled: !this.paper.canUndo });
     btn('h.redo', 'redo', '重做 (⇧⌘Z)', () => this.redo(), { disabled: !this.paper.canRedo });
     btn('h.share', 'share', '分享或保存图片', undefined, { panel: 'share' });
+    btn('h.replay', 'replay', '书写回放', () => void this.replay(), { disabled: !this.paper.canReplay });
     btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });

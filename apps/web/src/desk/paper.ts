@@ -4,11 +4,14 @@
 import {
   DEMO_SUITE,
   DemoPlayer,
+  InkPlayer,
+  InkRecorder,
   simulationSize,
   StrokeEngine,
   type BrushSample,
   type BrushState,
   type GuideConfig,
+  type InkRecording,
   type PaperKind,
 } from '@hanmo/core';
 import { PaperRenderer, penTilt, type Box, type GL, type IRect } from '@hanmo/render';
@@ -33,6 +36,8 @@ export type Rubber = { kind: 'free'; diameterCM: number } | { kind: 'cell' };
 export interface SheetExport {
   ink: Uint16Array;
   fine: ArrayBuffer;
+  /** How the ink was written. */
+  recording: InkRecording;
   width: number;
   height: number;
   thumbnail: Blob | null;
@@ -41,6 +46,12 @@ export interface SheetExport {
 export class PaperScene implements Drawable {
   readonly renderer: PaperRenderer;
   private engine: StrokeEngine;
+  /** Keeps step with the undo history, so the writing can be played back. */
+  readonly recorder = new InkRecorder();
+  /** Set while the sheet plays a recording instead of taking the pen. */
+  private player: InkPlayer | null = null;
+  private playbackPaused = false;
+  playbackSpeed = 1;
   zoom = 1;
   private pan = { x: 0, y: 0 };
   /** The part of the desk the sheet lies in, CSS px. */
@@ -86,13 +97,15 @@ export class PaperScene implements Drawable {
 
   // MARK: Sheet configuration
 
-  layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null) {
+  /** `recording` is how the ink being loaded was written, if it was recorded. */
+  layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null, recording?: InkRecording | null) {
     const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
     // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
     const screenPxPerCM = (96 / 2.54) * this.dpr;
     this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);
     if (ink) this.renderer.loadInk(ink);
     if (fine) this.renderer.loadFine(fine);
+    this.recorder.reset(size.width, size.height, recording ?? null, !ink);
     this.engine.pxPerCM = size.pxPerCM;
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
@@ -154,10 +167,12 @@ export class PaperScene implements Drawable {
     if (!rb) return;
     const [x, y] = this.sheetPoint({ x: e.clientX, y: e.clientY });
     const p = { x, y };
+    const time = e.timeStamp / 1000;
     if (rb.kind === 'free') {
       const radius = (rb.diameterCM / 2) * this.engine.pxPerCM;
       const box = r.erase(this.rubbedAt ?? p, p, radius);
       if (box) this.rubbedBoxes.push(box);
+      this.recorder.erasedAt(p, time);
       this.rubbedAt = p;
     } else {
       const cell = r.guideCell(p);
@@ -167,6 +182,7 @@ export class PaperScene implements Drawable {
       this.rubbedCell = cell;
       const box = r.eraseBox(cell);
       if (box) this.rubbedBoxes.push(box);
+      this.recorder.erasedCell(cell, time);
     }
   }
 
@@ -183,20 +199,28 @@ export class PaperScene implements Drawable {
     return this.renderer.width > 0;
   }
 
+  /** The writing on the sheet can be played back from a blank sheet. */
+  get canReplay() {
+    return !this.player && this.recorder.isReplayable;
+  }
+
   undo() {
-    if (!this.renderer.canUndo) return;
-    this.renderer.undo(now());
+    if (this.player || !this.renderer.canUndo) return;
+    const tag = this.renderer.undo(now());
+    if (tag !== null) this.recorder.undid(tag);
     this.changed();
   }
 
   redo() {
-    if (!this.renderer.canRedo) return;
-    this.renderer.redo(now());
+    if (this.player || !this.renderer.canRedo) return;
+    const tag = this.renderer.redo(now());
+    if (tag !== null) this.recorder.redid(tag);
     this.changed();
   }
 
   clearSheet() {
-    this.renderer.beginUndoStep(true);
+    if (this.player) return;
+    this.renderer.beginUndoStep(true, this.recorder.clear());
     this.renderer.clear();
     this.changed();
   }
@@ -211,6 +235,8 @@ export class PaperScene implements Drawable {
     const r = this.renderer;
     if (r.width === 0) return;
     r.clear();
+    // The reference strokes are not recorded, so what is on the sheet cannot be played back.
+    this.recorder.reset(r.width, r.height, null, false);
     this.demo = new DemoPlayer(DEMO_SUITE, [r.width, r.height], () => {
       r.beginUndoStep();
       r.beginStroke();
@@ -218,13 +244,48 @@ export class PaperScene implements Drawable {
     this.wake(false);
   }
 
-  /** Settled ink layers plus a thumbnail, for saving. */
+  /** Settled ink layers, how they were written, and a thumbnail, for saving. */
   async export(): Promise<SheetExport | null> {
     const r = this.renderer;
     const ink = r.inkData();
     if (!ink) return null;
     const fine = r.fineData();
-    return { ink, fine, width: r.width, height: r.height, thumbnail: await this.picture(900, true, 'image/jpeg') };
+    return { ink, fine, recording: this.recorder.recording, width: r.width, height: r.height, thumbnail: await this.picture(900, true, 'image/jpeg') };
+  }
+
+  // MARK: Playback
+
+  /** Turns the sheet into a player: the pen no longer writes, fingers and the wheel still zoom. */
+  play(recording: InkRecording) {
+    const r = this.renderer;
+    if (r.width === 0) return;
+    this.engine.cancel();
+    r.clear();
+    this.player = new InkPlayer(recording, r.width / Math.max(1, recording.width));
+    this.playbackPaused = false;
+    this.changed();
+  }
+
+  restart() {
+    const recording = this.player?.recording;
+    if (recording) this.play(recording);
+  }
+
+  setPaused(paused: boolean) {
+    this.playbackPaused = paused;
+    this.changed();
+  }
+
+  /** Seconds played, and in all. */
+  get playhead() {
+    return this.player?.clock ?? 0;
+  }
+  get playLength() {
+    return this.player?.duration ?? 0;
+  }
+  get isPlaying() {
+    const p = this.player;
+    return !!p && !this.playbackPaused && p.clock < p.duration;
   }
 
   /** The sheet as a picture, at most `maxSide` on its long side. */
@@ -338,6 +399,7 @@ export class PaperScene implements Drawable {
   }
 
   onHover = (p: PEvent | null) => {
+    if (this.player) return;
     if (this.rubber) {
       this.rubberAt = p && p.e.pointerType !== 'touch' ? { x: p.x, y: p.y } : this.drawingPointer !== null ? this.rubberAt : null;
       this.events.onWake?.();
@@ -369,14 +431,16 @@ export class PaperScene implements Drawable {
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       return;
     }
-    if (this.drawingPointer !== null) return;
+    if (this.drawingPointer !== null || this.player) return;
     if (e.pointerType === 'pen') this.pencilSeen = true;
     this.drawingPointer = e.pointerId;
     r.hover[3] = 0;
     if (this.rubber) {
       // One drag of the rubber is one undo step.
       this.strokeHasSnapshot = true;
-      r.beginUndoStep();
+      const rb = this.rubber;
+      const radius = rb.kind === 'free' ? (rb.diameterCM / 2) * this.engine.pxPerCM : 0;
+      r.beginUndoStep(false, this.recorder.beginErase(radius, e.timeStamp / 1000));
       this.rubbedAt = null;
       this.rubbedCell = null;
       this.rub(e);
@@ -386,9 +450,11 @@ export class PaperScene implements Drawable {
     }
     // A dry brush leaves no mark, so there is nothing to undo.
     this.strokeHasSnapshot = this.engine.brush.load > 0.003;
-    if (this.strokeHasSnapshot) r.beginUndoStep();
+    const first = this.sample(e);
+    const seed = Math.random();
+    if (this.strokeHasSnapshot) r.beginUndoStep(false, this.recorder.beginStroke(this.engine.brush, this.engine.paper, r.evaporation, seed, first));
     r.beginStroke();
-    this.engine.begin(this.sample(e));
+    this.engine.begin(first, seed);
     this.wake(false);
   };
 
@@ -426,7 +492,11 @@ export class PaperScene implements Drawable {
         for (const c of events.length ? events : [e]) this.rub(c);
         this.rubberAt = { x: p.x, y: p.y };
       } else {
-        for (const c of events.length ? events : [e]) this.engine.move(this.sample(c));
+        for (const c of events.length ? events : [e]) {
+          const s = this.sample(c);
+          this.engine.move(s);
+          if (this.strokeHasSnapshot) this.recorder.add(s);
+        }
       }
       this.wake(false);
     }
@@ -444,6 +514,7 @@ export class PaperScene implements Drawable {
     if (this.drawingPointer !== e.pointerId) return;
     if (this.rubber) {
       this.rub(e);
+      this.recorder.finish();
       this.drawingPointer = null;
       // A finger takes the outline away with it; a hovering mouse or pen keeps it.
       if (e.pointerType === 'touch') this.rubberAt = null;
@@ -452,8 +523,13 @@ export class PaperScene implements Drawable {
       this.wake(false);
       return;
     }
-    this.engine.move(this.sample(e));
+    const last = this.sample(e);
+    this.engine.move(last);
     this.engine.end();
+    if (this.strokeHasSnapshot) {
+      this.recorder.add(last);
+      this.recorder.finish();
+    }
     this.drawingPointer = null;
     this.events.onHistory?.();
     if (this.strokeHasSnapshot) this.events.onStrokeEnd?.();
@@ -471,6 +547,7 @@ export class PaperScene implements Drawable {
   private cancelStroke() {
     // A second finger arrived (pinch): take the stroke back.
     if (!this.rubber) this.engine.cancel();
+    this.recorder.abandon();
     this.rubberAt = null;
     this.drawingPointer = null;
     if (this.strokeHasSnapshot) this.renderer.abandonStep(now());
@@ -490,7 +567,7 @@ export class PaperScene implements Drawable {
   /** True while ink is moving or wet, or input just arrived. */
   get active() {
     const t = now();
-    return !this.disposed && (this.engine.isActive || this.renderer.isWet || !!this.demo || t - this.lastActivity <= 0.4 || t - this.lastInput < 0.3 || this.needsFull);
+    return !this.disposed && (this.engine.isActive || this.renderer.isWet || !!this.demo || this.isPlaying || t - this.lastActivity <= 0.4 || t - this.lastInput < 0.3 || this.needsFull);
   }
 
   /**
@@ -512,11 +589,21 @@ export class PaperScene implements Drawable {
         this.events.onHistory?.();
       }
     }
-    if (this.engine.isActive) this.engine.tick(dt, t);
+    const player = this.player;
+    if (player) {
+      if (!this.playbackPaused && player.clock < player.duration) {
+        // The player ticks the engine itself, on its own clock.
+        const res = player.advance(dt * this.playbackSpeed, this.engine, r);
+        this.rubbedBoxes.push(...res.rubbed);
+        if (res.cleared) this.needsFull = true;
+        this.lastActivity = t;
+        this.lastInput = t;
+      }
+    } else if (this.engine.isActive) this.engine.tick(dt, t);
     const pending = this.engine.takeStamps();
     r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
     // Ink only drying wants no more than 30 steps of the simulation a second.
-    const busy = this.engine.isActive || !!this.demo || pending.contact.count > 0 || t - this.lastInput < 0.3;
+    const busy = this.engine.isActive || !!this.demo || this.isPlaying || pending.contact.count > 0 || t - this.lastInput < 0.3;
     if (busy || t - this.lastSim >= 1 / 31) {
       r.simulate(this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt, t);
       this.lastSim = t;

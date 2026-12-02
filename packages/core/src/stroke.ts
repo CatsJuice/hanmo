@@ -81,7 +81,7 @@ export class StrokeEngine {
   private lastTime = 0;
   private startTime = 0;
   private distance = 0;
-  private seed = 0;
+  private _seed = 0;
   private isPencil = false;
   private lastSample: BrushSample | null = null;
   private scratch = new Float32Array(STAMP_FLOATS);
@@ -141,7 +141,13 @@ export class StrokeEngine {
 
   // MARK: Stroke lifecycle
 
-  begin(s: BrushSample) {
+  /** Random phase of the bristle pattern for the current stroke. */
+  get seed() {
+    return this._seed;
+  }
+
+  /** `seed` repeats a recorded stroke's bristle pattern; leave it out for a fresh one. */
+  begin(s: BrushSample, seed?: number) {
     this.isActive = true;
     this.lastSample = { ...s };
     this.isPencil = s.isPencil;
@@ -152,7 +158,7 @@ export class StrokeEngine {
     this.startTime = s.time;
     this.speed = 0;
     this.distance = 0;
-    this.seed = Math.random();
+    this._seed = seed ?? Math.random();
     this.press = this.targetPress(s) * 0.5;
     this.width = this.footprintWidth(this.press, this.tilt(s));
     const al = len(s.azimuth[0], s.azimuth[1]);
@@ -347,7 +353,7 @@ export class StrokeEngine {
     s[4] = tipRadius; s[5] = rootRadius; s[6] = seep ? 0 : dryness; s[7] = this.distance;
     s[8] = pg[0] * pigment; s[9] = pg[1] * pigment; s[10] = pg[2] * pigment; s[11] = water;
     // A seeping brush soaks in everywhere, with no bristle gaps.
-    s[12] = seep ? 0 : rough; s[13] = this.seed; s[14] = this.axis[0]; s[15] = this.axis[1];
+    s[12] = seep ? 0 : rough; s[13] = this._seed; s[14] = this.axis[0]; s[15] = this.axis[1];
     s[16] = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36);
     s[17] = 0; s[18] = 0; s[19] = 0;
   }

@@ -1,0 +1,19 @@
+{
+  "createdAt" : 1790808600000,
+  "folderID" : null,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.059999999999999998,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 34,
+  "id" : "a079538f-7cdf-50fe-bc07-5e4dafd6d8b4",
+  "inkHeight" : 0,
+  "inkWidth" : 0,
+  "paperID" : "banshu",
+  "replayable" : true,
+  "title" : "Still Water",
+  "updatedAt" : 1790808600000,
+  "widthCM" : 46
+}

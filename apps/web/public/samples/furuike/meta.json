@@ -1,0 +1,19 @@
+{
+  "createdAt" : 1790809800000,
+  "folderID" : null,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.059999999999999998,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 69,
+  "id" : "4e64abfb-d274-5d99-8ace-290c6e93603d",
+  "inkHeight" : 0,
+  "inkWidth" : 0,
+  "paperID" : "shu",
+  "replayable" : true,
+  "title" : "古池や",
+  "updatedAt" : 1790809800000,
+  "widthCM" : 34
+}

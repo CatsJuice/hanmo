@@ -63,6 +63,11 @@ export const ICONS: Record<string, string> = {
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   waterfall: 'M4 4h7v9H4zM13 4h7v5h-7zM4 15h7v5H4zM13 11h7v9h-7z',
   tray: 'M3 13.5L6 5h12l3 8.5V19a1 1 0 01-1 1H4a1 1 0 01-1-1zM3 13.5h5l1.5 2.5h5l1.5-2.5h5',
+  close: 'M6 6l12 12M18 6L6 18',
+  play: 'M8 5.5v13l10.5-6.5z',
+  pause: 'M8.5 5.5v13M15.5 5.5v13',
+  restart: 'M6 5.5v13M18 5.5v13L8.5 12z',
+  replay: circle(12, 12, 9) + 'M10 8.5v7l5.5-3.5z',
 };
 
 interface Entry {

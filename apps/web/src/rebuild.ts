@@ -1,0 +1,82 @@
+// Port of apps/ios/Hanmo/Ink/InkRebuild.swift: writes a recording onto a blank sheet of its own,
+// off screen, and hands back the settled ink. This is how the sample works get their ink: only
+// their recordings come with the site, and the ink is written the first time it is opened.
+import { BrushState, findPaper, InkPlayer, simulationSize, StrokeEngine, type Artwork, type InkRecording } from '@hanmo/core';
+import { createContext, PaperRenderer } from '@hanmo/render';
+import { WEB_SIM_PIXELS } from './desk/paper';
+
+export interface RebuiltInk {
+  ink: Uint16Array;
+  fine: ArrayBuffer;
+  width: number;
+  height: number;
+}
+
+/** Lets the page breathe between slices of work. */
+const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Plays `recording` on a sheet the size of `work` as fast as the page allows, a slice at a time
+ * so the page stays responsive. `progress` is told how far along it is, 0…1, now and then.
+ * `cancelled` stops it early (the work was deleted).
+ */
+export async function rebuildInk(work: Artwork, recording: InkRecording, progress?: (p: number) => void, cancelled?: () => boolean): Promise<RebuiltInk | null> {
+  // A context of its own, so nothing here disturbs the page's drawing state.
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const gl = createContext(canvas);
+  const renderer = new PaperRenderer(gl);
+  try {
+    renderer.fineBudget = 8_000_000;
+    renderer.paper = findPaper(work.paperID);
+    renderer.guide = { ...work.guide };
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    // The detail layer as the desk would make it on this screen (see PaperScene.layOut).
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
+    const engine = new StrokeEngine(new BrushState());
+    engine.paper = renderer.paper;
+    engine.pxPerCM = size.pxPerCM;
+    const player = new InkPlayer(recording, size.width / Math.max(1, recording.width));
+
+    let clock = 0;
+    const step = (dt: number) => {
+      if (player.clock < player.duration) player.advance(dt, engine, renderer);
+      const pending = engine.takeStamps();
+      renderer.applyStamps(pending.contact, pending.seep, pending.min, pending.max, clock);
+      renderer.simulate(dt, clock);
+      clock += dt;
+    };
+    const dt = 1 / 60;
+    // Drying takes the last fifth of the bar.
+    while (player.clock < player.duration) {
+      const until = performance.now() + 14;
+      while (player.clock < player.duration && performance.now() < until) step(dt);
+      progress?.((0.8 * player.clock) / Math.max(player.duration, 0.01));
+      // Wait for the GPU, or it queues up work faster than it does it.
+      gl.finish();
+      await yieldToPage();
+      if (cancelled?.()) return null;
+    }
+    // Let every last drop settle and dry.
+    let waited = 0;
+    while (renderer.isWet && waited < 150) {
+      const until = performance.now() + 14;
+      while (renderer.isWet && waited < 150 && performance.now() < until) {
+        step(0.05);
+        waited += 0.05;
+      }
+      progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
+      gl.finish();
+      await yieldToPage();
+      if (cancelled?.()) return null;
+    }
+    const ink = renderer.inkData();
+    if (!ink) return null;
+    progress?.(1);
+    return { ink, fine: renderer.fineData(), width: renderer.width, height: renderer.height };
+  } finally {
+    renderer.dispose();
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+}

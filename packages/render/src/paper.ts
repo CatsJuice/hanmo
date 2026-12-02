@@ -18,6 +18,8 @@ interface UndoEntry {
   dry: Target;
   fineBox: Box | null;
   fine: Target | null;
+  /** The caller's name for the step, handed back when it is undone or redone. */
+  tag: number;
 }
 
 const entryBytes = (e: UndoEntry) => e.wet.bytes + e.dry.bytes + (e.fine?.bytes ?? 0);
@@ -75,6 +77,7 @@ export class PaperRenderer {
   private base: { wet: Target; dry: Target } | null = null;
   private stepOpen = false;
   private stepBox: Box | null = null;
+  private stepTag = 0;
 
   private readonly tileSize = 96;
   private tilesX = 0;
@@ -270,6 +273,7 @@ export class PaperRenderer {
         dry: this.snapshot(this.base.dry, box),
         fineBox: null,
         fine: null,
+        tag: this.stepTag,
       };
       if (this.pendingFine) {
         entry.fineBox = this.pendingFine.box;
@@ -320,8 +324,9 @@ export class PaperRenderer {
     this.redoStack = [];
   }
 
-  /** Call before anything that should be undoable as one step (a stroke, clearing the sheet). */
-  beginUndoStep(wholeSheet = false) {
+  /** Call before anything that should be undoable as one step (a stroke, clearing the sheet).
+   *  `tag` names the step; `undo` and `redo` hand it back. */
+  beginUndoStep(wholeSheet = false, tag = 0) {
     if (this.wet.length === 0) return;
     this.closeStep();
     this.clearRedo();
@@ -332,6 +337,7 @@ export class PaperRenderer {
       this.pendingFine = { box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) };
     }
     this.stepOpen = true;
+    this.stepTag = tag;
     this.stepBox = wholeSheet ? { x0: 0, y0: 0, x1: this.width, y1: this.height } : null;
   }
 
@@ -374,20 +380,24 @@ export class PaperRenderer {
     return inverse;
   }
 
-  undo(now: number) {
+  /** Returns the tag of the step taken back. */
+  undo(now: number): number | null {
     this.closeStep();
     const entry = this.undoStack.pop();
-    if (!entry) return;
+    if (!entry) return null;
     this.undoBytes -= entryBytes(entry);
     this.redoStack.push(this.exchange(entry, now));
+    return entry.tag;
   }
 
-  redo(now: number) {
+  /** Returns the tag of the step brought back. */
+  redo(now: number): number | null {
     const entry = this.redoStack.pop();
-    if (!entry) return;
+    if (!entry) return null;
     const inverse = this.exchange(entry, now);
     this.undoStack.push(inverse);
     this.undoBytes += entryBytes(inverse);
+    return entry.tag;
   }
 
   // MARK: Rubbing out
