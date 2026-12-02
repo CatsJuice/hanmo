@@ -4,15 +4,15 @@ import { BRUSHES, findPaper, inkEvaporation, type Artwork } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
-import { alpha, button, deskText, dialog, glassButton, menuItem, menuWidth, popover, resetTip, SERIF, textField } from '../gfx/widgets';
+import { alpha, button, deskText, dialog, glassButton, popover, resetTip, SERIF, textField } from '../gfx/widgets';
 import { currentDesk, type Desk } from '../prefs';
 import { DeskSession } from '../session';
 import { store } from '../store';
 import { brushMetrics } from './brushHead';
 import { PaperScene } from './paper';
-import { brushPanel, brushSprite, deskPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, type Content } from './panels';
+import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, sharePanel, type Content } from './panels';
 
-type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share';
+type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser';
 
 export interface DeskLayout {
   landscape: boolean;
@@ -39,6 +39,8 @@ const now = () => performance.now() / 1000;
 /** A bowl drawn into the shared canvas. */
 class BowlDrawable {
   rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
+  /** The bowl has been worked out at least once, so it has something to show. */
+  stepped = false;
   constructor(readonly stone: Inkstone) {}
   draw(_s: IRect, viewW: number, viewH: number, dpr: number) {
     this.stone.draw(this.rect.x * dpr, this.rect.y * dpr, this.rect.w * dpr, viewW, viewH);
@@ -60,6 +62,8 @@ export class DeskScreen {
   private dirty = false;
   private saveTimer = 0;
   loaded = false;
+  /** False while the sheet is still flying in from the gallery: the desk lies bare until it lands. */
+  showSheet = true;
   error: string | null = null;
   private disposed = false;
   private lastSession = this.session.get();
@@ -184,10 +188,10 @@ export class DeskScreen {
     return false;
   }
 
-  private async share(guides: boolean) {
+  /** Hands a finished picture to the system share sheet, or downloads it. */
+  private async deliver(blob: Blob) {
     this.panel = null;
-    const blob = await this.paper.picture(6000, guides);
-    if (!blob) return;
+    this.hooks.invalidate();
     const name = `${this.artwork.title || '翰墨'}.png`;
     const file = new File([blob], name, { type: 'image/png' });
     if (navigator.canShare?.({ files: [file] })) {
@@ -230,7 +234,9 @@ export class DeskScreen {
       ['bowl.ink', this.ink],
       ['bowl.water', this.water],
     ] as const) {
-      if (b.stone.active) {
+      // A bowl steps at least once, even if its first frame comes late (a background tab).
+      if (b.stone.active || !b.stepped) {
+        b.stepped = true;
         b.stone.step();
         this.gfx.report(key, b.rect);
       }
@@ -253,9 +259,17 @@ export class DeskScreen {
       ui.text('gl-error', '这个浏览器无法运行纸面模拟', SERIF(17, 600), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 - 20, look.deskInk, { align: 'center' });
       ui.text('gl-error2', this.error, SERIF(13), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 + 8, alpha(look.deskInk, 0.7), { align: 'center', maxWidth: L.area.w - 40 });
     }
-    if (this.paper.ready) {
+    // What the pen rubs out with, nothing while writing. Whole cells need guides on the sheet.
+    this.paper.setRubber(s.erasing ? (s.eraserMode === 'cell' && this.artwork.guide.style !== 'none' ? { kind: 'cell' } : { kind: 'free', diameterCM: s.eraserSize }) : null);
+    if (this.paper.ready && this.showSheet) {
       const sr = this.paper.sheetRect;
       ui.custom('paper', sr, this.paper.bounds, this.paper, `${this.paper.renderer.width}x${this.paper.renderer.height}`);
+      const outline = this.paper.rubberOutline;
+      if (outline) {
+        ui.pushClip(L.area);
+        ui.rect('rubber', outline.rect, outline.round ? outline.rect.w / 2 : 2, { fill: [1, 1, 1, 0.22], stroke: [0, 0, 0, 0.5], strokeWidth: 1.5 });
+        ui.popClip();
+      }
       ui.region({
         id: 'sheet',
         ...L.area,
@@ -288,7 +302,7 @@ export class DeskScreen {
     const look = desk.look;
     const y = 12;
     let x = L.area.x + 12;
-    const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel } = {}) => {
+    const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel; filled?: boolean } = {}) => {
       const bx = x;
       resetTip(ui, key);
       glassButton(ui, key, {
@@ -299,9 +313,12 @@ export class DeskScreen {
         label,
         disabled: opts.disabled,
         active: !!opts.panel && this.panel === opts.panel,
+        filled: opts.filled,
         onClick: () => {
+          this.anchor = { x: bx, y, w: 44, h: 44 };
           if (opts.panel) {
-            this.anchor = { x: bx, y, w: 44, h: 44 };
+            // The share panel makes a fresh preview each time it opens.
+            if (opts.panel === 'share' && this.panel !== 'share') ui.forget('sharepanel');
             this.panel = this.panel === opts.panel ? null : opts.panel;
           } else onClick?.();
         },
@@ -315,6 +332,20 @@ export class DeskScreen {
     btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
+    // The first touch picks the rubber up; a touch while it is in the hand opens its settings.
+    // Taking a brush from the rest puts it down.
+    const erasing = this.session.get().erasing;
+    btn(
+      'h.eraser',
+      'eraser',
+      erasing ? '橡皮：擦除方式、大小' : '橡皮',
+      () => {
+        // Asked at the moment of the click: two clicks may land before the next frame.
+        if (this.session.get().erasing) this.panel = this.panel === 'eraser' ? null : 'eraser';
+        else this.session.setErasing(true);
+      },
+      { filled: erasing },
+    );
     const right = L.area.x + L.area.w - 12;
     const zoomed = this.paper.zoomed;
     const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - x - 6));
@@ -465,7 +496,8 @@ export class DeskScreen {
     let y = top;
     BRUSHES.forEach((kind, i) => {
       const m = metrics[i];
-      const selected = kind.id === s.brush.id;
+      // With the rubber in the hand, every brush is back on the rest.
+      const selected = kind.id === s.brush.id && !s.erasing;
       const key = `brush.${kind.id}`;
       const out = ui.spring(`${key}.slide`, selected ? 0 : slide, { stiffness: 260, damping: 20 });
       const nameStyle = SERIF(11, selected ? 700 : 400, 1);
@@ -491,7 +523,10 @@ export class DeskScreen {
         ...rect,
         cursor: 'pointer',
         onClick: () => {
-          if (selected) {
+          if (s.erasing) {
+            this.session.setErasing(false);
+            this.session.setBrush(kind);
+          } else if (selected) {
             this.anchor = rect;
             this.panel = 'brush';
           } else this.session.setBrush(kind);
@@ -536,13 +571,23 @@ export class DeskScreen {
     const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) =>
       popover(ui, `pop.${p}`, { open: this.panel === p, anchor: this.anchor, width, look, onClose: close, content, side, maxHeight });
 
-    const shareItems = [{ label: '保存图片' }, ...(this.artwork.guide.style !== 'none' ? [{ label: '保存图片（不含格线）' }] : [])];
-    pop('share', menuWidth(ui, shareItems) + 12, (x, y, w) => {
-      let cy = y;
-      cy += menuItem(ui, 'share.with', x, cy, w, '保存图片', look, () => void this.share(true));
-      if (this.artwork.guide.style !== 'none') cy += menuItem(ui, 'share.without', x, cy, w, '保存图片（不含格线）', look, () => void this.share(false));
-      return cy - y;
-    });
+    const hasGuides = this.artwork.guide.style !== 'none';
+    pop(
+      'share',
+      340,
+      sharePanel(
+        ui,
+        'sharepanel',
+        {
+          hasGuides,
+          picture: (maxSide, guides, paper) => this.paper.picture(maxSide, guides, 'image/png', paper),
+          deliver: (blob) => this.deliver(blob),
+        },
+        look,
+        this.hooks.invalidate,
+      ),
+    );
+    pop('eraser', 340, eraserPanel(ui, 'eraserpanel', this.session, hasGuides, look));
     pop('desk', 380, deskPanel(ui, 'deskpanel', desk));
     pop('pen', 340, penPanel(ui, 'penpanel', this.session, look));
     pop('ink', 340, inkPanel(ui, 'inkpanel', this.session, look));

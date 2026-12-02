@@ -151,6 +151,30 @@ export class ArtworkStore {
     return work;
   }
 
+  /** A second copy of a work, ink and all, filed next to the original. */
+  duplicate(work: Artwork): Artwork {
+    const now = Date.now();
+    const copy: Artwork = { ...structuredClone(work), id: crypto.randomUUID(), title: `${work.title} 副本`, createdAt: now, updatedAt: now };
+    this.update(copy);
+    // Everything the work has in storage goes along. The thumbnail gets its own URL, so that
+    // deleting either work does not take the other's picture away.
+    void (async () => {
+      const thumb = this.thumbnails.get(work.id);
+      if (thumb) {
+        const blob = await fetch(thumb).then((r) => r.blob()).catch(() => null);
+        if (blob) {
+          this.thumbnails.set(copy.id, URL.createObjectURL(blob));
+          this.emit();
+        }
+      }
+      for (const k of ['ink', 'fine', 'thumb']) {
+        const blob = await this.getBlob(`${work.id}/${k}`);
+        if (blob) await this.putBlob(`${copy.id}/${k}`, blob);
+      }
+    })();
+    return copy;
+  }
+
   update(work: Artwork) {
     const copy = structuredClone(work);
     const i = this.works.findIndex((w) => w.id === work.id);

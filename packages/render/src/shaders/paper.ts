@@ -176,6 +176,37 @@ void main() {
   outDry = vec4(sPigment.rgb * 0.8, 0.0) * a;
 }`;
 
+// Rubbing out. The target is blended as `dst * (1 - alpha)`, so the alpha returned is how much
+// of the ink goes: a stretch of the rubber's path (a capsule), or everything inside the scissor
+// rectangle for a whole cell.
+const ERASE_HEAD = /* glsl */ `#version 300 es
+precision highp float;
+uniform vec4 uSeg;  // path a.xy, b.xy in target pixels
+uniform vec4 uP;    // radius, feather, 0 path / 1 everything
+float eraseMask(vec2 q) {
+  if (uP.z > 0.5) return 1.0;
+  vec2 ab = uSeg.zw - uSeg.xy;
+  float t = clamp(dot(q - uSeg.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  float d = length(q - (uSeg.xy + ab * t));
+  return 1.0 - smoothstep(uP.x - uP.y, uP.x, d);
+}
+`;
+
+/** Rubs out of the wet and dry layers together. */
+export const ERASE_FS = /* glsl */ `${ERASE_HEAD}
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+void main() {
+  float m = eraseMask(gl_FragCoord.xy);
+  outWet = vec4(0.0, 0.0, 0.0, m);
+  outDry = outWet;
+}`;
+
+/** Rubs out of the detail layer. */
+export const ERASE_FINE_FS = /* glsl */ `${ERASE_HEAD}
+out vec4 outColor;
+void main() { outColor = vec4(0.0, 0.0, 0.0, eraseMask(gl_FragCoord.xy)); }`;
+
 /** Plain copy, used to fold a finished stroke into the sheet and to rescale saved detail. */
 export const COPY_FS = /* glsl */ `#version 300 es
 precision highp float;
@@ -264,7 +295,7 @@ uniform vec4 uTint;       // paper rgb, fibre visibility
 uniform vec4 uGuide;      // style, rows, cols, margin
 uniform vec4 uGuideColor; // rgb, alpha
 uniform vec4 uHover;      // uv.xy, height 0…1, strength
-uniform vec4 uMisc;       // fleck strength, shadow on/off, aspect (w/h), guides on/off
+uniform vec4 uMisc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
 uniform float uViewH;     // target height in px, to turn gl_FragCoord.y downwards
 out vec4 outColor;
 
@@ -277,7 +308,7 @@ void main() {
   vec2 uv = (fp - uRect.xy) / uRect.zw;
 
   if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-    if (uMisc.y < 0.5) { outColor = vec4(0.0); return; }
+    if (uMisc.y < 0.5 || uMisc.y > 1.5) { outColor = vec4(0.0); return; }
     float lift = uRect.w * 0.006 + 3.0;
     vec2 q = fp - vec2(0.0, lift * 0.3);
     vec2 dd = max(max(uRect.xy - q, q - (uRect.xy + uRect.zw)), vec2(0.0));
@@ -292,9 +323,13 @@ void main() {
   vec4 wet = texture(uWet, uv);
   vec3 dry = texture(uDry, uv).rgb;
 
-  vec3 col = uTint.rgb;
-  col *= 1.0 - uTint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
-  col = mix(col, vec3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * uMisc.x);
+  // Without the paper, the ink is worked out over white and the white is taken back out below.
+  bool bare = uMisc.y > 1.5;
+  vec3 col = bare ? vec3(1.0) : uTint.rgb;
+  if (!bare) {
+    col *= 1.0 - uTint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
+    col = mix(col, vec3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * uMisc.x);
+  }
 
   // Printed guides sit under the ink.
   float style = uGuide.x * uMisc.w;
@@ -336,7 +371,7 @@ void main() {
   }
 
   // Wet paper turns slightly translucent and darker.
-  float wetness = saturate(wet.a * 1.6);
+  float wetness = bare ? 0.0 : saturate(wet.a * 1.6);
   col *= 1.0 - 0.07 * wetness;
   // Crisp detail, averaged over the pixel's footprint when shown smaller than stored.
   vec2 ratio = vec2(textureSize(uFine, 0)) / uRect.zw;
@@ -357,6 +392,13 @@ void main() {
   float peak = max(density.r, max(density.g, density.b));
   density *= peak > 1e-4 ? 3.1 * (1.0 - exp(-peak * 1.6 / 3.1)) / peak : 1.0;
   col *= exp(-density);
+
+  if (bare) {
+    // The least see-through cover that gives this colour over white, premultiplied.
+    float a = 1.0 - min(col.r, min(col.g, col.b));
+    outColor = vec4(max(col - (1.0 - a), 0.0), a);
+    return;
+  }
 
   // Shadow of the hovering brush tip.
   if (uHover.w > 0.0) {

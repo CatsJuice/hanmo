@@ -12,6 +12,9 @@ const read = <T,>(key: string, fallback: T): T => {
 };
 const write = (key: string, value: unknown) => localStorage.setItem(`hanmo.${key}`, JSON.stringify(value));
 
+/** How the rubber takes ink off: under a round tip, or a whole guide cell at a touch. */
+export type EraserMode = 'free' | 'cell';
+
 export interface SessionState {
   brush: BrushKind;
   brushScale: number;
@@ -19,6 +22,11 @@ export interface SessionState {
   pressure: number;
   stabilizer: number;
   waterEpoch: number;
+  /** The rubber is in the hand instead of the brush. Not kept between visits. */
+  erasing: boolean;
+  eraserMode: EraserMode;
+  /** Width of the round rubber on the paper, in centimetres. */
+  eraserSize: number;
   /** Ink on the brush, refreshed a few times a second for the gauge. */
   load: number;
 }
@@ -37,6 +45,9 @@ export class DeskSession {
       pressure: read('pressure', 0.35),
       stabilizer: read('stabilizer', 0.25),
       waterEpoch: 0,
+      erasing: false,
+      eraserMode: read<EraserMode>('eraserMode', 'free'),
+      eraserSize: read('eraserSize', 1.6),
       load: 0,
     };
     const b = this.brushState;
@@ -96,6 +107,20 @@ export class DeskSession {
     this.brushState.stabilizer = v;
     write('stabilizer', v);
     this.set({ stabilizer: v });
+  }
+
+  setErasing(v: boolean) {
+    this.set({ erasing: v });
+  }
+
+  setEraserMode(v: EraserMode) {
+    write('eraserMode', v);
+    this.set({ eraserMode: v });
+  }
+
+  setEraserSize(v: number) {
+    write('eraserSize', v);
+    this.set({ eraserSize: v });
   }
 
   /** 换一盂清水 */

@@ -50,6 +50,9 @@ void main() {
     // A logistic curve close to the Gaussian's integral.
     float a = uShadowC.a / (1.0 + exp(1.702 * ds / s));
     res = vec4(uShadowC.rgb * a, a);
+    // With nothing to fill, the rect only casts a shadow for something drawn over it: the shadow
+    // stays outside, so it never shows through that thing while it fades.
+    if (uFill.a <= 0.0 && uFill2.a <= 0.0) res *= 1.0 - cover;
   }
   if (cover > 0.0) {
     float k = clamp((p.y + uBox.w) / max(2.0 * uBox.w, 1e-4), 0.0, 1.0);

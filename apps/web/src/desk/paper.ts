@@ -27,6 +27,9 @@ export interface PaperEvents {
   onWake?: () => void;
 }
 
+/** What the pen rubs out with: a round rubber of a given size on the paper, or whole guide cells. */
+export type Rubber = { kind: 'free'; diameterCM: number } | { kind: 'cell' };
+
 export interface SheetExport {
   ink: Uint16Array;
   fine: ArrayBuffer;
@@ -56,6 +59,15 @@ export class PaperScene implements Drawable {
   private needsFull = true;
   private drawnHover: [number, number, number, number] = [0, 0, 0, 0];
   private disposed = false;
+  private lastSim = 0;
+  private rubber: Rubber | null = null;
+  /** Where the rubber last was (sheet px), and the last cell it emptied. */
+  private rubbedAt: { x: number; y: number } | null = null;
+  private rubbedCell: Box | null = null;
+  /** Areas rubbed out since the last frame. */
+  private rubbedBoxes: Box[] = [];
+  /** The pointer over the sheet while the rubber is in the hand, CSS px. */
+  private rubberAt: { x: number; y: number } | null = null;
 
   constructor(
     gl: GL,
@@ -110,6 +122,52 @@ export class PaperScene implements Drawable {
 
   setEvaporation(v: number) {
     this.renderer.evaporation = v;
+  }
+
+  /** null puts the brush back in the hand. */
+  setRubber(rubber: Rubber | null) {
+    if (JSON.stringify(rubber) === JSON.stringify(this.rubber)) return;
+    this.rubber = rubber;
+    this.rubberAt = null;
+    this.renderer.hover = [0, 0, 0, 0];
+    this.wake(false);
+  }
+
+  /** The rubber's outline under the pointer, CSS px, for the desk to draw over the sheet. */
+  get rubberOutline(): { rect: Rect; round: boolean } | null {
+    const rb = this.rubber, at = this.rubberAt, r = this.renderer;
+    if (!rb || !at || r.width === 0) return null;
+    const sr = this.sheetRect;
+    const k = sr.w / r.width;
+    if (rb.kind === 'free') {
+      const radius = (rb.diameterCM / 2) * this.engine.pxPerCM * k;
+      return { rect: { x: at.x - radius, y: at.y - radius, w: radius * 2, h: radius * 2 }, round: true };
+    }
+    const [px, py] = this.sheetPoint(at);
+    const cell = r.guideCell({ x: px, y: py });
+    if (!cell) return null;
+    return { rect: { x: sr.x + cell.x0 * k, y: sr.y + cell.y0 * k, w: (cell.x1 - cell.x0) * k, h: (cell.y1 - cell.y0) * k }, round: false };
+  }
+
+  private rub(e: PointerEvent) {
+    const rb = this.rubber, r = this.renderer;
+    if (!rb) return;
+    const [x, y] = this.sheetPoint({ x: e.clientX, y: e.clientY });
+    const p = { x, y };
+    if (rb.kind === 'free') {
+      const radius = (rb.diameterCM / 2) * this.engine.pxPerCM;
+      const box = r.erase(this.rubbedAt ?? p, p, radius);
+      if (box) this.rubbedBoxes.push(box);
+      this.rubbedAt = p;
+    } else {
+      const cell = r.guideCell(p);
+      if (!cell) return;
+      const last = this.rubbedCell;
+      if (last && last.x0 === cell.x0 && last.y0 === cell.y0) return;
+      this.rubbedCell = cell;
+      const box = r.eraseBox(cell);
+      if (box) this.rubbedBoxes.push(box);
+    }
   }
 
   get canUndo() {
@@ -170,8 +228,8 @@ export class PaperScene implements Drawable {
   }
 
   /** The sheet as a picture, at most `maxSide` on its long side. */
-  async picture(maxSide = 6000, guides = true, type = 'image/png'): Promise<Blob | null> {
-    const img = this.renderer.image(maxSide, guides);
+  async picture(maxSide = 6000, guides = true, type = 'image/png', paper = true): Promise<Blob | null> {
+    const img = this.renderer.image(maxSide, guides, !paper);
     if (!img) return null;
     const c = document.createElement('canvas');
     c.width = img.width;
@@ -280,6 +338,11 @@ export class PaperScene implements Drawable {
   }
 
   onHover = (p: PEvent | null) => {
+    if (this.rubber) {
+      this.rubberAt = p && p.e.pointerType !== 'touch' ? { x: p.x, y: p.y } : this.drawingPointer !== null ? this.rubberAt : null;
+      this.events.onWake?.();
+      return;
+    }
     if (!p) {
       if (this.drawingPointer === null) this.setHover(null);
       return;
@@ -310,6 +373,17 @@ export class PaperScene implements Drawable {
     if (e.pointerType === 'pen') this.pencilSeen = true;
     this.drawingPointer = e.pointerId;
     r.hover[3] = 0;
+    if (this.rubber) {
+      // One drag of the rubber is one undo step.
+      this.strokeHasSnapshot = true;
+      r.beginUndoStep();
+      this.rubbedAt = null;
+      this.rubbedCell = null;
+      this.rub(e);
+      this.rubberAt = { x: p.x, y: p.y };
+      this.wake(false);
+      return;
+    }
     // A dry brush leaves no mark, so there is nothing to undo.
     this.strokeHasSnapshot = this.engine.brush.load > 0.003;
     if (this.strokeHasSnapshot) r.beginUndoStep();
@@ -348,7 +422,12 @@ export class PaperScene implements Drawable {
     }
     if (this.drawingPointer === e.pointerId) {
       const events = e.getCoalescedEvents?.() ?? [];
-      for (const c of events.length ? events : [e]) this.engine.move(this.sample(c));
+      if (this.rubber) {
+        for (const c of events.length ? events : [e]) this.rub(c);
+        this.rubberAt = { x: p.x, y: p.y };
+      } else {
+        for (const c of events.length ? events : [e]) this.engine.move(this.sample(c));
+      }
       this.wake(false);
     }
   };
@@ -363,6 +442,16 @@ export class PaperScene implements Drawable {
       }
     }
     if (this.drawingPointer !== e.pointerId) return;
+    if (this.rubber) {
+      this.rub(e);
+      this.drawingPointer = null;
+      // A finger takes the outline away with it; a hovering mouse or pen keeps it.
+      if (e.pointerType === 'touch') this.rubberAt = null;
+      this.events.onHistory?.();
+      if (this.renderer.canUndo) this.events.onStrokeEnd?.();
+      this.wake(false);
+      return;
+    }
     this.engine.move(this.sample(e));
     this.engine.end();
     this.drawingPointer = null;
@@ -381,7 +470,8 @@ export class PaperScene implements Drawable {
 
   private cancelStroke() {
     // A second finger arrived (pinch): take the stroke back.
-    this.engine.cancel();
+    if (!this.rubber) this.engine.cancel();
+    this.rubberAt = null;
     this.drawingPointer = null;
     if (this.strokeHasSnapshot) this.renderer.abandonStep(now());
     this.changed();
@@ -425,7 +515,12 @@ export class PaperScene implements Drawable {
     if (this.engine.isActive) this.engine.tick(dt, t);
     const pending = this.engine.takeStamps();
     r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
-    r.simulate(dt, t);
+    // Ink only drying wants no more than 30 steps of the simulation a second.
+    const busy = this.engine.isActive || !!this.demo || pending.contact.count > 0 || t - this.lastInput < 0.3;
+    if (busy || t - this.lastSim >= 1 / 31) {
+      r.simulate(this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt, t);
+      this.lastSim = t;
+    }
 
     const full = this.needsFull;
     this.needsFull = false;
@@ -436,7 +531,7 @@ export class PaperScene implements Drawable {
       if (pending.contact.count > 0 || pending.seep.count > 0) {
         boxes.push({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
       }
-      boxes.push(...r.retiredRects);
+      boxes.push(...r.retiredRects, ...this.rubbedBoxes);
       // Drying is slow to the eye: 20 times a second is plenty.
       if (t - this.lastDamp > 0.05) {
         this.lastDamp = t;
@@ -452,6 +547,7 @@ export class PaperScene implements Drawable {
         }
       }
     }
+    this.rubbedBoxes = [];
     this.drawnHover = [...r.hover] as [number, number, number, number];
     if (this.engine.isActive || r.isWet) this.lastActivity = t;
 

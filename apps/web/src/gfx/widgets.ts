@@ -43,6 +43,8 @@ export interface GlassButtonOpts {
   onClick?: (p: PEvent) => void;
   disabled?: boolean;
   active?: boolean;
+  /** Shown filled in: the tool this button stands for is the one in use. */
+  filled?: boolean;
   /** A label for the hover tip. */
   label?: string;
 }
@@ -64,7 +66,11 @@ export function glassButton(ui: UI, key: string, o: GlassButtonOpts) {
     press: light > 0.002 ? { amount: light, x: finger.x, y: finger.y } : undefined,
     tint: active > 0.01 ? (o.look.night ? [1, 1, 1, 0.16 * active] : [1, 1, 1, 0.5 * active]) : undefined,
   });
-  const ink = o.look.night ? ([1, 1, 1, 0.92] as C) : ([0, 0, 0, 0.82] as C);
+  const filled = ui.spring(`${key}.filled`, o.filled ? 1 : 0, { stiffness: 500, damping: 40 });
+  if (filled > 0.01) ui.rect(`${key}.fill`, r, s / 2, { fill: o.look.night ? [0.95, 0.95, 0.95, 0.9 * filled] : [0.1, 0.1, 0.11, 0.86 * filled] });
+  const plain: C = o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82];
+  const inverse: C = o.look.night ? [0.1, 0.1, 0.11, 1] : [1, 1, 1, 1];
+  const ink = filled > 0.5 ? inverse : plain;
   ui.icon(`${key}.icon`, o.icon, Math.round((size >= 40 ? 18 : 15) * scale), cx, cy, alpha(ink, o.disabled ? 0.35 : 1));
   ui.region({
     id: key,
@@ -218,6 +224,88 @@ export function slider(ui: UI, key: string, o: SliderOpts) {
   });
   const set = (p: PEvent) => o.onChange(min + Math.min(1, Math.max(0, (p.x - tx) / tw)) * (max - min));
   ui.region({ id: key, x: tx - 12, y: o.y, w: tw + 24, h, cursor: 'pointer', onDown: set, onMove: set });
+  return h;
+}
+
+/** A line with a switch at its end. Returns its height (44). */
+/**
+ * A line with a switch at its end, after the Liquid Glass switch of iOS 26/27: at rest a white
+ * capsule on a coloured track; held, the knob swells into a clear glass lens the track shows
+ * through, can be slid across, stretches as it moves, and settles back to white when let go.
+ * Returns its height (44).
+ */
+export function toggle(ui: UI, key: string, x: number, y: number, w: number, label: string, on: boolean, look: Look, onChange: (v: boolean) => void, disabled = false) {
+  const ink = panelInk(look);
+  const h = 44;
+  ui.text(`${key}.tx`, label, SANS(15), x, y + h / 2 - 10, alpha(ink, disabled ? 0.4 : 1));
+
+  // Track 64 x 28 with a 38 x 24 capsule inside it, as on iOS.
+  const tw = 64, th = 28, tx = x + w - tw, ty = y + (h - th) / 2;
+  const kw0 = 38, kh0 = 24, inset = 2;
+  const travel = tw - kw0 - 2 * inset;
+  const st = ui.state(`${key}.hold`, () => ({ held: false, from: 0, at: null as number | null, lastK: on ? 1 : 0 }));
+
+  const press = ui.spring(`${key}.press`, st.held && !disabled ? 1 : 0, { stiffness: 380, damping: 26 });
+  // Where the knob is, 0 (off) to 1 (on): under the finger while it is slid, springing home after.
+  const k = ui.spring(`${key}.k`, st.at ?? (on ? 1 : 0), st.at !== null ? { stiffness: 1400, damping: 60 } : { stiffness: 420, damping: 30 });
+  const speed = (k - st.lastK) / Math.max(ui.dt, 1 / 240);
+  st.lastK = k;
+
+  // The track takes on the colour of the side the knob is nearest.
+  const offFill: C = look.night ? [1, 1, 1, 0.16] : [0.47, 0.47, 0.5, 0.2];
+  const onFill: C = [0.2, 0.78, 0.35, 1];
+  const mix = (a: number, b: number) => a + (b - a) * k;
+  ui.rect(`${key}.track`, { x: tx, y: ty, w: tw, h: th }, th / 2, {
+    fill: [mix(offFill[0], onFill[0]), mix(offFill[1], onFill[1]), mix(offFill[2], onFill[2]), mix(offFill[3], onFill[3]) * (disabled ? 0.45 : 1)],
+  });
+
+  // Held, the knob grows past the track; moving, it stretches along the way it goes and thins.
+  const stretch = Math.min(0.22, Math.abs(speed) * 0.018) * press;
+  const grow = 1 + 0.45 * press;
+  const kw = kw0 * grow * (1 + stretch), kh = kh0 * grow * (1 - stretch * 0.5);
+  const cx = tx + inset + kw0 / 2 + k * travel, cy = ty + th / 2;
+  const knob = { x: cx - kw / 2, y: cy - kh / 2, w: kw, h: kh };
+  if (press < 0.995) {
+    ui.rect(`${key}.knob`, knob, kh / 2, {
+      fill: [1, 1, 1, disabled ? 0.7 : 1],
+      opacity: 1 - press,
+      shadow: { dx: 0, dy: 1.5, blur: 3.5, color: [0, 0, 0, 0.18] },
+    });
+  }
+  if (press > 0.005) ui.glass(`${key}.lens`, knob, kh / 2, 'clear', look.night, { strength: press });
+
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  ui.region({
+    id: key,
+    x,
+    y,
+    w,
+    h,
+    cursor: disabled ? 'default' : 'pointer',
+    onDown: () => {
+      if (disabled) return true;
+      st.held = true;
+      st.from = on ? 1 : 0;
+      st.at = null;
+      return true;
+    },
+    onMove: (p) => {
+      if (!st.held || !p.moved) return;
+      st.at = clamp(st.from + (p.x - p.startX) / travel);
+    },
+    onUp: () => {
+      if (!st.held) return;
+      st.held = false;
+      // Slid: it lands on the nearer side. Tapped: it flips.
+      const next = st.at !== null ? st.at > 0.5 : !on;
+      st.at = null;
+      if (next !== on) onChange(next);
+    },
+    onCancel: () => {
+      st.held = false;
+      st.at = null;
+    },
+  });
   return h;
 }
 

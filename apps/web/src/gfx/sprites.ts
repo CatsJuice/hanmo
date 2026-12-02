@@ -58,6 +58,11 @@ export const ICONS: Record<string, string> = {
   rename: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   out: 'M15 4H7a2 2 0 00-2 2v12a2 2 0 002 2h8M10 12h11M17 8l4 4-4 4',
   more: circle(5, 12, 1.2) + circle(12, 12, 1.2) + circle(19, 12, 1.2),
+  eraser: 'M15.5 4.5l4 4a1.5 1.5 0 010 2.1L11.6 18.5H7.4l-3-3a1.5 1.5 0 010-2.1l9-8.9a1.5 1.5 0 012.1 0zM9 9.5l5.5 5.5M11.6 18.5H20',
+  duplicate: 'M9 9h10a1 1 0 011 1v10a1 1 0 01-1 1H9a1 1 0 01-1-1V10a1 1 0 011-1zM16 9V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3M14 12v6M11 15h6',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  waterfall: 'M4 4h7v9H4zM13 4h7v5h-7zM4 15h7v5H4zM13 11h7v9h-7z',
+  tray: 'M3 13.5L6 5h12l3 8.5V19a1 1 0 01-1 1H4a1 1 0 01-1-1zM3 13.5h5l1.5 2.5h5l1.5-2.5h5',
 };
 
 interface Entry {

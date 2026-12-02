@@ -88,8 +88,7 @@ export class Compositor {
   private full = true;
   private texIDs = new WeakMap<WebGLTexture, number>();
   private nextTex = 1;
-  private snapshotTex: WebGLTexture | null = null;
-  private snapshotSize = { w: 0, h: 0 };
+  private snapshots: { tex: WebGLTexture; w: number; h: number }[] = [];
   /** For a glance at the cost of the last frame. */
   stats = { rects: 0, area: 0, ops: 0 };
 
@@ -378,27 +377,29 @@ export class Compositor {
     }
   }
 
-  /** Copies the screen as it is into a texture (first row at the bottom), for a cross-fade. */
-  snapshot(): { tex: WebGLTexture; id: number } {
+  /** Copies the screen as it is into a texture (first row at the bottom), for a cross-fade. Each
+   *  `slot` keeps its own texture, reused by the next snapshot into that slot. */
+  snapshot(slot = 0): { tex: WebGLTexture; id: number } {
     const gl = this.gl;
-    if (!this.snapshotTex || this.snapshotSize.w !== this.viewW || this.snapshotSize.h !== this.viewH) {
-      if (this.snapshotTex) gl.deleteTexture(this.snapshotTex);
-      this.snapshotTex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, this.snapshotTex);
+    let s = this.snapshots[slot];
+    if (!s || s.w !== this.viewW || s.h !== this.viewH) {
+      if (s) gl.deleteTexture(s.tex);
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, this.viewW, this.viewH);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      this.snapshotSize = { w: this.viewW, h: this.viewH };
+      s = this.snapshots[slot] = { tex, w: this.viewW, h: this.viewH };
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.snapshotTex);
+    gl.bindTexture(gl.TEXTURE_2D, s.tex);
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, this.viewW, this.viewH);
     // A new picture behind the same texture: whatever draws it must count as changed.
-    this.texIDs.set(this.snapshotTex, this.nextTex++);
-    return { tex: this.snapshotTex, id: this.textureID(this.snapshotTex) };
+    this.texIDs.set(s.tex, this.nextTex++);
+    return { tex: s.tex, id: this.textureID(s.tex) };
   }
 
   get emptyRect() {

@@ -10,30 +10,74 @@ import { paperOptions, paperSizeOptions } from '../desk/panels';
 import { currentDesk } from '../prefs';
 import { store } from '../store';
 
+/** The largest rect of this aspect (w/h) inside `box`, centred. */
+function fitIn(box: Rect, aspect: number): Rect {
+  let w = box.w, h = w / aspect;
+  if (h > box.h) {
+    h = box.h;
+    w = h * aspect;
+  }
+  return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h };
+}
+
+/** A drop shadow under a sheet, and the sheet's corner radius. */
+export interface Shade {
+  dy: number;
+  blur: number;
+  a: number;
+  radius: number;
+}
+
 function formatDate(t: number) {
   return new Date(t).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-/** Decodes thumbnails into bitmaps, once each. */
+/**
+ * Decodes thumbnails into bitmaps, once each. While a work's new thumbnail (after saving) is
+ * being decoded, its previous one is shown, so the card never drops to a blank sheet.
+ */
 class Thumbs {
   private bitmaps = new Map<string, ImageBitmap | null>();
+  /** The newest decoded thumbnail of each work. */
+  private shown = new Map<string, string>();
   constructor(private invalidate: () => void) {}
-  get(ui: UI, url: string | undefined): Sprite | null {
+
+  private decode(url: string) {
+    this.bitmaps.set(url, null);
+    void fetch(url)
+      .then((r) => r.blob())
+      .then((blob) => createImageBitmap(blob))
+      .then((bm) => {
+        this.bitmaps.set(url, bm);
+        this.invalidate();
+      })
+      .catch(() => {});
+  }
+
+  /** The current thumbnail of `id` has been decoded (or there is none). */
+  ready(url: string | undefined) {
+    if (!url) return true;
+    if (!this.bitmaps.has(url)) this.decode(url);
+    return !!this.bitmaps.get(url);
+  }
+
+  get(ui: UI, id: string, url: string | undefined): Sprite | null {
     if (!url) return null;
+    if (!this.bitmaps.has(url)) this.decode(url);
     const b = this.bitmaps.get(url);
-    if (b === undefined) {
-      this.bitmaps.set(url, null);
-      void fetch(url)
-        .then((r) => r.blob())
-        .then((blob) => createImageBitmap(blob))
-        .then((bm) => {
-          this.bitmaps.set(url, bm);
-          this.invalidate();
-        })
-        .catch(() => {});
-      return null;
+    const prev = this.shown.get(id);
+    if (b) {
+      if (prev && prev !== url) {
+        // The old picture is done with.
+        this.bitmaps.get(prev)?.close();
+        this.bitmaps.delete(prev);
+        ui.sprites.drop(`thumb|${prev}`);
+      }
+      this.shown.set(id, url);
+      return ui.sprites.image(`thumb|${url}`, b);
     }
-    return b ? ui.sprites.image(`thumb|${url}`, b) : null;
+    const old = prev ? this.bitmaps.get(prev) : null;
+    return old && prev ? ui.sprites.image(`thumb|${prev}`, old) : null;
   }
 }
 
@@ -61,9 +105,13 @@ export class GalleryScreen {
   private dropTarget: string | null = null;
   private dropRects = new Map<string, Rect>();
   private scroll = { y: 0, v: 0, drag: null as null | { y: number; start: number } };
+  /** Sheets packed in columns at their own proportions, without captions, instead of the captioned grid. */
+  private waterfall = localStorage.getItem('hanmo.galleryWaterfall') === 'true';
   private thumbs: Thumbs;
   /** Where each work's thumbnail was last drawn, for the flight to and from the desk. */
   readonly thumbRects = new Map<string, Rect>();
+  /** The shadow each card's picture cast when it was last drawn, for a flight to start from. */
+  readonly thumbShades = new Map<string, Shade>();
   /** A work not drawn in its place (it is in flight). */
   hidden: string | null = null;
 
@@ -102,7 +150,17 @@ export class GalleryScreen {
 
   /** The current thumbnail of a work, as a sprite, if it has one. */
   thumbSprite(ui: UI, work: Artwork) {
-    return this.thumbs.get(ui, store.thumbnails.get(work.id));
+    return this.thumbs.get(ui, work.id, store.thumbnails.get(work.id));
+  }
+
+  /** The work's newest thumbnail is decoded and ready to be shown. */
+  /** The shadow under a card's picture when nothing is over it. */
+  restingShade(): Shade {
+    return this.waterfall ? { dy: 1, blur: 1, a: 0.13, radius: 4 } : { dy: 2, blur: 3, a: 0.2, radius: 6 };
+  }
+
+  thumbReady(work: Artwork) {
+    return this.thumbs.ready(store.thumbnails.get(work.id));
   }
 
   build(ui: UI) {
@@ -118,16 +176,40 @@ export class GalleryScreen {
 
     ui.op({ kind: 'desk', key: 'desk', rect: { x: 0, y: 0, w: W, h: H }, material: desk.material, layout: { w: W, h: H }, name: 'desk' });
 
-    // Layout.
-    const colMin = W < 600 ? 150 : 230, gapX = W < 600 ? 18 : 34, gapY = 38;
-    const cols = Math.max(1, Math.floor((W - 2 * padX + gapX) / (colMin + gapX)));
-    const colW = (W - 2 * padX - gapX * (cols - 1)) / cols;
-    const thumbH = W < 600 ? 160 : 210;
-    const cardH = thumbH + 12 + 42;
-    const items = [...folders.map((f) => ({ folder: f })), ...works.map((w) => ({ work: w }))];
-    const rows = Math.ceil(items.length / cols);
+    // Layout: one rule for both views, so switching moves each card rather than replacing it.
+    const waterfall = this.waterfall;
+    const small = W < 600;
+    const colMin = small ? 150 : 230;
+    const gapX = waterfall ? 12 : small ? 18 : 34, gapY = waterfall ? 12 : 38;
+    const innerW = W - 2 * padX;
+    const cols = Math.max(1, Math.floor((innerW + gapX) / (colMin + gapX)));
+    const colW = (innerW - gapX * (cols - 1)) / cols;
+    // A card never grows past this, however wide the column.
+    const cardW = Math.min(colW, 320);
+    const thumbH = small ? 160 : 210;
+    const items = [...folders.map((f) => ({ folder: f as WorkFolder, work: null })), ...works.map((w) => ({ folder: null, work: w as Artwork }))];
     const gridTop = 34 + 52 + 34;
-    const contentH = gridTop + rows * (cardH + gapY) - gapY + 48;
+    const colX = (c: number) => padX + c * (colW + gapX) + (colW - cardW) / 2;
+    const frames: Rect[] = [];
+    let layoutH = 0;
+    if (waterfall) {
+      // Each card goes on the shortest column so far.
+      const bottoms = new Array(cols).fill(0);
+      for (const it of items) {
+        let c = 0;
+        for (let i = 1; i < cols; i++) if (bottoms[i] < bottoms[c] - 0.5) c = i;
+        const h = it.work ? cardW / (it.work.widthCM / it.work.heightCM) : cardW;
+        frames.push({ x: colX(c), y: bottoms[c], w: cardW, h });
+        bottoms[c] += h + gapY;
+      }
+      layoutH = Math.max(0, Math.max(0, ...bottoms) - gapY);
+    } else {
+      items.forEach((_, i) => frames.push({ x: colX(i % cols), y: Math.floor(i / cols) * (thumbH + 54 + gapY), w: cardW, h: thumbH }));
+      layoutH = Math.max(0, Math.ceil(items.length / cols) * (thumbH + 54 + gapY) - gapY);
+    }
+    const contentH = gridTop + layoutH + 48;
+    // Captions go at once when the cards start to move and come back once they have landed.
+    const caption = ui.spring('g.caption', waterfall ? 0 : 1, waterfall ? { stiffness: 900, damping: 60 } : { stiffness: 120, damping: 24 });
 
     // Scrolling, with a little glide after a flick.
     const sc = this.scroll;
@@ -181,11 +263,12 @@ export class GalleryScreen {
 
     ui.pushClip({ x: 0, y: 0, w: W, h: H });
     items.forEach((it, i) => {
-      const col = i % cols, row = Math.floor(i / cols);
-      const x = padX + col * (colW + gapX), y = gridTop + row * (cardH + gapY) + oy;
-      if (y > H + 20 || y + cardH < -20) return;
-      if ('folder' in it && it.folder) this.folderCard(ui, it.folder, x, y, colW, thumbH, look);
-      else if ('work' in it && it.work) this.workCard(ui, it.work, x, y, colW, thumbH, look);
+      const key = it.folder ? `folder.${it.folder.id}` : `card.${it.work!.id}`;
+      const f = frames[i];
+      const box = this.slide(ui, key, { x: f.x, y: gridTop + f.y + oy, w: f.w, h: f.h });
+      if (box.y > H + 20 || box.y + box.h + 54 < -20) return;
+      if (it.folder) this.folderCard(ui, it.folder, box, caption, look);
+      else this.workCard(ui, it.work!, box, caption, look);
     });
     ui.popClip();
 
@@ -230,7 +313,8 @@ export class GalleryScreen {
       });
       this.dropRects.set('back', { x: padX, y, w: 44, h: 44 });
     }
-    // Pills from the right.
+    // Grid or waterfall, beside the pills.
+    const viewToggle = !!(store.worksIn(folder?.id ?? null).length || (!folder && store.folders.length)) && !this.selecting;
     type P = { key: string; icon: string; label: string; disabled?: boolean; onClick: (p: PEvent, r: Rect) => void };
     const pills: P[] = this.selecting
       ? [
@@ -269,19 +353,31 @@ export class GalleryScreen {
       pill(ui, p.key, { x, y, icon: p.icon, label: p.label, look, disabled: p.disabled, onClick: (e) => p.onClick(e, rect) });
       x -= 10;
     }
+    if (viewToggle) {
+      resetTip(ui, 'g.view');
+      glassButton(ui, 'g.view', {
+        x: x - 44,
+        y,
+        icon: this.waterfall ? 'grid' : 'waterfall',
+        look,
+        label: this.waterfall ? '切换到网格视图' : '切换到瀑布流视图',
+        onClick: () => {
+          this.waterfall = !this.waterfall;
+          localStorage.setItem('hanmo.galleryWaterfall', String(this.waterfall));
+        },
+      });
+    }
   }
 
-  private thumb(ui: UI, key: string, work: Artwork, box: Rect, opts: { lift?: number; radius?: number } = {}) {
-    const aspect = work.widthCM / work.heightCM;
-    let w = box.w, h = w / aspect;
-    if (h > box.h) {
-      h = box.h;
-      w = h * aspect;
-    }
-    const r = { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h };
+  private thumb(ui: UI, key: string, work: Artwork, box: Rect, opts: { lift?: number; radius?: number; faint?: boolean } = {}) {
+    const r = fitIn(box, work.widthCM / work.heightCM);
     const lift = opts.lift ?? 0;
     const radius = opts.radius ?? 6;
-    ui.rect(`${key}.shadow`, r, radius, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: 2 + 4 * lift, blur: 3 + 6 * lift, color: [0, 0, 0, 0.2 + 0.08 * lift] } });
+    // Packed close together, the sheets want a fainter, tighter shadow.
+    const base = this.restingShade();
+    const shade = { dy: base.dy + 4 * lift, blur: base.blur + 6 * lift, a: base.a + 0.08 * lift, radius };
+    this.thumbShades.set(work.id, shade);
+    ui.rect(`${key}.shadow`, r, radius, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: shade.dy, blur: shade.blur, color: [0, 0, 0, shade.a] } });
     const sp = this.thumbSprite(ui, work);
     if (sp) ui.spriteIn(`${key}.img`, sp, r, { radius });
     else {
@@ -291,23 +387,41 @@ export class GalleryScreen {
     return r;
   }
 
-  private workCard(ui: UI, w: Artwork, x: number, y: number, colW: number, thumbH: number, look: Look) {
+  /** Where a card's picture box lies this frame, sliding towards where the layout puts it. */
+  private slide(ui: UI, key: string, to: Rect): Rect {
+    const o = { stiffness: 170, damping: 22 };
+    const st = ui.state(`${key}.placed`, () => ({ seen: false }));
+    if (!st.seen) {
+      // A card seen for the first time starts where it belongs.
+      st.seen = true;
+      for (const k of ['x', 'y', 'w', 'h'] as const) ui.settle(`${key}.${k}`, to[k]);
+    }
+    return { x: ui.spring(`${key}.x`, to.x, o), y: ui.spring(`${key}.y`, to.y, o), w: ui.spring(`${key}.w`, to.w, o), h: ui.spring(`${key}.h`, to.h, o) };
+  }
+
+  /** The "···" under the pointer (always on touch screens) that opens a card's menu. */
+  private moreButton(ui: UI, key: string, mr: Rect, look: Look, open: () => void, onPicture: boolean) {
+    const touch = matchMedia('(hover: none)').matches;
+    const mk = `${key}.more`;
+    const show = ui.spring(`${mk}.o`, touch ? 0.6 : ui.hover === key || ui.hover === mk ? 0.75 : 0, { stiffness: 500, damping: 40 });
+    if (show > 0.01) {
+      if (onPicture) ui.rect(`${mk}.bg`, mr, mr.h / 2, { fill: [0, 0, 0, 0.45 * show] });
+      ui.icon(`${mk}.ic`, 'more', onPicture ? 18 : 20, mr.x + mr.w / 2, mr.y + mr.h / 2, onPicture ? [1, 1, 1, show] : alpha(look.deskInk, show));
+    }
+    ui.region({ id: mk, ...mr, cursor: 'pointer', onClick: open });
+  }
+
+  private workCard(ui: UI, w: Artwork, box: Rect, caption: number, look: Look) {
     const key = `card.${w.id}`;
     const selected = this.selection.has(w.id);
+    const waterfall = this.waterfall;
     const hov = ui.spring(`${key}.lift`, ui.hover === key && !this.drag ? 1 : 0, { stiffness: 400, damping: 30 });
-    const box = { x, y, w: colW, h: thumbH };
     let img: Rect;
     if (this.hidden === w.id || this.drag?.ids.includes(w.id)) {
-      const aspect = w.widthCM / w.heightCM;
-      let tw = colW, th = tw / aspect;
-      if (th > thumbH) {
-        th = thumbH;
-        tw = th * aspect;
-      }
-      img = { x: x + (colW - tw) / 2, y: y + (thumbH - th) / 2, w: tw, h: th };
-      if (this.drag?.ids.includes(w.id)) ui.rect(`${key}.ghost`, img, 6, { stroke: alpha(look.deskInk, 0.3), strokeWidth: 1.5 });
+      img = fitIn(box, w.widthCM / w.heightCM);
+      if (this.drag?.ids.includes(w.id)) ui.rect(`${key}.ghost`, img, waterfall ? 4 : 6, { stroke: alpha(look.deskInk, 0.3), strokeWidth: 1.5 });
     } else {
-      img = this.thumb(ui, key, w, box, { lift: hov });
+      img = this.thumb(ui, key, w, box, { lift: hov, radius: waterfall ? 4 : 6, faint: waterfall });
     }
     this.thumbRects.set(w.id, img);
     if (this.selecting) {
@@ -315,14 +429,16 @@ export class GalleryScreen {
       ui.rect(`${key}.mark`, { x: mx, y: my, w: 26, h: 26 }, 13, { fill: selected ? BLUE : [0, 0, 0, 0.25], stroke: [1, 1, 1, 1], strokeWidth: 2, shadow: { dx: 0, dy: 1, blur: 2, color: [0, 0, 0, 0.3] } });
       if (selected) ui.icon(`${key}.check`, 'check', 16, mx + 13, my + 13, [1, 1, 1, 1], 2.6);
     }
-    const cy = y + thumbH + 12;
-    deskText(ui, `${key}.t`, w.title, SERIF(16, 700), x + colW / 2, cy, look, { align: 'center', maxWidth: colW - 40 });
-    deskText(ui, `${key}.d`, `${findPaper(w.paperID).name} · ${w.widthCM}×${w.heightCM} · ${formatDate(w.updatedAt)}`, SERIF(12), x + colW / 2, cy + 25, look, {
-      align: 'center',
-      opacity: 0.5,
-      maxWidth: colW,
-    });
-    const card = { x, y, w: colW, h: thumbH + 54 };
+    const cy = box.y + box.h + 12;
+    if (caption > 0.01) {
+      deskText(ui, `${key}.t`, w.title, SERIF(16, 700), box.x + box.w / 2, cy, look, { align: 'center', maxWidth: box.w - 40, opacity: caption });
+      deskText(ui, `${key}.d`, `${findPaper(w.paperID).name} · ${w.widthCM}×${w.heightCM} · ${formatDate(w.updatedAt)}`, SERIF(12), box.x + box.w / 2, cy + 25, look, {
+        align: 'center',
+        opacity: 0.5 * caption,
+        maxWidth: box.w,
+      });
+    }
+    const card = waterfall ? img : { x: box.x, y: box.y, w: box.w, h: box.h + 54 };
     ui.region({
       id: key,
       ...card,
@@ -360,14 +476,10 @@ export class GalleryScreen {
         this.dropTarget = null;
       },
     });
-    // The menu button, shown under the pointer (always on touch screens).
     if (!this.selecting) {
-      const touch = matchMedia('(hover: none)').matches;
-      const mk = `${key}.more`;
-      const show = ui.spring(`${mk}.o`, touch ? 0.6 : ui.hover === key || ui.hover === mk ? 0.75 : 0, { stiffness: 500, damping: 40 });
-      const mr = { x: x + colW - 34, y: cy + 14, w: 30, h: 26 };
-      if (show > 0.01) ui.icon(`${mk}.ic`, 'more', 20, mr.x + 15, mr.y + 13, alpha(look.deskInk, show));
-      ui.region({ id: mk, ...mr, cursor: 'pointer', onClick: () => (this.menu = { anchor: mr, kind: 'work', work: w }) });
+      // Without captions the button sits on the sheet itself.
+      const mr = waterfall ? { x: img.x + img.w - 36, y: img.y + 8, w: 28, h: 28 } : { x: box.x + box.w - 34, y: cy + 14, w: 30, h: 26 };
+      this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'work', work: w }), waterfall);
     }
   }
 
@@ -426,15 +538,13 @@ export class GalleryScreen {
     );
   }
 
-  private folderCard(ui: UI, f: WorkFolder, x: number, y: number, colW: number, thumbH: number, look: Look) {
-    const key = `folder.${f.id}`;
-    const inside_ = store.worksIn(f.id);
-    const drop = ui.spring(`${key}.drop`, this.dropTarget === f.id ? 1 : 0);
-    const cx = x + colW / 2;
-    const fw = Math.min(220, colW - 10);
-    const k = fw / 220;
-    const bottom = y + thumbH;
-    ui.spriteIn(`${key}.back`, this.folderArt(ui, 'back'), { x: cx - fw / 2, y: bottom - 18 - 160 * k, w: fw, h: 160 * k });
+  /** The folder as a manila folder with its first sheets peeking out, for the captioned grid. */
+  private folderArtwork(ui: UI, key: string, inside_: Artwork[], box: Rect, drop: number, opacity: number) {
+    const cx = box.x + box.w / 2;
+    const fw = Math.min(220, box.w - 10);
+    const k = (fw / 220) * (0.9 + 0.1 * opacity);
+    const bottom = box.y + box.h;
+    ui.spriteIn(`${key}.back`, this.folderArt(ui, 'back'), { x: cx - (220 * k) / 2, y: bottom - 18 - 160 * k, w: 220 * k, h: 160 * k }, { opacity });
     inside_.slice(0, 3).forEach((w, i) => {
       const aspect = w.widthCM / w.heightCM;
       let tw = 120 * k, th = tw / aspect;
@@ -445,20 +555,67 @@ export class GalleryScreen {
       const sx = cx + (i - 1) * 18 * k - tw / 2, sy = bottom - 40 * k - th - i * 4 * k;
       const rot = ((i - 1) * 6 * Math.PI) / 180;
       const sp = this.thumbSprite(ui, w);
-      ui.rect(`${key}.s${i}.sh`, { x: sx, y: sy, w: tw, h: th }, 3, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: 1, blur: 3, color: [0, 0, 0, 0.2] }, rotate: rot });
-      if (sp) ui.spriteIn(`${key}.s${i}`, sp, { x: sx, y: sy, w: tw, h: th }, { rotate: rot, radius: 3 });
+      ui.rect(`${key}.s${i}.sh`, { x: sx, y: sy, w: tw, h: th }, 3, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: 1, blur: 3, color: [0, 0, 0, 0.2] }, rotate: rot, opacity });
+      if (sp) ui.spriteIn(`${key}.s${i}`, sp, { x: sx, y: sy, w: tw, h: th }, { rotate: rot, radius: 3, opacity });
       else {
         const t = findPaper(w.paperID).tint;
-        ui.rect(`${key}.s${i}`, { x: sx, y: sy, w: tw, h: th }, 3, { fill: [t.r, t.g, t.b, 1], rotate: rot });
+        ui.rect(`${key}.s${i}`, { x: sx, y: sy, w: tw, h: th }, 3, { fill: [t.r, t.g, t.b, 1], rotate: rot, opacity });
       }
     });
     const s = 1 + 0.05 * drop;
-    const front = { x: cx - (fw * s) / 2, y: bottom - 10 - 120 * k * s, w: fw * s, h: 120 * k * s };
-    ui.spriteIn(`${key}.front`, this.folderArt(ui, 'front'), front, { tint: [1 + 0.12 * drop, 1 + 0.12 * drop, 1 + 0.12 * drop, 1] });
-    const cy = y + thumbH + 12;
-    deskText(ui, `${key}.t`, f.name, SERIF(16, 700), cx, cy, look, { align: 'center', maxWidth: colW - 40 });
-    deskText(ui, `${key}.d`, `${inside_.length} 件作品`, SERIF(12), cx, cy + 25, look, { align: 'center', opacity: 0.5 });
-    const card = { x, y, w: colW, h: thumbH + 54 };
+    const front = { x: cx - (220 * k * s) / 2, y: bottom - 10 - 120 * k * s, w: 220 * k * s, h: 120 * k * s };
+    ui.spriteIn(`${key}.front`, this.folderArt(ui, 'front'), front, { tint: [1 + 0.12 * drop, 1 + 0.12 * drop, 1 + 0.12 * drop, 1], opacity });
+  }
+
+  /** The folder in the waterfall: a square glass tray showing its first four sheets, two by two. */
+  private folderTile(ui: UI, key: string, inside_: Artwork[], box: Rect, drop: number, opacity: number, look: Look) {
+    const s = (0.9 + 0.1 * opacity) * (1 + 0.04 * drop);
+    const side = Math.min(box.w, box.h) * s;
+    const r = { x: box.x + box.w / 2 - side / 2, y: box.y + box.h / 2 - side / 2, w: side, h: side };
+    const cream = look.deskInk;
+    ui.glass(`${key}.tray`, r, 22 * s, 'regular', look.night, { tint: [cream[0], cream[1], cream[2], 0.08], strength: opacity });
+    ui.rect(`${key}.rim`, r, 22 * s, { stroke: alpha(cream, 0.2 * opacity), strokeWidth: 1 });
+    const pad = 14 * s, gap = 10 * s;
+    const cell = (side - 2 * pad - gap) / 2;
+    if (!inside_.length) {
+      ui.icon(`${key}.empty`, 'tray', Math.round(30 * s), r.x + side / 2, r.y + side / 2, alpha(cream, 0.35 * opacity), 1.4);
+      return;
+    }
+    for (let i = 0; i < 4; i++) {
+      const cr = { x: r.x + pad + (i % 2) * (cell + gap), y: r.y + pad + Math.floor(i / 2) * (cell + gap), w: cell, h: cell };
+      const w = inside_[i];
+      if (!w) {
+        ui.rect(`${key}.c${i}`, cr, 8 * s, { fill: alpha(cream, 0.07 * opacity) });
+        continue;
+      }
+      ui.rect(`${key}.c${i}.sh`, cr, 8 * s, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: 1, blur: 1, color: [0, 0, 0, 0.13] }, opacity });
+      const sp = this.thumbSprite(ui, w);
+      if (sp) {
+        // Each sheet cropped to a square, so the four sit in an even grid.
+        const a = w.widthCM / w.heightCM;
+        const uv: [number, number, number, number] = a > 1 ? [(1 - 1 / a) / 2, 0, 1 - (1 - 1 / a) / 2, 1] : [0, (1 - a) / 2, 1, 1 - (1 - a) / 2];
+        ui.spriteIn(`${key}.c${i}`, sp, cr, { uv, radius: 8 * s, opacity });
+      } else {
+        const t = findPaper(w.paperID).tint;
+        ui.rect(`${key}.c${i}`, cr, 8 * s, { fill: [t.r, t.g, t.b, 1], opacity });
+      }
+    }
+  }
+
+  private folderCard(ui: UI, f: WorkFolder, box: Rect, caption: number, look: Look) {
+    const key = `folder.${f.id}`;
+    const inside_ = store.worksIn(f.id);
+    const drop = ui.spring(`${key}.drop`, this.dropTarget === f.id ? 1 : 0);
+    const tile = ui.spring(`${key}.tile`, this.waterfall ? 1 : 0, { stiffness: 260, damping: 26 });
+    if (tile < 0.99) this.folderArtwork(ui, key, inside_, box, drop, 1 - tile);
+    if (tile > 0.01) this.folderTile(ui, key, inside_, box, drop, tile, look);
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h + 12;
+    if (caption > 0.01) {
+      deskText(ui, `${key}.t`, f.name, SERIF(16, 700), cx, cy, look, { align: 'center', maxWidth: box.w - 40, opacity: caption });
+      deskText(ui, `${key}.d`, `${inside_.length} 件作品`, SERIF(12), cx, cy + 25, look, { align: 'center', opacity: 0.5 * caption });
+    }
+    const card = this.waterfall ? box : { x: box.x, y: box.y, w: box.w, h: box.h + 54 };
     this.dropRects.set(f.id, card);
     ui.region({
       id: key,
@@ -473,12 +630,8 @@ export class GalleryScreen {
       },
       onContext: (p) => (this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'folder', folder: f }),
     });
-    const mk = `${key}.more`;
-    const touch = matchMedia('(hover: none)').matches;
-    const show = ui.spring(`${mk}.o`, touch ? 0.6 : ui.hover === key || ui.hover === mk ? 0.75 : 0, { stiffness: 500, damping: 40 });
-    const mr = { x: x + colW - 34, y: cy + 14, w: 30, h: 26 };
-    if (show > 0.01) ui.icon(`${mk}.ic`, 'more', 20, mr.x + 15, mr.y + 13, alpha(look.deskInk, show));
-    ui.region({ id: mk, ...mr, cursor: 'pointer', onClick: () => (this.menu = { anchor: mr, kind: 'folder', folder: f }) });
+    const mr = this.waterfall ? { x: box.x + box.w - 40, y: box.y + 10, w: 28, h: 28 } : { x: box.x + box.w - 34, y: cy + 14, w: 30, h: 26 };
+    this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'folder', folder: f }), this.waterfall);
   }
 
   private overlays(ui: UI, look: Look) {
@@ -513,6 +666,7 @@ export class GalleryScreen {
             this.menu = null;
           },
         },
+        { label: '复制一份', icon: 'duplicate', onClick: () => this.finish(() => store.duplicate(w)) },
         ...(w.folderID ? [{ label: '移出文件夹', icon: 'out', onClick: () => this.finish(() => store.move(new Set([w.id]), null)) }] : []),
         ...store.folders.filter((f) => f.id !== w.folderID).map((f) => ({ label: `移到「${f.name}」`, icon: 'folder', onClick: () => this.finish(() => store.move(new Set([w.id]), f.id)) })),
         {

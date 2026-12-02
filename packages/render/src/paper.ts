@@ -38,6 +38,8 @@ export class PaperRenderer {
   private gen: Program;
   private compositeP: Program;
   private copy: Program;
+  private eraseP: Program;
+  private eraseFineP: Program;
   private stampVAO: WebGLVertexArrayObject;
   private stampBuffer: WebGLBuffer;
   private emptyVAO: WebGLVertexArrayObject;
@@ -103,6 +105,8 @@ export class PaperRenderer {
     this.gen = new Program(gl, FULLSCREEN_VS, S.PAPERGEN_FS);
     this.compositeP = new Program(gl, FULLSCREEN_VS, S.COMPOSITE_FS);
     this.copy = new Program(gl, FULLSCREEN_VS, S.COPY_FS);
+    this.eraseP = new Program(gl, FULLSCREEN_VS, S.ERASE_FS);
+    this.eraseFineP = new Program(gl, FULLSCREEN_VS, S.ERASE_FINE_FS);
 
     this.emptyVAO = gl.createVertexArray()!;
     this.stampVAO = gl.createVertexArray()!;
@@ -386,6 +390,98 @@ export class PaperRenderer {
     this.undoBytes += entryBytes(inverse);
   }
 
+  // MARK: Rubbing out
+
+  /** Sheet pixels of the guide cell under `point`, or null off the grid or without guides. */
+  guideCell(point: { x: number; y: number }): Box | null {
+    const g = this.guide;
+    if (g.style === 'none' || g.rows <= 0 || g.cols <= 0 || this.width <= 0) return null;
+    // The same arithmetic as the guides in the composite shader.
+    const m = g.margin * Math.min(this.width, this.height);
+    const cw = (this.width - 2 * m) / g.cols, ch = (this.height - 2 * m) / g.rows;
+    const gx = (point.x - m) / cw, gy = (point.y - m) / ch;
+    if (gx < 0 || gy < 0 || gx >= g.cols || gy >= g.rows) return null;
+    const lx = m + Math.floor(gx) * cw, ly = m + Math.floor(gy) * ch;
+    return { x0: Math.round(lx), y0: Math.round(ly), x1: Math.round(lx + cw), y1: Math.round(ly + ch) };
+  }
+
+  /**
+   * Rubs out along the path from `a` to `b` (sheet pixels) and returns the area that changed.
+   * Wants an undo step open; a whole drag of the rubber is one step.
+   */
+  erase(a: { x: number; y: number }, b: { x: number; y: number }, radius: number): Box | null {
+    const box: Box = {
+      x0: Math.max(0, Math.floor(Math.min(a.x, b.x) - radius - 1)),
+      y0: Math.max(0, Math.floor(Math.min(a.y, b.y) - radius - 1)),
+      x1: Math.min(this.width, Math.ceil(Math.max(a.x, b.x) + radius + 1)),
+      y1: Math.min(this.height, Math.ceil(Math.max(a.y, b.y) + radius + 1)),
+    };
+    return this.wipe(box, (p, s) => {
+      p.f4('uSeg', [a.x * s, a.y * s, b.x * s, b.y * s]).f4('uP', [radius * s, Math.max(1.2, Math.min(radius * 0.25, 2.5) * s), 0, 0]);
+    });
+  }
+
+  /** Rubs out everything inside `box` (sheet pixels). */
+  eraseBox(box: Box): Box | null {
+    const b = { x0: Math.max(0, box.x0), y0: Math.max(0, box.y0), x1: Math.min(this.width, box.x1), y1: Math.min(this.height, box.y1) };
+    return this.wipe(b, (p) => {
+      p.f4('uSeg', [0, 0, 0, 0]).f4('uP', [0, 0, 1, 0]);
+    });
+  }
+
+  private wipe(box: Box, uniforms: (p: Program, scale: number) => void): Box | null {
+    if (this.wet.length === 0 || box.x1 <= box.x0 || box.y1 <= box.y0) return null;
+    const gl = this.gl;
+    const s = this.fineScale;
+    const fb: Box = {
+      x0: Math.max(0, Math.floor(box.x0 * s)),
+      y0: Math.max(0, Math.floor(box.y0 * s)),
+      x1: Math.min(this.fineWidth, Math.ceil(box.x1 * s)),
+      y1: Math.min(this.fineHeight, Math.ceil(box.y1 * s)),
+    };
+    const fineHit = !!this.fine && fb.x1 > fb.x0 && fb.y1 > fb.y0;
+    // The detail layer changes under the rubber, so what it held is kept first; the kept area
+    // grows with the rubbed one.
+    if (this.stepOpen && this.fine && fineHit) {
+      const kept = this.pendingFine;
+      const all = union(kept?.box ?? null, fb);
+      if (!kept || all.x0 !== kept.box.x0 || all.y0 !== kept.box.y0 || all.x1 !== kept.box.x1 || all.y1 !== kept.box.y1) {
+        const tex = this.snapshot(this.fine, all);
+        if (kept) {
+          copyRect(gl, kept.tex, 0, 0, kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0, tex, kept.box.x0 - all.x0, kept.box.y0 - all.y0);
+          kept.tex.dispose();
+        }
+        this.pendingFine = { box: all, tex };
+      }
+    }
+    gl.bindVertexArray(this.emptyVAO);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    // What is there, times one minus the alpha drawn.
+    gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.SCISSOR_TEST);
+    this.eraseP.use();
+    uniforms(this.eraseP, 1);
+    gl.scissor(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
+    for (const pair of this.pairs) {
+      pair.bind();
+      drawFullscreen(gl);
+    }
+    if (this.fine && fineHit) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fine.fbo);
+      gl.viewport(0, 0, this.fineWidth, this.fineHeight);
+      gl.scissor(fb.x0, fb.y0, fb.x1 - fb.x0, fb.y1 - fb.y0);
+      this.eraseFineP.use();
+      uniforms(this.eraseFineP, s);
+      drawFullscreen(gl);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    if (this.stepOpen) this.stepBox = union(this.stepBox, box);
+    return box;
+  }
+
   // MARK: Per-frame work
 
   /** Starts a fresh stroke layer. */
@@ -542,7 +638,7 @@ export class PaperRenderer {
    * Draws the sheet into the bound framebuffer, whose height is `viewH`. `rect` is the sheet in
    * that framebuffer's pixels with y running down; `scissors` (same space) limit what is redrawn.
    */
-  composite(rect: [number, number, number, number], viewW: number, viewH: number, shadow: boolean, guides = true, scissors?: Box[]) {
+  composite(rect: [number, number, number, number], viewW: number, viewH: number, shadow: boolean, guides = true, scissors?: Box[], bare = false) {
     const gl = this.gl;
     if (!this.paperTex || !this.fine || !this.fineStroke) return;
     const p = this.paper;
@@ -559,7 +655,7 @@ export class PaperRenderer {
       .f4('uGuide', [guideIndex(this.guide.style), this.guide.rows, this.guide.cols, this.guide.margin])
       .f4('uGuideColor', [p.guide.r, p.guide.g, p.guide.b, gold ? 0.75 : 0.55])
       .f4('uHover', this.hover)
-      .f4('uMisc', [p.flecks, shadow ? 1 : 0, this.width / Math.max(this.height, 1), guides ? 1 : 0])
+      .f4('uMisc', [p.flecks, bare ? 2 : shadow ? 1 : 0, this.width / Math.max(this.height, 1), guides ? 1 : 0])
       .f1('uViewH', viewH)
       .tex('uWet', 0, this.wet[this.cur].tex)
       .tex('uDry', 1, this.dry[this.cur].tex)
@@ -659,8 +755,11 @@ export class PaperRenderer {
     };
   }
 
-  /** Renders the sheet (paper, guides and ink) to RGBA pixels, top row first. */
-  image(maxSide: number, guides = true): ImageData | null {
+  /**
+   * Renders the sheet (paper, guides and ink) to RGBA pixels, top row first. `bare` leaves the
+   * paper out: ink (and guides, if asked for) on a transparent ground.
+   */
+  image(maxSide: number, guides = true, bare = false): ImageData | null {
     if (this.wet.length === 0) return null;
     const gl = this.gl;
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
@@ -670,7 +769,7 @@ export class PaperRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     const savedHover = this.hover;
     this.hover = [0, 0, 0, 0];
-    this.composite([0, 0, w, h], w, h, false, guides);
+    this.composite([0, 0, w, h], w, h, false, guides, undefined, bare);
     this.hover = savedHover;
     const px = new Uint8ClampedArray(w * h * 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
@@ -680,6 +779,19 @@ export class PaperRenderer {
     const out = new ImageData(w, h);
     const row = w * 4;
     for (let y = 0; y < h; y++) out.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    if (bare) {
+      // Premultiplied out of GL, straight in ImageData.
+      const d = out.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3];
+        if (a > 0 && a < 255) {
+          const k = 255 / a;
+          d[i] = d[i] * k;
+          d[i + 1] = d[i + 1] * k;
+          d[i + 2] = d[i + 2] * k;
+        }
+      }
+    }
     return out;
   }
 

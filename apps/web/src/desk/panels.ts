@@ -16,7 +16,7 @@ import {
 } from '@hanmo/core';
 import type { Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
-import { alpha, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF, slider, stepper, type Look } from '../gfx/widgets';
+import { alpha, button, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF, slider, stepper, toggle, type Look } from '../gfx/widgets';
 import { setDeskMaterial, type Desk } from '../prefs';
 import type { DeskSession } from '../session';
 import { drawBrushHead } from './brushHead';
@@ -240,6 +240,171 @@ export function deskPanel(ui: UI, key: string, desk: Desk): Content {
     });
     cy += Math.ceil(DESK_MATERIALS.length / cols) * rowH;
     return cy - y - 8;
+  };
+}
+
+// MARK: Rubber
+
+/** The rubber: a round one of a chosen size, or one that empties a guide cell at a touch. */
+export function eraserPanel(ui: UI, key: string, session: DeskSession, hasGuides: boolean, look: Look): Content {
+  return (x, y, w) => {
+    const s = session.get();
+    const mode = hasGuides ? s.eraserMode : 'free';
+    let cy = y;
+    cy += sectionTitle(ui, `${key}.t1`, '擦除方式', x, cy, look) + 8;
+    cy +=
+      chipRows(
+        ui,
+        `${key}.mode`,
+        x,
+        cy,
+        w,
+        [
+          { label: '自由擦除', selected: mode === 'free', onClick: () => session.setEraserMode('free') },
+          { label: '整格擦除', selected: mode === 'cell', onClick: () => hasGuides && session.setEraserMode('cell') },
+        ],
+        look,
+      ) + 8;
+    cy += note(
+      ui,
+      `${key}.n1`,
+      hasGuides ? (mode === 'cell' ? '点一下或划过，整格的字迹一并擦去。' : '像橡皮一样，擦去笔尖划过的地方。') : '整格擦除需要先在纸张设置里开启格线。',
+      x,
+      cy,
+      w,
+      look,
+    );
+    if (mode === 'free') {
+      cy += 18;
+      cy += sectionTitle(ui, `${key}.t2`, '橡皮大小', x, cy, look) + 8;
+      // A hint of the size beside the slider, not to scale.
+      const box = 62;
+      const ink = panelInk(look);
+      slider(ui, `${key}.size`, { x, y: cy + (box - 28) / 2, w: w - box - 12, value: s.eraserSize, min: 0.3, max: 8, left: '小', right: '大', look, onChange: (v) => session.setEraserSize(v) });
+      const d = 5 + s.eraserSize * 7;
+      ui.rect(`${key}.dot`, { x: x + w - box / 2 - d / 2, y: cy + box / 2 - d / 2, w: d, h: d }, d / 2, { fill: alpha(ink, 0.08), stroke: alpha(ink, 0.55), strokeWidth: 1.5 });
+      cy += box + 4;
+      cy += note(ui, `${key}.n2`, `${s.eraserSize.toFixed(1)} 厘米`, x, cy, w, look);
+    }
+    return cy - y;
+  };
+}
+
+// MARK: Sharing
+
+const readFlag = (k: string) => localStorage.getItem(`hanmo.${k}`) === 'true';
+const writeFlag = (k: string, v: boolean) => localStorage.setItem(`hanmo.${k}`, String(v));
+
+export interface ShareSource {
+  hasGuides: boolean;
+  /** The sheet as a PNG, at most `maxSide` on its long side. */
+  picture(maxSide: number, guides: boolean, paper: boolean): Promise<Blob | null>;
+  /** Hands the finished file on (share sheet or download). */
+  deliver(blob: Blob): Promise<void>;
+}
+
+/**
+ * What goes into the shared picture, asked before the file is handed on: a preview, and two
+ * choices kept between visits.
+ */
+export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, invalidate: () => void): Content {
+  const st = ui.state(key, () => ({
+    hideGuides: readFlag('shareHideGuides'),
+    hidePaper: readFlag('shareHidePaper'),
+    preview: null as { sprite: string; bitmap: ImageBitmap } | null,
+    wanted: '',
+    gen: 0,
+    working: false,
+    failed: false,
+  }));
+  return (x, y, w) => {
+    const guides = src.hasGuides && !st.hideGuides, paper = !st.hidePaper;
+    const want = `${guides}|${paper}`;
+    if (st.wanted !== want) {
+      st.wanted = want;
+      const gen = ++st.gen;
+      void src
+        .picture(760, guides, paper)
+        .then((b) => (b ? createImageBitmap(b) : null))
+        .then((bm) => {
+          if (!bm || gen !== st.gen) return;
+          if (st.preview) {
+            ui.sprites.drop(st.preview.sprite);
+            st.preview.bitmap.close();
+          }
+          st.preview = { sprite: `${key}.preview.${gen}`, bitmap: bm };
+          invalidate();
+        });
+    }
+    const ink = panelInk(look);
+    let cy = y;
+    // The preview.
+    const ph = 190;
+    if (st.preview) {
+      const sp = ui.sprites.image(st.preview.sprite, st.preview.bitmap);
+      const k = Math.min(w / sp.w, ph / sp.h);
+      const r = { x: x + (w - sp.w * k) / 2, y: cy + (ph - sp.h * k) / 2, w: sp.w * k, h: sp.h * k };
+      if (st.hidePaper) {
+        // The grey squares that stand for "nothing here".
+        const board = ui.sprites.get(`${key}.board`, 80, 80, (ctx) => {
+          ctx.fillStyle = 'rgb(247 247 247)';
+          ctx.fillRect(0, 0, 80, 80);
+          ctx.fillStyle = 'rgb(214 214 214)';
+          for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) if ((i + j) % 2) ctx.fillRect(i * 10, j * 10, 10, 10);
+        });
+        ui.pushClip(r);
+        for (let by = 0; by < r.h; by += 80) for (let bx = 0; bx < r.w; bx += 80) ui.spriteIn(`${key}.board.${bx}.${by}`, board, { x: r.x + bx, y: r.y + by, w: 80, h: 80 });
+        ui.popClip();
+      } else {
+        ui.rect(`${key}.shadow`, r, 3, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: 2, blur: 4, color: [0, 0, 0, 0.16] } });
+      }
+      ui.spriteIn(`${key}.img`, sp, r, { radius: st.hidePaper ? 6 : 3 });
+    }
+    cy += ph + 16;
+
+    // The two choices.
+    ui.rect(`${key}.rows`, { x, y: cy, w, h: 88 }, 12, { fill: alpha(ink, 0.06) });
+    toggle(ui, `${key}.guides`, x + 14, cy, w - 28, '隐藏网格线', st.hideGuides, look, (v) => {
+      st.hideGuides = v;
+      writeFlag('shareHideGuides', v);
+    }, !src.hasGuides);
+    ui.rect(`${key}.div`, { x: x + 14, y: cy + 44, w: w - 28, h: 0.5 }, 0, { fill: alpha(ink, 0.15) });
+    toggle(ui, `${key}.paper`, x + 14, cy + 44, w - 28, '隐藏背景（透明 PNG）', st.hidePaper, look, (v) => {
+      st.hidePaper = v;
+      writeFlag('shareHidePaper', v);
+    });
+    cy += 88 + 16;
+
+    if (st.failed) {
+      ui.text(`${key}.fail`, '图片生成失败，请再试一次。', SERIF(12), x, cy, [0.9, 0.28, 0.3, 1]);
+      cy += 24;
+    }
+    button(
+      ui,
+      `${key}.go`,
+      x,
+      cy,
+      st.working ? '正在生成图片…' : '分享',
+      'primary',
+      look,
+      () => {
+        if (st.working) return;
+        st.working = true;
+        st.failed = false;
+        invalidate();
+        // Let the button show that it is working before the sheet is drawn.
+        setTimeout(async () => {
+          const blob = await src.picture(6000, guides, paper).catch(() => null);
+          st.working = false;
+          if (blob) await src.deliver(blob);
+          else st.failed = true;
+          invalidate();
+        }, 30);
+      },
+      { w, disabled: st.working },
+    );
+    cy += 44;
+    return cy - y;
   };
 }
 
