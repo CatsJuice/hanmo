@@ -106,7 +106,7 @@ export class GalleryScreen {
   private dropRects = new Map<string, Rect>();
   private scroll = { y: 0, v: 0, drag: null as null | { y: number; start: number } };
   /** Sheets packed in columns at their own proportions, without captions, instead of the captioned grid. */
-  private waterfall = localStorage.getItem('hanmo.galleryWaterfall') === 'true';
+  private waterfall = localStorage.getItem('hanmo.galleryWaterfall') !== 'false';
   private thumbs: Thumbs;
   /** Where each work's thumbnail was last drawn, for the flight to and from the desk. */
   readonly thumbRects = new Map<string, Rect>();

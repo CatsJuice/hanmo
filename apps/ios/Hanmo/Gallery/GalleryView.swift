@@ -30,7 +30,7 @@ struct GalleryView: View {
 
     /// Sheets packed in columns at their own proportions, without captions, instead of the
     /// captioned grid.
-    @AppStorage("galleryWaterfall") private var waterfall = false
+    @AppStorage("galleryWaterfall") private var waterfall = true
 
     @CurrentDesk private var desk
     private var cream: Color { desk.textColor }
