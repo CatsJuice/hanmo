@@ -100,20 +100,109 @@ a:hover { text-decoration-color: currentColor; }
 .btn:hover { opacity: .85; }
 .note { margin-top: 14px; color: var(--muted); font-size: 13px; }
 
-.shot {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin: 24px 0 0;
-  border-radius: 14px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, .14);
+/* The app's gallery, in a landscape iPad */
+.stage {
+  max-width: 1120px;
+  margin: 24px auto 0;
+  padding: 0 24px;
+}
+.ipad {
+  --r: clamp(18px, 3.4vw, 40px);
+  position: relative;
+  padding: clamp(9px, 1.9vw, 22px);
+  border-radius: var(--r);
+  background: #0d0d0e;
+  /* aluminium rim, then the shadow it casts on the page */
+  box-shadow:
+    0 0 0 1px #2a2a2c,
+    0 0 0 clamp(2px, .3vw, 4px) #b9bbbf,
+    0 0 0 clamp(3px, .38vw, 5px) #8e9095,
+    0 2px 4px rgba(0, 0, 0, .08),
+    0 30px 60px -18px rgba(40, 30, 15, .35),
+    0 60px 120px -40px rgba(40, 30, 15, .3);
+}
+.ipad .cam {
+  position: absolute;
+  top: calc(clamp(9px, 1.9vw, 22px) / 2);
+  left: 50%;
+  width: clamp(4px, .5vw, 7px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 35%, #3a4152, #111 60%);
+}
+.screen {
+  position: relative;
+  overflow: hidden;
+  border-radius: calc(var(--r) * .55);
+  container-type: inline-size;
+  background: #f1efea;
+}
+.screen img { display: block; width: 100%; height: auto; }
+.status {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .5em;
+  padding: 0 2.2cqw;
+  height: 2.6cqw;
+  color: #1c1b19;
+  font: 600 1.12cqw/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+.status .date { font-weight: 500; }
+.status .sp { flex: 1; }
+.status svg { height: .9em; width: auto; fill: currentColor; }
+.status .batt {
+  position: relative;
+  width: 2.1em;
+  height: 1em;
+  margin-left: .15em;
+  border: .09em solid currentColor;
+  border-radius: .3em;
+  opacity: .9;
+}
+.status .batt::after {
+  content: "";
+  position: absolute;
+  right: -.22em;
+  top: 50%;
+  width: .12em;
+  height: .36em;
+  border-radius: 0 .1em .1em 0;
+  background: currentColor;
+  transform: translateY(-50%);
+}
+.status .batt i {
+  position: absolute;
+  inset: .1em;
+  right: 22%;
+  border-radius: .16em;
+  background: currentColor;
+}
+
+@media (prefers-color-scheme: dark) {
+  .screen { background: #1e1e1f; }
+  .status { color: #f2efe9; }
+  .ipad {
+    box-shadow:
+      0 0 0 1px #2a2a2c,
+      0 0 0 clamp(2px, .3vw, 4px) #4a4b4f,
+      0 0 0 clamp(3px, .38vw, 5px) #2e2f32,
+      0 30px 80px -20px rgba(0, 0, 0, .7);
+  }
+}
+
+@media (max-width: 560px) {
+  .hero .br { display: none; }
+  .stage { padding: 0 14px; }
 }
 
 .points {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 8px 32px;
-  margin: 48px 0 0;
+  margin: 80px 0 0;
   padding: 0;
   list-style: none;
   color: var(--muted);

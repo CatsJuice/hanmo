@@ -1,0 +1,12 @@
+{
+  "name": "翰墨 Hanmo",
+  "short_name": "翰墨",
+  "start_url": "/app/",
+  "display": "standalone",
+  "background_color": "#1b1c1d",
+  "theme_color": "#1b1c1d",
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
