@@ -4,8 +4,24 @@
     {
       "name": "web",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "@hanmo/web", "dev"],
+      "runtimeArgs": [
+        "--filter",
+        "@hanmo/web",
+        "dev"
+      ],
       "port": 5178
+    },
+    {
+      "name": "pages",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5190",
+        "-d",
+        "/private/tmp/claude-501/-Users-catsjuice--claude-spares-spare-hdZyzc/5704605d-da3d-496e-9785-23a4ba7c36ea/scratchpad/pages"
+      ],
+      "port": 5190
     }
   ]
 }

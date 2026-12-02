@@ -10,3 +10,4 @@ dist/
 .vite/
 .claude/*
 !.claude/launch.json
+_site/

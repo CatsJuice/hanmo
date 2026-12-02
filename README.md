@@ -46,6 +46,7 @@
 | --- | --- |
 | `apps/ios` | iPad 应用（SwiftUI + Metal） |
 | `apps/web` | Web 版本（React + WebGL2） |
+| `apps/site` | 官网、隐私政策、支持页（静态 HTML） |
 | `packages/core` | 纸、笔、墨、书桌的参数，笔触引擎，示范笔画（TypeScript，与平台无关） |
 | `packages/render` | 纸面、砚台、桌面的 WebGL2 渲染与模拟（由 Metal 着色器移植） |
 
@@ -78,6 +79,8 @@ pnpm dev
 ```
 
 打开 http://localhost:5178 。网址加 `?demo` 直接打开书桌并写示范笔画。`pnpm build` 输出静态文件到 `apps/web/dist`，可部署到任意静态托管。
+
+线上地址：https://catsjuice.github.io/hanmo/ （官网），网页版在 [/app](https://catsjuice.github.io/hanmo/app/)。官网、`/privacy`、`/support` 是 `apps/site/public` 下的静态页面；推送到 `main` 后由 GitHub Actions 执行 `pnpm build:pages`，把它们和网页版拼进 `_site/` 部署到 GitHub Pages。
 
 - 支持手写笔的压力与倾斜（Pointer Events），也能用鼠标或手指写。
 - 双指或 ⌘/Ctrl + 滚轮缩放，滚轮或鼠标中键/右键拖动平移，⌘Z / ⇧⌘Z 撤销重做。

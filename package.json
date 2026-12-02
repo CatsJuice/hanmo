@@ -8,7 +8,8 @@
     "preview": "pnpm --filter @hanmo/web preview",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "ios:generate": "cd apps/ios && xcodegen generate"
+    "ios:generate": "cd apps/ios && xcodegen generate",
+    "build:pages": "pnpm build && node scripts/build-pages.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.3"
