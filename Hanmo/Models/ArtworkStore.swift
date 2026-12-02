@@ -24,8 +24,16 @@ final class ArtworkStore: ObservableObject {
     private var foldersURL: URL { root.appendingPathComponent("folders.json") }
     private func metaURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("meta.json") }
 
+    /// Thumbnails read from disk, kept so that a view asking twice gets the very same image:
+    /// a new one each time makes SwiftUI fade between them whenever the gallery animates.
+    private var loaded: [UUID: UIImage] = [:]
+
     func thumbnail(for work: Artwork) -> UIImage? {
-        thumbnails[work.id] ?? UIImage(contentsOfFile: thumbURL(work.id).path)
+        if let fresh = thumbnails[work.id] { return fresh }
+        if let kept = loaded[work.id] { return kept }
+        let image = UIImage(contentsOfFile: thumbURL(work.id).path)
+        loaded[work.id] = image
+        return image
     }
 
     private func load() {
@@ -112,6 +120,7 @@ final class ArtworkStore: ObservableObject {
         try? FileManager.default.removeItem(at: dir(work.id))
         works.removeAll { $0.id == work.id }
         thumbnails[work.id] = nil
+        loaded[work.id] = nil
     }
 
     private func writeMeta(_ work: Artwork) {

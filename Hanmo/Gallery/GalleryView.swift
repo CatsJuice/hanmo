@@ -25,6 +25,10 @@ struct GalleryView: View {
     @State private var selection: Set<UUID> = []
     @State private var confirmingDelete = false
 
+    /// Sheets packed in columns at their own proportions, without captions, instead of the
+    /// captioned grid.
+    @AppStorage("galleryWaterfall") private var waterfall = false
+
     @CurrentDesk private var desk
     private var cream: Color { desk.textColor }
     private var scheme: ColorScheme { desk.isLight ? .light : .dark }
@@ -56,11 +60,14 @@ struct GalleryView: View {
                     .frame(maxWidth: .infinity)
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 34)], spacing: 38) {
+                        // One layout for both views, so every card keeps its identity and
+                        // slides to its new place when the view is switched.
+                        GalleryLayout(waterfall: waterfall) {
                             ForEach(shownFolders) { folderCard($0) }
                             ForEach(shownWorks) { card($0) }
                         }
                         .padding(36)
+                        .animation(.spring(duration: ProcessInfo.processInfo.arguments.contains("-slowTransitions") ? 8 : 0.55, bounce: 0.14), value: waterfall)
                     }
                 }
             }
@@ -189,6 +196,12 @@ struct GalleryView: View {
                 }
                 .buttonStyle(.plain)
             } else {
+                if !(shownWorks.isEmpty && shownFolders.isEmpty) {
+                    DeskButton(symbol: waterfall ? "square.grid.2x2" : "rectangle.3.group",
+                               label: waterfall ? "切换到网格视图" : "切换到瀑布流视图") {
+                        waterfall.toggle()
+                    }
+                }
                 if !shownWorks.isEmpty {
                     Button {
                         selecting = true
@@ -255,6 +268,13 @@ struct GalleryView: View {
 
     // MARK: Cards
 
+    /// Captions go at once when the cards start to move and come back once they have landed,
+    /// so they are never seen trailing after their sheets.
+    private var captionFade: Animation {
+        let slow: Double = ProcessInfo.processInfo.arguments.contains("-slowTransitions") ? 14 : 1
+        return waterfall ? .easeOut(duration: 0.12 * slow) : .easeIn(duration: 0.22 * slow).delay(0.3 * slow)
+    }
+
     private func thumbnail(_ work: Artwork) -> some View {
         ZStack {
             if let image = store.thumbnail(for: work) {
@@ -272,13 +292,14 @@ struct GalleryView: View {
 
     private func card(_ work: Artwork) -> some View {
         let selected = selection.contains(work.id)
-        return VStack(spacing: 12) {
+        return VStack(spacing: waterfall ? 0 : 12) {
             thumbnail(work)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.rects[work.id] = $0 }
                 // The sheet itself is in flight to or from the desk.
                 .opacity(frames.flying == work.id ? 0 : 1)
                 .animation(nil, value: frames.flying)
-                .shadow(color: .black.opacity(0.2), radius: 3, x: 0, y: 2)
+                // Packed close together, the sheets want a fainter, tighter shadow.
+                .shadow(color: .black.opacity(waterfall ? 0.13 : 0.2), radius: waterfall ? 1 : 3, x: 0, y: waterfall ? 1 : 2)
                 .overlay(alignment: .bottomTrailing) {
                     if selecting {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -289,7 +310,9 @@ struct GalleryView: View {
                             .padding(8)
                     }
                 }
-                .frame(height: 210)
+                // In the waterfall the sheet takes the column's width and its own height.
+                .frame(height: waterfall ? nil : 210)
+            // The caption stays with its card and folds away, rather than being left behind.
             VStack(spacing: 3) {
                 Text(work.title)
                     .font(.system(size: 16, weight: .semibold, design: .serif))
@@ -300,6 +323,10 @@ struct GalleryView: View {
                     .foregroundStyle(cream.opacity(0.5))
                     .lineLimit(1)
             }
+            .frame(height: waterfall ? 0 : nil, alignment: .top)
+            .opacity(waterfall ? 0 : 1)
+            .animation(captionFade, value: waterfall)
+            .accessibilityHidden(waterfall)
         }
         .opacity(selecting && !selected ? 0.75 : 1)
         .contentShape(Rectangle())
@@ -409,14 +436,69 @@ struct GalleryView: View {
         }
     }
 
+    /// A folder in the waterfall: a square tray showing its first four sheets, two by two.
+    private func folderTile(_ inside: [Artwork]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return VStack(spacing: 10) {
+            ForEach(0..<2, id: \.self) { row in
+                HStack(spacing: 10) {
+                    ForEach(0..<2, id: \.self) { col in
+                        let i = row * 2 + col
+                        // Each sheet cropped to a square, so the four sit in an even grid.
+                        let cell = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        Color.clear
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                if i < inside.count {
+                                    if let image = store.thumbnail(for: inside[i]) {
+                                        Image(uiImage: image).resizable().scaledToFill()
+                                    } else {
+                                        inside[i].paper.tint.color
+                                    }
+                                } else if !inside.isEmpty {
+                                    cream.opacity(0.07)
+                                }
+                            }
+                            .clipShape(cell)
+                            .shadow(color: .black.opacity(i < inside.count ? 0.13 : 0), radius: 1, y: 1)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(shape.fill(.regularMaterial))
+        .overlay(shape.fill(cream.opacity(0.08)))
+        .overlay(shape.strokeBorder(cream.opacity(0.2), lineWidth: 1))
+        .overlay {
+            if inside.isEmpty {
+                Image(systemName: "tray")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(cream.opacity(0.35))
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .shadow(color: .black.opacity(0.1), radius: 1.5, y: 1)
+        .environment(\.colorScheme, scheme)
+    }
+
     private func folderCard(_ item: WorkFolder) -> some View {
         let inside = store.works(in: item.id)
         let targeted = dropTarget == item.id
-        return VStack(spacing: 12) {
-            folderArt(inside, open: targeted || ProcessInfo.processInfo.arguments.contains("-folderOpen"))
-                .frame(height: 210)
-                .scaleEffect(targeted ? 1.04 : 1)
-                .animation(.spring(duration: 0.25), value: targeted)
+        let swap = AnyTransition.opacity.combined(with: .scale(scale: 0.9))
+        return VStack(spacing: waterfall ? 0 : 12) {
+            ZStack {
+                if waterfall {
+                    folderTile(inside)
+                        .accessibilityLabel("文件夹 \(item.name)")
+                        .transition(swap)
+                } else {
+                    folderArt(inside, open: targeted || ProcessInfo.processInfo.arguments.contains("-folderOpen"))
+                        .frame(height: 210)
+                        .transition(swap)
+                }
+            }
+            .scaleEffect(targeted ? 1.04 : 1)
+            .animation(.spring(duration: 0.25), value: targeted)
             VStack(spacing: 3) {
                 Text(item.name)
                     .font(.system(size: 16, weight: .semibold, design: .serif))
@@ -426,6 +508,10 @@ struct GalleryView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(cream.opacity(0.5))
             }
+            .frame(height: waterfall ? 0 : nil, alignment: .top)
+            .opacity(waterfall ? 0 : 1)
+            .animation(captionFade, value: waterfall)
+            .accessibilityHidden(waterfall)
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -526,5 +612,59 @@ private struct FolderBack: Shape {
         p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
         p.closeSubpath()
         return p
+    }
+}
+
+/// Lays the gallery's cards out as a captioned grid or as a waterfall. Both are the same layout
+/// with a different rule, so switching between them moves each card rather than replacing it.
+private struct GalleryLayout: Layout {
+    var waterfall: Bool
+
+    private func frames(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {
+        let gap: CGFloat = waterfall ? 12 : 34
+        let rowGap: CGFloat = waterfall ? 12 : 38
+        let count = max(1, Int((width + gap) / (230 + gap)))
+        let column = (width - CGFloat(count - 1) * gap) / CGFloat(count)
+        // A card never grows past this, however wide the column.
+        let card = min(column, 320)
+        var frames: [CGRect] = []
+        func x(_ col: Int) -> CGFloat { CGFloat(col) * (column + gap) + (column - card) / 2 }
+
+        if waterfall {
+            // Each card goes on the shortest column so far.
+            var bottoms = Array(repeating: CGFloat(0), count: count)
+            for view in subviews {
+                let col = bottoms.indices.min { bottoms[$0] < bottoms[$1] } ?? 0
+                let h = view.sizeThatFits(ProposedViewSize(width: card, height: nil)).height
+                frames.append(CGRect(x: x(col), y: bottoms[col], width: card, height: h))
+                bottoms[col] += h + rowGap
+            }
+            return (frames, max(0, (bottoms.max() ?? 0) - rowGap))
+        }
+        var y: CGFloat = 0
+        var index = 0
+        while index < subviews.count {
+            let row = Array(index..<min(subviews.count, index + count))
+            let heights = row.map { subviews[$0].sizeThatFits(ProposedViewSize(width: card, height: nil)).height }
+            for (col, h) in heights.enumerated() {
+                frames.append(CGRect(x: x(col), y: y, width: card, height: h))
+            }
+            y += (heights.max() ?? 0) + rowGap
+            index += count
+        }
+        return (frames, max(0, y - rowGap))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 800
+        return CGSize(width: width, height: frames(width: width, subviews: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let placed = frames(width: bounds.width, subviews: subviews).frames
+        for (view, frame) in zip(subviews, placed) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
     }
 }
