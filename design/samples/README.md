@@ -1,6 +1,6 @@
 # 示例作品
 
-作品集第一次打开时出现的十件示例，都不是图片，每件都带着书写记录，可以回放。其中《千字文》是作者在 iPad 上亲手写的（`SampleWorks/qianziwen`，直接从作品集里拷出），其余九件是让应用自己的笔触引擎和墨迹模拟「写」出来的。
+作品集第一次打开时出现的十件示例，都不是图片，每件都带着书写记录，可以回放。其中永字、福字和《千字文》是作者在 iPad 上亲手写的（`SampleWorks/` 下的 `yong`、`fu`、`qianziwen`，直接从作品集里拷出），其余七件是让应用自己的笔触引擎和墨迹模拟「写」出来的。
 
 ## 怎么来的
 
@@ -28,6 +28,6 @@ for c in 古 池 や 蛙 飛 び 込 む 水 の 音 芭 蕉; do h=$(python3 -c 
 design/samples/bake.sh "$PWD/data" /tmp/hanmo-samples mountains,plum
 ```
 
-结果在 `/tmp/hanmo-samples/baked/`，`_previews/` 里是大图。满意后把各件的目录拷到 `apps/ios/Hanmo/Samples/SampleWorks/`。改了笔触引擎或纸面模拟之后最好全部重新烘一遍，否则回放和作品会对不上；《千字文》不在脚本里，烘不出来，引擎改动较大时要在真机上重写一遍。
+结果在 `/tmp/hanmo-samples/baked/`，`_previews/` 里是大图。满意后把各件的目录拷到 `apps/ios/Hanmo/Samples/SampleWorks/`。改了笔触引擎或纸面模拟之后最好全部重新烘一遍，否则回放和作品会对不上；这三件不在脚本里，烘不出来，引擎改动较大时要在真机上重写一遍。
 
 已经装过应用的设备不会再加示例（记在 `UserDefaults` 的 `samplesAdded`）；想重看效果就删掉应用重装。

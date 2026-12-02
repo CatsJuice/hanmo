@@ -50,22 +50,6 @@ def jingyesi(g):
 
 
 @sample
-def yong(g):
-    s = Sheet("yong", "永", "banshu", 50, 50, guide={"style": "mi", "rows": 1, "cols": 1, "margin": 0.06}, age=60, seed=3)
-    hand = Hand(s, 36, weight=0.075, load=0.62, brush="dou", pace=0.9)
-    hand.char(g.hanzi("永"), 7, 6.5)
-    return s
-
-
-@sample
-def fu(g):
-    s = Sheet("fu", "福", "sajin", 50, 50, age=40, seed=8)
-    hand = Hand(s, 36, weight=0.068, load=0.58, brush="dou", pace=0.95, strength=0.95)
-    hand.char(g.hanzi("福"), 7, 6)
-    return s
-
-
-@sample
 def haiku(g):
     s = Sheet("furuike", "古池や", "shu", 34, 69, age=50, seed=5)
     hand = Hand(s, 5.6, weight=0.075, load=0.75, dip_every=1, pace=1.25)
