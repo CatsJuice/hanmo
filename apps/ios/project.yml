@@ -30,6 +30,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Hanmo/Hanmo.entitlements
         DEVELOPMENT_TEAM: 4J5MYA2B5V
         INFOPLIST_KEY_CFBundleDisplayName: 翰墨
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 把写好的字保存到相册
         INFOPLIST_KEY_UIStatusBarHidden: YES

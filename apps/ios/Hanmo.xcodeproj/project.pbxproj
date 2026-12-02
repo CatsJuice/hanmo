@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */; };
 		0A92F3AD766C63BF84017AFC /* PaperCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */; };
 		156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */ = {isa = PBXBuildFile; fileRef = A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */; };
 		16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */; };
@@ -38,6 +39,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hanmo.entitlements; sourceTree = "<group>"; };
 		0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperCanvasView.swift; sourceTree = "<group>"; };
 		0C1B452EE3F81EEE2E67A7CA /* InkRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkRecording.swift; sourceTree = "<group>"; };
@@ -136,6 +138,7 @@
 			children = (
 				AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */,
 				06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */,
+				A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */,
 				D5F8D31F077AAE178C104769 /* App */,
 				1BCCE1A15B33E10EF15EE054 /* Desk */,
 				C29097638A58B8E13916D0C5 /* Gallery */,
@@ -249,6 +252,7 @@
 			files = (
 				16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */,
 				20704C7B7F9765D492F56F81 /* SampleWorks in Resources */,
+				A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -421,6 +425,7 @@
 				DEVELOPMENT_TEAM = 4J5MYA2B5V;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
@@ -451,6 +456,7 @@
 				DEVELOPMENT_TEAM = 4J5MYA2B5V;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
