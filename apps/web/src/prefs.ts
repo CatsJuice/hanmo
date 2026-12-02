@@ -1,0 +1,46 @@
+// The desk the user has chosen, resolved for the current colour scheme (CurrentDesk in Swift).
+import { AUTOMATIC_DESK, deskIsLight, findDesk, type DeskMaterial } from '@hanmo/core';
+import type { Look } from './gfx/widgets';
+
+const KEY = 'hanmo.deskMaterial';
+const listeners = new Set<() => void>();
+const scheme = matchMedia('(prefers-color-scheme: dark)');
+scheme.addEventListener('change', () => listeners.forEach((l) => l()));
+
+export function onPrefsChange(l: () => void) {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+export function setDeskMaterial(id: string) {
+  localStorage.setItem(KEY, id);
+  listeners.forEach((l) => l());
+}
+
+export interface Desk {
+  id: string;
+  material: DeskMaterial;
+  /** The system's dark appearance. */
+  dark: boolean;
+  isLight: boolean;
+  look: Look;
+}
+
+export function currentDesk(): Desk {
+  const id = localStorage.getItem(KEY) ?? AUTOMATIC_DESK;
+  const dark = scheme.matches;
+  const material = findDesk(id, dark);
+  const isLight = deskIsLight(material);
+  return {
+    id,
+    material,
+    dark,
+    isLight,
+    look: {
+      night: !isLight,
+      ink: isLight ? [0, 0, 0, 0.85] : [1, 1, 1, 0.92],
+      deskInk: isLight ? [0.2, 0.169, 0.141, 1] : [0.949, 0.878, 0.749, 1],
+      deskShadow: !isLight,
+    },
+  };
+}

@@ -4,3 +4,9 @@ DerivedData/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 xcuserdata/
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+.claude/*
+!.claude/launch.json

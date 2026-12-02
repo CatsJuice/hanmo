@@ -1,0 +1,53 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #1b1c1d;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* Everything is drawn here. */
+.stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  touch-action: none;
+  outline: none;
+}
+
+/* Hidden inputs that take typing (and IME) and colour picks for the canvas. */
+.text-bridge,
+.color-bridge {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 16px; /* no zoom on focus in iOS Safari */
+  caret-color: transparent;
+  background: transparent;
+  color: transparent;
+}
+.color-bridge {
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.fatal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  color: #ddd;
+  font-family: 'Songti SC', 'Noto Serif SC', serif;
+}
