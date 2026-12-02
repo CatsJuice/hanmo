@@ -324,16 +324,48 @@ struct InkStick: View {
 struct LiveLoadGauge: View {
     @ObservedObject var meter: LoadMeter
     let color: Color
+    var vertical = false
 
-    var body: some View { LoadGauge(load: meter.value, color: color) }
+    var body: some View { LoadGauge(load: meter.value, color: color, vertical: vertical) }
 }
 
 struct LoadGauge: View {
     @CurrentDesk private var desk
     let load: Double
     let color: Color
+    /// Standing up, filling from the bottom, with the label written down above it.
+    var vertical = false
 
     var body: some View {
+        if vertical { column } else { row }
+    }
+
+    private var column: some View {
+        VStack(spacing: 6) {
+            VStack(spacing: 2) {
+                DeskLabel(text: "含")
+                DeskLabel(text: "墨")
+            }
+            .fixedSize()
+            GeometryReader { geo in
+                ZStack(alignment: .bottom) {
+                    Capsule().fill(desk.textColor.opacity(0.2))
+                    Capsule()
+                        .fill(color)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
+                        .frame(height: max(0, geo.size.height * load))
+                    // Above this mark the brush is over-full and will blot.
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(height: 1)
+                        .offset(y: -geo.size.height * 0.8)
+                }
+            }
+            .frame(width: 12)
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             DeskLabel(text: "含墨")
             GeometryReader { geo in

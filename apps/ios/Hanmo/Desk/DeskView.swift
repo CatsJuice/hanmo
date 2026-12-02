@@ -202,15 +202,22 @@ struct DeskView: View {
     /// portrait. Inkstone and water bowl are the same size; the paper settings come last.
     private func dock(landscape: Bool, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
-        let stack = landscape ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
-        let bowl: CGFloat = landscape ? min(176, size.height * 0.165) : min(170, size.width * 0.17)
+        let spacing: CGFloat = landscape ? 10 : 12
+        let stack = landscape ? AnyLayout(VStackLayout(spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
+        // Along the bottom everything has to fit across the screen, so the bowls take what the
+        // gauge, the brushes and the paper leave: two bowls, the paper at about 0.7 of a bowl,
+        // the gauge, the brush heads, the six gaps and the dock's padding and margins.
+        let brushWidth: CGFloat = 250
+        let gaugeWidth: CGFloat = 24
+        let across = size.width - 24 - 28 - brushWidth - gaugeWidth - 6 * spacing - 10
+        let bowl: CGFloat = landscape ? min(176, size.height * 0.165) : max(72, min(170, across / 2.7))
         return stack {
             // In landscape the dock is wider than a bowl by 12 a side, and the gauge below fills
             // it: the rim buttons reach out to the gauge's right end.
             inkstone(side: bowl, rim: landscape ? 12 : 4)
             waterBowl(side: bowl, rim: landscape ? 12 : 4)
-            LiveLoadGauge(meter: session.meter, color: inkColor)
-                .frame(width: landscape ? nil : 170)
+            LiveLoadGauge(meter: session.meter, color: inkColor, vertical: !landscape)
+                .frame(width: landscape ? nil : gaugeWidth, height: landscape ? nil : bowl)
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
             if landscape {
@@ -220,14 +227,18 @@ struct DeskView: View {
             } else {
                 // Only the heads, as in landscape; the handles are cut off at the frame.
                 brushDock
-                    .frame(width: 260, alignment: .leading)
+                    .frame(width: brushWidth, alignment: .leading)
                     .clipped()
             }
             Spacer(minLength: 0)
             paperCorner(landscape: landscape).frame(width: landscape ? bowl : nil, height: landscape ? nil : bowl + 30)
         }
         .padding(14)
-        .frame(width: landscape ? bowl + 52 : nil, height: landscape ? nil : bowl + 64)
+        // Along the bottom the dock is as tall as its tallest piece (the brushes can stand taller
+        // than a small bowl), and no wider than the screen.
+        .frame(width: landscape ? bowl + 52 : nil)
+        .frame(minHeight: landscape ? nil : bowl + 64)
+        .fixedSize(horizontal: false, vertical: !landscape)
         .frame(maxWidth: landscape ? nil : size.width - 24)
         .clipShape(shape)
         .deskClearGlass(in: shape)
