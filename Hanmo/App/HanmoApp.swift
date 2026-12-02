@@ -74,6 +74,7 @@ struct RootView: View {
         }
         .ignoresSafeArea()
         .onAppear {
+            Perf.watchMainThread()
             // Launch argument for UI checks: open (or create) a sheet straight away.
             if ProcessInfo.processInfo.arguments.contains("-openDesk") {
                 open = store.works.first ?? store.create(title: "试笔", paperID: "sheng", size: PaperSize.presets[1], guide: GuideConfig())

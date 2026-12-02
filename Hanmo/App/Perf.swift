@@ -1,9 +1,15 @@
 import Foundation
 import Metal
+import QuartzCore
 
 /// Frame and GPU-time counters, printed once a second. Launch with `-perf`.
 final class Perf {
     static let enabled = ProcessInfo.processInfo.arguments.contains("-perf")
+    // Switches for taking the frame apart when measuring.
+    static let noSim = ProcessInfo.processInfo.arguments.contains("-perfNoSim")
+    static let noDamp = ProcessInfo.processInfo.arguments.contains("-perfNoDamp")
+    static let noFine = ProcessInfo.processInfo.arguments.contains("-perfNoFine")
+    static let awake = ProcessInfo.processInfo.arguments.contains("-perfAwake")
     private static let lock = NSLock()
     private static var frames: [String: Int] = [:]
     private static var gpu: [String: Double] = [:]
@@ -14,6 +20,31 @@ final class Perf {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
+    }
+
+    private static var cpuTime: [String: Double] = [:]
+    private static var woke: CFTimeInterval = 0
+
+    /// Measures how long the main run loop is busy between waits.
+    static func watchMainThread() {
+        guard enabled else { return }
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { _, activity in
+            if activity == .afterWaiting {
+                woke = CACurrentMediaTime()
+            } else if activity == .beforeWaiting, woke > 0 {
+                time("main", since: woke)
+                woke = 0
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    /// Adds main-thread time spent on `name`.
+    static func time(_ name: String, since start: CFTimeInterval) {
+        guard enabled else { return }
+        lock.lock()
+        cpuTime[name, default: 0] += CACurrentMediaTime() - start
+        lock.unlock()
     }
 
     /// Counts a frame of `name` and adds the GPU time its command buffer takes.
@@ -35,6 +66,10 @@ final class Perf {
                 line += String(format: " | %@ %dfps %.2fms", key, n, n > 0 ? g / Double(n) * 1000 : 0)
             }
             line += String(format: " | gpu busy %.0f%%", total / (now - last) * 100)
+            for key in cpuTime.keys.sorted() {
+                line += String(format: " | %@ %.0f%%", key, (cpuTime[key] ?? 0) / (now - last) * 100)
+            }
+            cpuTime = [:]
             print(line)
             frames = [:]
             gpu = [:]

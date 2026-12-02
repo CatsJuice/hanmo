@@ -225,6 +225,7 @@ struct BrushHead: View {
 struct BrushDock: View {
     @CurrentDesk private var desk
     @ObservedObject var session: DeskSession
+    @ObservedObject var meter: LoadMeter
     var scale: CGFloat = 1.4
     let onPick: (BrushKind) -> Void
 
@@ -248,7 +249,7 @@ struct BrushDock: View {
                             .fixedSize()
                         BrushHead(kind: kind,
                                   ink: Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z)),
-                                  load: selected ? session.loadDisplay : 0, scale: scale)
+                                  load: selected ? meter.value : 0, scale: scale)
                             .frame(width: m.length + m.ferrule + 26 * scale + slide, height: m.diameter + 8)
                             .shadow(color: .black.opacity(selected ? 0.5 : 0.6), radius: selected ? 7 : 2.5, x: selected ? 5 : 2, y: selected ? 10 : 3)
                     }
@@ -318,6 +319,14 @@ struct InkStick: View {
 }
 
 /// How much ink the brush is carrying.
+/// The gauge fed straight from the meter, so only it follows the brush emptying.
+struct LiveLoadGauge: View {
+    @ObservedObject var meter: LoadMeter
+    let color: Color
+
+    var body: some View { LoadGauge(load: meter.value, color: color) }
+}
+
 struct LoadGauge: View {
     @CurrentDesk private var desk
     let load: Double

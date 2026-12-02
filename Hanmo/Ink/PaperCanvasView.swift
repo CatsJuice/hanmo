@@ -63,6 +63,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var demo: DemoPlayer?
     private var lastFrame: CFTimeInterval = 0
     private var lastActivity: CFTimeInterval = 0
+    /// Last time a finger, the pen or a gesture asked for a redraw.
+    private var lastInput: CFTimeInterval = 0
     private var lastPinchPoint: CGPoint = .zero
     /// The finished picture, kept between frames so that only what changed is drawn again.
     private var cache: MTLTexture?
@@ -312,6 +314,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
+        let began = CACurrentMediaTime()
+        defer { Perf.time("touch", since: began) }
         for t in event?.coalescedTouches(for: touch) ?? [touch] {
             engine.move(sample(t))
         }
@@ -344,7 +348,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// not just where the ink is moving.
     private func wake(full: Bool = true) {
         if full { needsFull = true }
+        // Whatever woke the view wants an answer at once, not at the drying rate.
+        if preferredFramesPerSecond != 120 { preferredFramesPerSecond = 120 }
         lastActivity = CACurrentMediaTime()
+        lastInput = lastActivity
         if isPaused {
             lastFrame = 0
             isPaused = false
@@ -361,11 +368,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard let renderer, renderer.width > 0,
-              let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
-              let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard let renderer, renderer.width > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
         let now = CACurrentMediaTime()
         let dt = lastFrame > 0 ? min(0.1, now - lastFrame) : 1.0 / 60.0
+        defer { Perf.time("draw", since: now) }
         lastFrame = now
 
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -377,7 +383,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if engine.isActive { engine.tick(dt: Float(dt), now: uptime) }
         let pending = engine.takeStamps()
         renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: now)
-        if !ProcessInfo.processInfo.arguments.contains("-perfNoSim") { renderer.encodeSimulation(into: cb, dt: dt, now: now) }
+        if !Perf.noSim { renderer.encodeSimulation(into: cb, dt: dt, now: now) }
 
         let scale = drawableSize.width / max(bounds.width, 1)
         let r = sheetRect
@@ -390,7 +396,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             cache = device?.makeTexture(descriptor: d)
             needsFull = true
         }
-        guard let cache else { return }
+        guard let cache else {
+            cb.commit()
+            return
+        }
 
         // Shading the whole view is by far the dearest thing here, so between full redraws
         // only the places that changed are shaded: under the brush, where ink is still wet,
@@ -402,8 +411,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
                 boxes.append((Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24))
             }
             boxes += renderer.retiredRects
-            // Drying is slow to the eye: every other frame is plenty.
-            if frameCount % (engine.isActive ? 3 : 2) == 0 { boxes += renderer.wetRects }
+            // Drying is slow to the eye: 15 to 20 times a second is plenty.
+            if frameCount % (preferredFramesPerSecond > 60 ? 6 : 2) == 0, !Perf.noDamp { boxes += renderer.wetRects }
             if renderer.hover != drawnHover {
                 for h in [drawnHover, renderer.hover] where h.w > 0 {
                     let cx = Int(h.x * Float(renderer.width)), cy = Int(h.y * Float(renderer.height))
@@ -419,7 +428,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             let x1 = min(dw, Int((rect.x + Float(b.x1) * sx).rounded(.up)) + 2), y1 = min(dh, Int((rect.y + Float(b.y1) * sy).rounded(.up)) + 2)
             return x1 > x0 && y1 > y0 ? MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0) : nil
         }
-        if needsFull || !scissors.isEmpty {
+        // Nothing on screen changed: the simulation still moves on, but there is no picture to
+        // draw or present, and what is on screen stays.
+        let changed = needsFull || !scissors.isEmpty
+        if changed {
             let cp = MTLRenderPassDescriptor()
             cp.colorAttachments[0].texture = cache
             cp.colorAttachments[0].loadAction = needsFull ? .dontCare : .load
@@ -427,21 +439,29 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             renderer.encodeComposite(into: cb, pass: cp, rect: rect, shadow: true, scissors: needsFull ? nil : scissors)
         }
         needsFull = false
-        if let blit = cb.makeBlitCommandEncoder() {
-            blit.copy(from: cache, to: drawable.texture)
-            blit.endEncoding()
+        let asked = CACurrentMediaTime()
+        let drawable = changed ? currentDrawable : nil
+        Perf.time("wait", since: asked)
+        if changed, let drawable {
+            if let blit = cb.makeBlitCommandEncoder() {
+                blit.copy(from: cache, to: drawable.texture)
+                blit.endEncoding()
+            }
+            cb.present(drawable)
+        } else if changed {
+            // No drawable this time: draw it all again on the next frame.
+            needsFull = true
         }
-        _ = pass
-        cb.present(drawable)
         Perf.track("paper", cb)
         cb.commit()
 
         // Stop the display link once the ink has dried and nothing is moving.
         if engine.isActive || renderer.isWet { lastActivity = now }
         // Full rate only while the brush is down; drying ink does not need it.
-        let rate = engine.isActive ? 120 : 60
+        // Full rate while something is being moved by hand; drying alone gets by on 30.
+        let rate = engine.isActive || renderer.hover.w > 0 || now - lastInput < 0.3 ? 120 : 30
         if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
-        if now - lastActivity > 0.4, !ProcessInfo.processInfo.arguments.contains("-perfAwake") { isPaused = true }
+        if now - lastActivity > 0.4, !Perf.awake { isPaused = true }
     }
 }
 

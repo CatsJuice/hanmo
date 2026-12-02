@@ -503,7 +503,7 @@ final class PaperRenderer {
                 drawStamps(enc, contact, pso: layerPSO)
                 enc.endEncoding()
             }
-            if let fineStroke {
+            if let fineStroke, !Perf.noFine {
                 let fp = MTLRenderPassDescriptor()
                 fp.colorAttachments[0].texture = fineStroke
                 fp.colorAttachments[0].loadAction = .load
@@ -625,13 +625,13 @@ final class PaperRenderer {
         let rects = liveRects()
         simClock += min(dt, 0.05)
         var steps = 0
-        while simClock >= stepDT, steps < 6 {
+        while simClock >= stepDT, steps < 8 {
             simClock -= stepDT
             steps += 1
             encodeStep(cb, settle: false, rects: rects)
             cur = 1 - cur
         }
-        if steps == 6 { simClock = 0 }
+        if steps == 8 { simClock = 0 }
     }
 
     func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,

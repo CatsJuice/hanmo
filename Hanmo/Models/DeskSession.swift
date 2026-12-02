@@ -61,9 +61,17 @@ final class BrushState {
     }
 }
 
+/// How much ink the brush holds, for the gauge. On its own so that the ten updates a second
+/// while writing redraw the gauge and nothing else.
+@MainActor
+final class LoadMeter: ObservableObject {
+    @Published var value: Double = 0
+}
+
 @MainActor
 final class DeskSession: ObservableObject {
     let brushState = BrushState()
+    let meter = LoadMeter()
 
     @Published var brush: BrushKind {
         didSet {
@@ -87,8 +95,6 @@ final class DeskSession: ObservableObject {
     @Published var stabilizer: Double {
         didSet { brushState.stabilizer = Float(stabilizer); persist() }
     }
-    /// Throttled copy of `brushState.load` for UI.
-    @Published var loadDisplay: Double = 0
     /// Bumped when the water is changed, to wake the bowl.
     @Published var waterEpoch = 0
 
@@ -118,7 +124,7 @@ final class DeskSession: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 let load = Double(self.brushState.load)
-                if abs(load - self.loadDisplay) > 0.004 { self.loadDisplay = load }
+                if abs(load - self.meter.value) > 0.004 { self.meter.value = load }
             }
         }
     }

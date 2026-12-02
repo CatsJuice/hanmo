@@ -187,7 +187,7 @@ struct DeskView: View {
         return stack {
             inkstone(side: bowl)
             waterBowl(side: bowl)
-            LoadGauge(load: session.loadDisplay, color: inkColor)
+            LiveLoadGauge(meter: session.meter, color: inkColor)
                 .frame(width: landscape ? nil : 170)
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
@@ -216,7 +216,7 @@ struct DeskView: View {
     private var brushDock: some View {
         // Bigger brushes where the screen has the room.
         let dockScale: CGFloat = UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
-        return BrushDock(session: session, scale: dockScale) { kind in
+        return BrushDock(session: session, meter: session.meter, scale: dockScale) { kind in
             if session.brush.id == kind.id {
                 panel = .brush
             } else {
