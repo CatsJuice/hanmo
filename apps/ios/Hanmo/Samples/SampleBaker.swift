@@ -84,43 +84,14 @@ enum SampleBaker {
         ink.drying = script.drying ?? 0.45
         let recording = record(script, paper: paper, size: size, evaporation: ink.evaporation)
 
-        // The work is what playing the recording back writes, so the two always agree.
-        guard let device = MTLCreateSystemDefaultDevice(), let renderer = PaperRenderer(device: device) else { return }
-        renderer.paper = paper
-        renderer.guide = script.guide ?? GuideConfig()
-        renderer.evaporation = ink.evaporation
-        // Detail as on a large iPad at life size; it is rescaled to whatever screen opens it.
-        let screenPxPerCM = 132.0 * 2 / 2.54
-        renderer.resize(width: size.width, height: size.height, detail: Float(screenPxPerCM / size.pxPerCM))
-        let engine = StrokeEngine(brush: BrushState())
-        engine.paper = paper
-        engine.pxPerCM = Float(size.pxPerCM)
-        let player = InkPlayer(recording: recording)
-        var clock: Double = 0
-        var frames = 0
-        func step(_ dt: Double) {
-            if !player.isFinished || player.clock < player.duration {
-                _ = player.advance(dt: dt, engine: engine, renderer: renderer)
-            }
-            guard let cb = renderer.queue.makeCommandBuffer() else { return }
-            let pending = engine.takeStamps()
-            renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: clock)
-            renderer.encodeSimulation(into: cb, dt: dt, now: clock)
-            cb.commit()
-            frames += 1
-            if frames % 30 == 0 { cb.waitUntilCompleted() }
-            clock += dt
-        }
-        while !player.isFinished || player.clock < player.duration { step(1.0 / 120.0) }
-        // Let every last drop settle and dry.
-        var waited = 0.0
-        while renderer.isWet, waited < 150 {
-            step(0.05)
-            waited += 0.05
-        }
-
-        guard let raw = renderer.inkData(), let packedRecording = recording.encoded() else { return }
-        let fine = renderer.fineData()
+        // The work is what playing the recording back writes, so the two always agree. Only the
+        // recording ships: the app writes the ink the same way on first launch (`InkRebuild`).
+        // Detail as on a large iPad at life size, for the thumbnail and preview.
+        let detail = Float(132.0 * 2 / 2.54 / size.pxPerCM)
+        guard let result = InkRebuild.run(recording, paper: paper, guide: script.guide ?? GuideConfig(),
+                                          widthCM: script.widthCM, heightCM: script.heightCM, detail: detail) else { return }
+        let renderer = result.renderer
+        guard let packedRecording = recording.encoded() else { return }
         let thumb = renderer.image(maxSide: 900)
         let dir = out.appendingPathComponent(script.slug, isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
@@ -135,8 +106,6 @@ enum SampleBaker {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(work).write(to: dir.appendingPathComponent("meta.json"))
-        try ((raw as NSData).compressed(using: .lzfse) as Data).write(to: dir.appendingPathComponent("ink.bin"))
-        if let fine { try ((fine as NSData).compressed(using: .lzfse) as Data).write(to: dir.appendingPathComponent("fine.bin")) }
         try packedRecording.write(to: dir.appendingPathComponent("strokes.bin"))
         try thumb?.jpegData(compressionQuality: 0.85)?.write(to: dir.appendingPathComponent("thumb.jpg"))
         // A large picture for judging the result; not part of the library.

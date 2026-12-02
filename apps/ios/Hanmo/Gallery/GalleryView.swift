@@ -357,6 +357,12 @@ struct GalleryView: View {
                             .padding(8)
                     }
                 }
+                .overlay {
+                    if let progress = store.preparing[work.id] {
+                        PreparingVeil(progress: progress)
+                    }
+                }
+                .animation(.easeOut(duration: 0.3), value: store.preparing[work.id] == nil)
                 // In the waterfall the sheet takes the column's width and its own height.
                 .frame(height: waterfall ? nil : 210)
             // The caption stays with its card and folds away, rather than being left behind.
@@ -378,6 +384,8 @@ struct GalleryView: View {
         .opacity(selecting && !selected ? 0.75 : 1)
         .contentShape(Rectangle())
         .onTapGesture {
+            // Its ink is still being written.
+            guard store.preparing[work.id] == nil else { return }
             if selecting {
                 if selected { selection.remove(work.id) } else { selection.insert(work.id) }
             } else {
@@ -388,43 +396,46 @@ struct GalleryView: View {
             thumbnail(work).frame(width: 150)
         }
         .contextMenu {
-            Button {
-                newTitle = work.title
-                renaming = work
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            if work.replayable == true {
+            // Not until its ink is down.
+            if store.preparing[work.id] == nil {
                 Button {
-                    if let recording = store.loadRecording(for: work), recording.isReplayable {
-                        replay = (work, recording)
+                    newTitle = work.title
+                    renaming = work
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+                if work.replayable == true {
+                    Button {
+                        if let recording = store.loadRecording(for: work), recording.isReplayable {
+                            replay = (work, recording)
+                        }
+                    } label: {
+                        Label("书写回放", systemImage: "play.circle")
                     }
-                } label: {
-                    Label("书写回放", systemImage: "play.circle")
                 }
-            }
-            Button {
-                withAnimation(.spring(duration: 0.4, bounce: 0.15)) { _ = store.duplicate(work) }
-            } label: {
-                Label("复制一份", systemImage: "plus.square.on.square")
-            }
-            Button {
-                selecting = true
-                selection.insert(work.id)
-            } label: {
-                Label("选择", systemImage: "checkmark.circle")
-            }
-            if work.folderID != nil {
                 Button {
-                    _ = move([work.id.uuidString], to: nil)
+                    withAnimation(.spring(duration: 0.4, bounce: 0.15)) { _ = store.duplicate(work) }
                 } label: {
-                    Label("移出文件夹", systemImage: "arrow.up.left")
+                    Label("复制一份", systemImage: "plus.square.on.square")
                 }
-            }
-            Button(role: .destructive) {
-                deleting = work
-            } label: {
-                Label("删除", systemImage: "trash")
+                Button {
+                    selecting = true
+                    selection.insert(work.id)
+                } label: {
+                    Label("选择", systemImage: "checkmark.circle")
+                }
+                if work.folderID != nil {
+                    Button {
+                        _ = move([work.id.uuidString], to: nil)
+                    } label: {
+                        Label("移出文件夹", systemImage: "arrow.up.left")
+                    }
+                }
+                Button(role: .destructive) {
+                    deleting = work
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
             }
         }
     }
@@ -727,5 +738,34 @@ private struct GalleryLayout: Layout {
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
                        proposal: ProposedViewSize(width: frame.width, height: frame.height))
         }
+    }
+}
+
+/// Over a sample whose ink is still being written from its recording.
+private struct PreparingVeil: View {
+    let progress: Double
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.white.opacity(0.55))
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle().stroke(.black.opacity(0.12), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: max(0.03, progress))
+                        .stroke(.black.opacity(0.6), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.3), value: progress)
+                }
+                .frame(width: 26, height: 26)
+                Text("铺墨中")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.black.opacity(0.6))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .transition(.opacity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在准备，暂时不能打开")
     }
 }

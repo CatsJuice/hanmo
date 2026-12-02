@@ -7,6 +7,9 @@ final class ArtworkStore: ObservableObject {
     @Published private(set) var folders: [WorkFolder] = []
     /// Freshly rendered thumbnails, so the gallery does not wait for the file to land.
     @Published private(set) var thumbnails: [UUID: UIImage] = [:]
+    /// Works whose ink is still being written from their recording, and how far along each is.
+    /// They cannot be opened until it is done.
+    @Published private(set) var preparing: [UUID: Double] = [:]
 
     /// Where syncing with iCloud stands, for the gallery to show.
     @Published private(set) var cloudState = CloudSync.State.unavailable
@@ -25,6 +28,7 @@ final class ArtworkStore: ObservableObject {
         cloud = CloudSync(local: root)
         addSamplesOnce()
         load()
+        prepareInk()
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
         cloud.start()
@@ -275,6 +279,55 @@ final class ArtworkStore: ObservableObject {
     func loadRecording(for work: Artwork) -> InkRecording? {
         guard let data = try? Data(contentsOf: strokesURL(work.id)) else { return nil }
         return InkRecording.decode(data)
+    }
+
+    /// The ink is not on disk but the recording can write it again. The sample works come with
+    /// their recordings only, and get their ink this way.
+    private func needsInkRebuild(_ work: Artwork) -> Bool {
+        !FileManager.default.fileExists(atPath: inkURL(work.id).path) && (loadRecording(for: work)?.isReplayable ?? false)
+    }
+
+    /// Writes the ink of every work that has a recording but no ink yet, newest first, one at a
+    /// time. Until its ink is down a work is listed in `preparing` and cannot be opened.
+    private func prepareInk() {
+        let waiting = works.filter(needsInkRebuild)
+        guard !waiting.isEmpty else { return }
+        for work in waiting { preparing[work.id] = 0 }
+        Task {
+            for work in waiting {
+                await rebuildInk(for: work)
+                preparing[work.id] = nil
+            }
+        }
+    }
+
+    /// Plays the work's recording onto a blank sheet off screen and keeps the ink it writes.
+    /// Only the ink files are written: the record, its dates and `inkRev` stay as they were, so
+    /// there is nothing new to sync, and every device writes its own.
+    private func rebuildInk(for work: Artwork) async {
+        guard let recording = loadRecording(for: work), recording.isReplayable else { return }
+        let id = work.id, inkURL = inkURL(id), fineURL = fineURL(id), metaURL = metaURL(id)
+        let paper = work.paper, guide = work.guide, widthCM = work.widthCM, heightCM = work.heightCM
+        // The display layer as fine as this screen shows the sheet at life size.
+        let size = simulationSize(widthCM: widthCM, heightCM: heightCM)
+        let detail = Float(132.0 * Double(UIScreen.main.nativeScale) / 2.54 / size.pxPerCM)
+        await Task.detached(priority: .userInitiated) {
+            let result = InkRebuild.run(recording, paper: paper, guide: guide, widthCM: widthCM, heightCM: heightCM,
+                                        detail: detail) { p in
+                Task { @MainActor [weak self] in
+                    if self?.preparing[id] != nil { self?.preparing[id] = p }
+                }
+            }
+            // Deleted meanwhile: leave no stray files behind.
+            guard let result, FileManager.default.fileExists(atPath: metaURL.path) else { return }
+            // The ink goes last: its being there is what says the work has its ink.
+            if let fine = result.fine, let packed = try? (fine as NSData).compressed(using: .lzfse) {
+                try? (packed as Data).write(to: fineURL, options: .atomic)
+            }
+            if let packed = try? (result.ink as NSData).compressed(using: .lzfse) {
+                try? (packed as Data).write(to: inkURL, options: .atomic)
+            }
+        }.value
     }
 
     func loadFine(for work: Artwork) -> Data? {

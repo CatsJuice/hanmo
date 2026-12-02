@@ -27,6 +27,7 @@
 		8F6F120B0E826326121D2831 /* SampleBaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906171B8197800249332F22C /* SampleBaker.swift */; };
 		9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */; };
 		A05B49466645D914671D0D2F /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03567323D168088A2502C0 /* GalleryView.swift */; };
+		A8EC182BE8D4B6390D0B1EDF /* InkRebuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93708C4BE94A5C24F75E217 /* InkRebuild.swift */; };
 		A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 363AB205774D602DDBA85F8F /* StrokeEngine.swift */; };
 		C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB045AE0E8E3C311F852523 /* DeskView.swift */; };
 		E665D810E9E76E0462E5BD1D /* InkRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C1B452EE3F81EEE2E67A7CA /* InkRecording.swift */; };
@@ -59,6 +60,7 @@
 		9691B170D4136DF3423ACA32 /* Inkstone.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Inkstone.metal; sourceTree = "<group>"; };
 		A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Surfaces.metal; sourceTree = "<group>"; };
 		AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B93708C4BE94A5C24F75E217 /* InkRebuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkRebuild.swift; sourceTree = "<group>"; };
 		CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSession.swift; sourceTree = "<group>"; };
 		CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperRenderer.swift; sourceTree = "<group>"; };
 		DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkStore.swift; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 			isa = PBXGroup;
 			children = (
 				1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */,
+				B93708C4BE94A5C24F75E217 /* InkRebuild.swift */,
 				0C1B452EE3F81EEE2E67A7CA /* InkRecording.swift */,
 				0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */,
 				CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */,
@@ -266,6 +269,7 @@
 				A05B49466645D914671D0D2F /* GalleryView.swift in Sources */,
 				6192D4801B54A91B71D0D733 /* Glass.swift in Sources */,
 				F9FD2164B497EC2F7E2ACDAB /* HanmoApp.swift in Sources */,
+				A8EC182BE8D4B6390D0B1EDF /* InkRebuild.swift in Sources */,
 				E665D810E9E76E0462E5BD1D /* InkRecording.swift in Sources */,
 				1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */,
 				70CB8E45E8722535C41ECFD5 /* InkstoneView.swift in Sources */,

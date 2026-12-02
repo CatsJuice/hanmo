@@ -9,8 +9,9 @@
    - `strokes.py` 按笔画走向决定起收笔：起笔顿、横竖收笔顿、撇和钩出锋、捺一路加重再提起、点由轻到重；字略有歪斜和大小差，按字蘸墨，墨少了自然出飞白。
    - `paintings.py` 画竹、山、梅：山是一笔来回铺满，墨越用越少，山脚淡成雾。
    - 题款下的「翰墨」印是先用朱砂铺满，再用橡皮修方、刻出白文。
-2. 应用的 DEBUG 版带着烘焙器（`apps/ios/Hanmo/Samples/SampleBaker.swift`）：在模拟器里按脚本把每一笔喂给笔触引擎，记成和书桌上一样的书写记录（`strokes.bin`），再在白纸上回放这份记录，回放写出的墨就是作品本身，所以回放和作品永远一致。
-3. 结果放进 `apps/ios/Hanmo/Samples/SampleWorks/<名字>/`，随应用打包；`ArtworkStore` 在第一次启动时拷进作品集。示例用固定的 id 和较早的日期，多台设备同步时不会重复，在任何一台上删掉或改过都以那次为准。
+2. 应用的 DEBUG 版带着烘焙器（`apps/ios/Hanmo/Samples/SampleBaker.swift`）：在模拟器里按脚本把每一笔喂给笔触引擎，记成和书桌上一样的书写记录（`strokes.bin`），再在白纸上回放一遍，得到缩略图（`thumb.jpg`）和 `_previews/` 里的大图。
+3. 结果放进 `apps/ios/Hanmo/Samples/SampleWorks/<名字>/`，随应用打包，每件只有 `meta.json`、`strokes.bin`、`thumb.jpg`，十件一共约 3 MB。`ArtworkStore` 在第一次启动时拷进作品集，再在后台按书写记录逐件回放出墨层（`InkRebuild`），模拟器上十件约半分钟；铺好之前作品集里显示「铺墨中」，打不开。墨层就是回放写出来的，所以回放和作品永远一致。
+4. 示例用固定的 id 和较早的日期，多台设备同步时不会重复，在任何一台上删掉或改过都以那次为准。墨层每台设备自己生成，不另外同步。
 
 ## 重新生成
 
@@ -28,6 +29,6 @@ for c in 古 池 や 蛙 飛 び 込 む 水 の 音 芭 蕉; do h=$(python3 -c 
 design/samples/bake.sh "$PWD/data" /tmp/hanmo-samples mountains,plum
 ```
 
-结果在 `/tmp/hanmo-samples/baked/`，`_previews/` 里是大图。满意后把各件的目录拷到 `apps/ios/Hanmo/Samples/SampleWorks/`。改了笔触引擎或纸面模拟之后最好全部重新烘一遍，否则回放和作品会对不上；这三件不在脚本里，烘不出来，引擎改动较大时要在真机上重写一遍。
+结果在 `/tmp/hanmo-samples/baked/`，`_previews/` 里是大图。满意后把各件的目录拷到 `apps/ios/Hanmo/Samples/SampleWorks/`。改了笔触引擎或纸面模拟之后，墨层会在设备上按新引擎重新生成，但缩略图还是旧的，最好全部重新烘一遍；永字、福字、千字文不在脚本里，烘不出来，引擎改动较大时要在真机上重写，从作品集里拷出 `meta.json`、`strokes.bin`、`thumb.jpg`。
 
 已经装过应用的设备不会再加示例（记在 `UserDefaults` 的 `samplesAdded`）；想重看效果就删掉应用重装。
