@@ -1,0 +1,369 @@
+import SwiftUI
+
+// MARK: - Surfaces
+
+/// The desk top, in whichever material is chosen (or a given one, for swatches).
+struct WoodSurface: View {
+    @AppStorage("deskMaterial") private var materialID = "walnut"
+    var material: DeskMaterial?
+
+    var body: some View {
+        let m = material ?? DeskMaterial.find(materialID)
+        GeometryReader { geo in
+            Rectangle()
+                .fill(m.dark.color)
+                .colorEffect(ShaderLibrary.deskSurface(.float2(geo.size), .float(m.kind), .color(m.dark.color), .color(m.light.color),
+                                                       .float4(m.plank, m.rings, m.sheen, m.knots)))
+        }
+    }
+}
+
+/// 毛毡
+struct FeltMat: View {
+    @AppStorage("feltColor") private var feltID = "slate"
+
+    var body: some View {
+        GeometryReader { geo in
+            RoundedRectangle(cornerRadius: 5)
+                .fill(FeltColor.find(feltID).rgb.color)
+                // The colour goes in as an argument: a shader whose arguments have not changed
+                // is not run again, so changing only the fill would leave the old felt showing.
+                .colorEffect(ShaderLibrary.feltWool(.float2(geo.size), .color(FeltColor.find(feltID).rgb.color)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(Color.black.opacity(0.25), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.55), radius: 9, x: 3, y: 6)
+        }
+    }
+}
+
+struct DeskLabel: View {
+    @AppStorage("deskMaterial") private var materialID = "walnut"
+    let text: String
+    var body: some View {
+        let desk = DeskMaterial.find(materialID)
+        Text(text)
+            .font(.system(size: 11, weight: .medium, design: .serif))
+            .tracking(2)
+            .foregroundStyle(desk.textColor.opacity(desk.isLight ? 0.7 : 0.62))
+            .shadow(color: desk.textShadow, radius: 1, y: 1)
+    }
+}
+
+// MARK: - Brushes
+
+private func hash01(_ i: Int, _ salt: Int) -> CGFloat {
+    var x = UInt64(truncatingIfNeeded: i &* 374_761_393 &+ salt &* 668_265_263)
+    x = (x ^ (x >> 13)) &* 1_274_126_177
+    x ^= x >> 16
+    return CGFloat(x % 10_000) / 10_000
+}
+
+private extension RGB {
+    func shaded(_ k: Double) -> Color {
+        Color(red: min(1, r * k), green: min(1, g * k), blue: min(1, b * k))
+    }
+}
+
+/// The head of a brush lying on its side, tip to the left; the handle runs off the right edge.
+struct BrushHead: View {
+    let kind: BrushKind
+    /// Ink on the tuft: colour and how much the brush is carrying (0…1).
+    var ink: Color = .black
+    var load: Double = 0
+    var scale: CGFloat = 1
+
+    /// Drawn size of the tuft and ferrule, in points.
+    static func metrics(_ kind: BrushKind, scale: CGFloat = 1) -> (length: CGFloat, diameter: CGFloat, ferrule: CGFloat) {
+        let diameterCM = 0.35 + 0.45 * pow(kind.widthCM, 0.9)
+        let d = (9 + 11 * diameterCM) * scale
+        return ((30 + 11 * kind.tuftCM) * scale, d, kind.widthCM > 3 ? d * 0.9 : max(7, d * 0.5))
+    }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let m = Self.metrics(kind, scale: scale)
+            let L = m.length, R = m.diameter / 2
+            let cy = size.height / 2
+            let x0: CGFloat = 1.5, x1 = x0 + L
+            let cup = kind.widthCM > 3
+            let hr = cup ? R * 0.52 : max(4.2, R * 0.86)
+            let xh = x1 + m.ferrule
+            func pt(_ fx: CGFloat, _ fy: CGFloat) -> CGPoint { CGPoint(x: x0 + fx * L, y: cy + fy * R) }
+
+            // Tuft: a full belly drawn out to a point.
+            var tuft = Path()
+            tuft.move(to: pt(0, 0))
+            tuft.addCurve(to: pt(0.66, -1.04), control1: pt(0.2, -0.1), control2: pt(0.42, -0.98))
+            tuft.addQuadCurve(to: pt(1, -0.84), control: pt(0.9, -1.06))
+            tuft.addLine(to: pt(1, 0.84))
+            tuft.addQuadCurve(to: pt(0.66, 1.04), control: pt(0.9, 1.06))
+            tuft.addCurve(to: pt(0, 0), control1: pt(0.42, 0.98), control2: pt(0.2, 0.1))
+
+            ctx.drawLayer { g in
+                g.clip(to: tuft)
+                g.fill(tuft, with: .linearGradient(
+                    Gradient(colors: [kind.hair.shaded(1.06), kind.hair.color, kind.hair.shaded(0.74)]),
+                    startPoint: CGPoint(x: 0, y: cy - R), endPoint: CGPoint(x: 0, y: cy + R)))
+                // Individual hairs, gathered towards the tip.
+                let strands = max(18, Int(R * 3.2))
+                for i in 0..<strands {
+                    let v = (CGFloat(i) + 0.5) / CGFloat(strands) * 2 - 1
+                    let j = hash01(i, 1)
+                    var hair = Path()
+                    hair.move(to: pt(1, v * 0.84))
+                    hair.addQuadCurve(to: pt(0.02 + 0.05 * j, v * 0.05), control: pt(0.5 + 0.1 * j, v * 1.14))
+                    g.stroke(hair, with: .color(j > 0.5 ? kind.hair.shaded(0.62).opacity(0.5) : kind.hair.shaded(1.25).opacity(0.45)),
+                             lineWidth: 0.45 + 0.35 * hash01(i, 2))
+                }
+                if load > 0.02 {
+                    // Ink soaks up from the tip, further along some hairs than others.
+                    let reach = min(1.0, 0.22 + 0.78 * load)
+                    g.fill(Path(CGRect(x: x0 - 2, y: cy - R * 1.2, width: (reach + 0.22) * L + 2, height: R * 2.4)), with: .linearGradient(
+                        Gradient(stops: [.init(color: ink, location: 0),
+                                         .init(color: ink.opacity(0.94), location: reach / (reach + 0.22)),
+                                         .init(color: ink.opacity(0), location: 1)]),
+                        startPoint: CGPoint(x: x0, y: cy), endPoint: CGPoint(x: x0 + (reach + 0.22) * L, y: cy)))
+                    for i in 0..<strands where i % 2 == 0 {
+                        let v = (CGFloat(i) + 0.5) / CGFloat(strands) * 2 - 1
+                        let far = min(1, reach + 0.05 + 0.2 * hash01(i, 3))
+                        var wick = Path()
+                        wick.move(to: pt(0.02, v * 0.05))
+                        wick.addQuadCurve(to: pt(far, v * (0.84 + 0.2 * (1 - far))), control: pt(far * 0.55, v * 1.1 * far))
+                        g.stroke(wick, with: .color(ink.opacity(0.55)), lineWidth: 0.8)
+                    }
+                    // Wet hair shines.
+                    var shine = Path()
+                    shine.move(to: pt(0.12, -0.2))
+                    shine.addQuadCurve(to: pt(min(reach, 0.8), -0.62), control: pt(0.4, -0.72))
+                    g.drawLayer { h in
+                        h.addFilter(.blur(radius: 0.7))
+                        h.stroke(shine, with: .color(.white.opacity(0.22 + 0.25 * load)), style: StrokeStyle(lineWidth: max(0.8, R * 0.12), lineCap: .round))
+                    }
+                } else {
+                    // A washed brush never quite loses the grey at its tip.
+                    g.fill(tuft, with: .linearGradient(Gradient(colors: [.black.opacity(0.24), .clear]),
+                                                       startPoint: pt(0, 0), endPoint: pt(0.32, 0)))
+                }
+                // Roundness.
+                g.fill(tuft, with: .linearGradient(
+                    Gradient(stops: [.init(color: .white.opacity(0.2), location: 0), .init(color: .clear, location: 0.42),
+                                     .init(color: .black.opacity(0.34), location: 1)]),
+                    startPoint: CGPoint(x: 0, y: cy - R), endPoint: CGPoint(x: 0, y: cy + R)))
+            }
+
+            // Handle: lacquered bamboo.
+            let handle = CGRect(x: xh - 1, y: cy - hr, width: size.width - xh + 6, height: hr * 2)
+            ctx.fill(Path(handle), with: .linearGradient(
+                Gradient(stops: [.init(color: kind.handle.shaded(0.95), location: 0),
+                                 .init(color: kind.handle.shaded(1.3), location: 0.24),
+                                 .init(color: kind.handle.color, location: 0.52),
+                                 .init(color: kind.handle.shaded(0.5), location: 1)]),
+                startPoint: CGPoint(x: 0, y: handle.minY), endPoint: CGPoint(x: 0, y: handle.maxY)))
+            for i in 0..<6 {
+                let y = handle.minY + (0.12 + 0.76 * hash01(i, 7)) * handle.height
+                var fibre = Path()
+                fibre.move(to: CGPoint(x: handle.minX, y: y))
+                fibre.addLine(to: CGPoint(x: handle.maxX, y: y + (hash01(i, 8) - 0.5) * 0.8))
+                ctx.stroke(fibre, with: .color((i % 2 == 0 ? Color.black : Color.white).opacity(0.1)), lineWidth: 0.5)
+            }
+            ctx.drawLayer { g in
+                g.addFilter(.blur(radius: 0.5))
+                var spec = Path()
+                spec.move(to: CGPoint(x: handle.minX, y: cy - hr * 0.5))
+                spec.addLine(to: CGPoint(x: handle.maxX, y: cy - hr * 0.5))
+                g.stroke(spec, with: .color(.white.opacity(0.3)), lineWidth: max(0.8, hr * 0.16))
+            }
+            // A node of the bamboo.
+            let nodeX = xh + 34 * scale
+            ctx.fill(Path(CGRect(x: nodeX, y: handle.minY, width: 1, height: handle.height)), with: .color(.black.opacity(0.3)))
+            ctx.fill(Path(CGRect(x: nodeX + 1, y: handle.minY, width: 1.2, height: handle.height)), with: .color(.white.opacity(0.16)))
+            // The maker's inscription, cut along the handle and filled with colour.
+            let lightHandle = kind.handle.r + kind.handle.g + kind.handle.b > 1.2
+            let incised = lightHandle ? Color(red: 0.1, green: 0.27, blue: 0.2) : Color(red: 0.88, green: 0.73, blue: 0.4)
+            let glyphs = Array("翰墨" + kind.name)
+            let step = max(8, hr * 1.5)
+            for (i, glyph) in glyphs.enumerated() {
+                var g = ctx
+                g.translateBy(x: xh + 46 * scale + CGFloat(glyphs.count - 1 - i) * step, y: cy)
+                g.rotate(by: .degrees(90))
+                g.draw(Text(String(glyph)).font(.system(size: max(6.5, hr * 1.15), weight: .semibold, design: .serif))
+                    .foregroundColor(incised.opacity(0.85)), at: .zero)
+            }
+
+            // Ferrule: dark horn, a cup on the big brush, bound with brass.
+            let horn = Gradient(stops: [.init(color: Color(red: 0.2, green: 0.15, blue: 0.12), location: 0),
+                                        .init(color: Color(red: 0.42, green: 0.34, blue: 0.28), location: 0.26),
+                                        .init(color: Color(red: 0.13, green: 0.09, blue: 0.07), location: 0.6),
+                                        .init(color: Color(red: 0.04, green: 0.03, blue: 0.03), location: 1)])
+            let fr = cup ? R * 0.9 : hr * 1.08
+            var ferrule = Path()
+            if cup {
+                ferrule.move(to: CGPoint(x: x1 - 0.5, y: cy - fr))
+                ferrule.addCurve(to: CGPoint(x: xh, y: cy - hr * 1.12), control1: CGPoint(x: x1 + m.ferrule * 0.75, y: cy - fr),
+                                 control2: CGPoint(x: xh - m.ferrule * 0.3, y: cy - hr * 1.12))
+                ferrule.addLine(to: CGPoint(x: xh, y: cy + hr * 1.12))
+                ferrule.addCurve(to: CGPoint(x: x1 - 0.5, y: cy + fr), control1: CGPoint(x: xh - m.ferrule * 0.3, y: cy + hr * 1.12),
+                                 control2: CGPoint(x: x1 + m.ferrule * 0.75, y: cy + fr))
+                ferrule.closeSubpath()
+            } else {
+                ferrule.addRoundedRect(in: CGRect(x: x1 - 0.5, y: cy - fr, width: m.ferrule + 0.5, height: fr * 2), cornerSize: CGSize(width: 1, height: 1))
+            }
+            ctx.fill(ferrule, with: .linearGradient(horn, startPoint: CGPoint(x: 0, y: cy - fr), endPoint: CGPoint(x: 0, y: cy + fr)))
+            let brass = Gradient(colors: [Color(red: 0.62, green: 0.48, blue: 0.22), Color(red: 0.98, green: 0.88, blue: 0.58),
+                                          Color(red: 0.7, green: 0.54, blue: 0.24), Color(red: 0.3, green: 0.22, blue: 0.1)])
+            for (x, half) in [(x1 - 0.3, fr), (xh - 1.6, cup ? hr * 1.14 : fr)] {
+                ctx.fill(Path(roundedRect: CGRect(x: x, y: cy - half - 0.4, width: 1.9, height: half * 2 + 0.8), cornerRadius: 0.8),
+                         with: .linearGradient(brass, startPoint: CGPoint(x: 0, y: cy - half), endPoint: CGPoint(x: 0, y: cy + half)))
+            }
+        }
+    }
+}
+
+/// The brushes, laid so that only their heads reach in from the edge of the screen. The one in
+/// use is drawn further out.
+struct BrushDock: View {
+    @AppStorage("deskMaterial") private var materialID = "walnut"
+    @ObservedObject var session: DeskSession
+    var scale: CGFloat = 1.4
+    let onPick: (BrushKind) -> Void
+
+    private var slide: CGFloat { 46 * scale }
+
+    var body: some View {
+        let desk = DeskMaterial.find(materialID)
+        return VStack(alignment: .trailing, spacing: 6 * scale) {
+            ForEach(BrushKind.presets) { kind in
+                let selected = kind.id == session.brush.id
+                let m = BrushHead.metrics(kind, scale: scale)
+                let rgb = session.brushState.inkRGB
+                Button {
+                    onPick(kind)
+                } label: {
+                    HStack(spacing: 9) {
+                        Text(kind.name)
+                            .font(.system(size: 11, weight: selected ? .bold : .regular, design: .serif))
+                            .tracking(1)
+                            .foregroundStyle(desk.textColor.opacity(selected ? 0.95 : 0.55))
+                            .shadow(color: desk.textShadow, radius: 1, y: 1)
+                            .fixedSize()
+                        BrushHead(kind: kind,
+                                  ink: Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z)),
+                                  load: selected ? session.loadDisplay : 0, scale: scale)
+                            .frame(width: m.length + m.ferrule + 26 * scale + slide, height: m.diameter + 8)
+                            .shadow(color: .black.opacity(selected ? 0.5 : 0.6), radius: selected ? 7 : 2.5, x: selected ? 5 : 2, y: selected ? 10 : 3)
+                    }
+                    .frame(height: max(30, m.diameter + 10))
+                    .padding(.leading, 10)
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                    .offset(x: selected ? 0 : slide)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("毛笔 \(kind.name)")
+            }
+        }
+        .animation(.spring(duration: 0.35, bounce: 0.25), value: session.brush.id)
+    }
+}
+
+// MARK: - Paper stack
+
+struct PaperStack: View {
+    let paper: PaperKind
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<5, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(paper.tint.color)
+                    .brightness(-0.05 + Double(i) * 0.012)
+                    .shadow(color: .black.opacity(0.4), radius: 1.5, x: 1, y: 1.5)
+                    .rotationEffect(.degrees([-2.5, 1.6, -0.9, 0.7, 0][i]))
+                    .offset(x: CGFloat([-3, 2, -1, 1, 0][i]), y: CGFloat(4 - i))
+            }
+            Text(paper.name)
+                .font(.system(size: 13, weight: .medium, design: .serif))
+                .foregroundStyle(paper.flecks > 0 ? Color(red: 0.95, green: 0.8, blue: 0.4) : Color.black.opacity(0.42))
+        }
+        .padding(8)
+    }
+}
+
+// MARK: - Ink stick, water bowl
+
+/// 墨锭
+struct InkStick: View {
+    let color: Color
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(LinearGradient(colors: [Color(white: 0.2), Color(white: 0.05), Color(white: 0.11)], startPoint: .leading, endPoint: .trailing))
+            .overlay(
+                VStack(spacing: 3) {
+                    Text("翰").font(.system(size: 13, weight: .bold, design: .serif))
+                    Text("墨").font(.system(size: 13, weight: .bold, design: .serif))
+                    Spacer(minLength: 2)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(color)
+                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color(red: 0.85, green: 0.7, blue: 0.35).opacity(0.8), lineWidth: 1))
+                        .frame(width: 16, height: 16)
+                }
+                .foregroundStyle(Color(red: 0.86, green: 0.71, blue: 0.36))
+                .padding(.vertical, 8)
+            )
+            .shadow(color: .black.opacity(0.6), radius: 4, x: 3, y: 5)
+    }
+}
+
+/// How much ink the brush is carrying.
+struct LoadGauge: View {
+    @AppStorage("deskMaterial") private var materialID = "walnut"
+    let load: Double
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 8) {
+            DeskLabel(text: "含墨")
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DeskMaterial.find(materialID).textColor.opacity(0.2))
+                    Capsule()
+                        .fill(color)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
+                        .frame(width: max(0, geo.size.width * load))
+                    // Above this mark the brush is over-full and will blot.
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: 1)
+                        .offset(x: geo.size.width * 0.8)
+                }
+            }
+            .frame(height: 7)
+        }
+    }
+}
+
+struct DeskButton: View {
+    @AppStorage("deskMaterial") private var materialID = "walnut"
+    let symbol: String
+    let label: String
+    var enabled = true
+    let action: () -> Void
+
+    var body: some View {
+        let desk = DeskMaterial.find(materialID)
+        return Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(desk.textColor.opacity(enabled ? 0.9 : 0.28))
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.black.opacity(desk.isLight ? 0.07 : 0.32)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
+}

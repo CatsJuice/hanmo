@@ -1,0 +1,367 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Ink-on-paper simulation.
+//
+//   wet  (RGBA16F)  rgb = mobile pigment (absorbance), a = water
+//   dry  (RGBA16F)  rgb = pigment fixed in the fibres (absorbance)
+//   paper (RGBA8)   r = permeability / 1.5, g = surface grain, b = visible fibre, a = gold flecks
+//
+// Colour on screen is `paper * exp(-(dry + wet))`, so overlapping washes darken the way real ink does.
+
+struct FSOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex FSOut fs_vert(uint vid [[vertex_id]]) {
+    float2 p = float2((vid << 1) & 2, vid & 2);
+    FSOut o;
+    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = float2(p.x, 1.0 - p.y);
+    return o;
+}
+
+static float hash21(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+static float vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + float2(1, 0)), u.x),
+               mix(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), u.x), u.y);
+}
+
+static float fbm(float2 p) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 5; i++) {
+        s += a * vnoise(p);
+        p = p * 2.03 + 17.7;
+        a *= 0.5;
+    }
+    return s / 0.96875;
+}
+
+// MARK: Paper structure
+
+struct PaperGenU {
+    float4 a; // seed, fibre amount, feature scale (px), flecks
+};
+
+fragment float4 papergen_frag(FSOut in [[stage_in]], constant PaperGenU &u [[buffer(0)]]) {
+    float2 p = in.pos.xy;
+    float seed = u.a.x, fibre = u.a.y, s = u.a.z;
+
+    float cloud = fbm(p / (s * 16.0) + seed);
+    float fine = fbm(p / (s * 2.4) + seed * 3.1);
+    float tooth = vnoise(p / (s * 0.8) + seed * 7.0);
+
+    float fib = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float ang = seed + float(i) * 0.83;
+        float2 d = float2(cos(ang), sin(ang));
+        float2 q = float2(dot(p, d) / (s * 26.0), dot(p, float2(-d.y, d.x)) / (s * 1.1));
+        fib = max(fib, pow(vnoise(q + float(i) * 37.0), 7.0));
+    }
+
+    // Dense patches of pulp hold ink back; long fibres wick it along their length.
+    float pulp = 0.45 * cloud + 0.35 * fine + 0.2 * tooth;
+    float perm = clamp(0.2 + 2.3 * pulp * pulp + 0.9 * fib * fibre, 0.12, 1.5);
+    float grain = saturate(0.5 * fine + 0.35 * tooth + 0.35 * fib * fibre);
+
+    float fleck = 0.0;
+    if (u.a.w > 0.0) {
+        float cs = s * 11.0;
+        float2 cell = floor(p / cs);
+        float h = hash21(cell + seed);
+        float2 c = (cell + 0.25 + 0.5 * float2(hash21(cell + 3.0), hash21(cell + 9.0))) * cs;
+        float2 d = (p - c) / cs;
+        float ang = h * 40.0;
+        d = float2(d.x * cos(ang) - d.y * sin(ang), d.x * sin(ang) + d.y * cos(ang));
+        float rad = 0.05 + 0.16 * hash21(cell + 21.0);
+        float shape = max(abs(d.x), abs(d.y) * 1.6) + 0.08 * vnoise(p / (s * 0.9));
+        fleck = h > 0.9 ? 1.0 - smoothstep(rad * 0.75, rad, shape) : 0.0;
+    }
+    return float4(perm / 1.5, grain, fib, fleck);
+}
+
+// MARK: Brush footprint
+
+struct Stamp {
+    float4 tipRoot; // tip.xy, root.xy (sim px)
+    float4 radii;   // tip radius, root radius, dryness, distance along stroke
+    float4 pigment; // rgb pigment, a water
+    float4 misc;    // edge raggedness, bristle seed, axis.xy
+    float4 extra;   // how far a wet edge feathers into the paper (px), unused
+};
+
+struct StampV {
+    float4 pos [[position]];
+    uint iid [[flat]];
+};
+
+vertex StampV stamp_vert(uint vid [[vertex_id]], uint iid [[instance_id]],
+                         const device Stamp *stamps [[buffer(0)]],
+                         constant float4 &simSize [[buffer(1)]]) {
+    Stamp s = stamps[iid];
+    float2 lo = min(s.tipRoot.xy - s.radii.x, s.tipRoot.zw - s.radii.y) - 3.0 - s.extra.x;
+    float2 hi = max(s.tipRoot.xy + s.radii.x, s.tipRoot.zw + s.radii.y) + 3.0 + s.extra.x;
+    float2 corner = float2(vid & 1, (vid >> 1) & 1);
+    float2 px = mix(lo, hi, corner);
+    StampV o;
+    o.pos = float4(px.x / simSize.x * 2.0 - 1.0, 1.0 - px.y / simSize.y * 2.0, 0.0, 1.0);
+    o.iid = iid;
+    return o;
+}
+
+// Teardrop: a capsule whose two ends have different radii (after Inigo Quilez).
+static float teardrop(float2 p, float2 a, float2 b, float ra, float rb) {
+    float2 ba = b - a;
+    float h = length(ba);
+    if (h <= abs(rb - ra) + 1e-3) {
+        return rb >= ra ? length(p - b) - rb : length(p - a) - ra;
+    }
+    float2 ax = ba / h;
+    float2 q = float2(abs(dot(p - a, float2(-ax.y, ax.x))), dot(p - a, ax));
+    float bb = (ra - rb) / h;
+    float aa = sqrt(1.0 - bb * bb);
+    float k = dot(q, float2(-bb, aa));
+    if (k < 0.0) return length(q) - ra;
+    if (k > aa * h) return length(q - float2(0.0, h)) - rb;
+    return dot(q, float2(aa, bb)) - ra;
+}
+
+struct StampOut {
+    float4 wet [[color(0)]];
+    float4 dry [[color(1)]];
+};
+
+// How much of the footprint actually touches the paper at this pixel.
+static float stampContact(Stamp s, float2 p, texture2d<float> paper) {
+    float d = teardrop(p, s.tipRoot.xy, s.tipRoot.zw, s.radii.x, s.radii.y);
+    float4 pt = paper.read(uint2(clamp(p, float2(0.0), float2(paper.get_width() - 1, paper.get_height() - 1))));
+    float grain = pt.g;
+
+    // A wet brush floods the tooth of the paper and leaves a clean edge; only a drying brush on
+    // rough paper catches the high points and leaves a ragged one. misc.x says how much.
+    // On absorbent paper the edge of a wet stroke is drawn into the fibres as it is laid down,
+    // so the body of the stroke shades off into its halo instead of ending in a hard line.
+    float feather = s.extra.x;
+    float cov = 1.0 - smoothstep(-0.8 - feather * 0.35, 0.8 + feather, d + s.misc.x * ((grain - 0.5) * 4.0 + (pt.r - 0.4) * 3.0));
+
+    // Bristles: the tuft is many hairs, each carrying its own amount of ink. Their tracks stay
+    // coherent along the stroke, and break up into 飞白 as the brush runs dry or moves fast.
+    float2 axis = s.misc.zw;
+    float lat = dot(p - s.tipRoot.zw, float2(-axis.y, axis.x)) / max(s.radii.y, 0.5);
+    float hairs = 7.0 + s.radii.y * 0.5;
+    float along = s.radii.w;
+    float bn = vnoise(float2(lat * hairs + s.misc.y * 31.0, along * 0.006));
+    float bfine = vnoise(float2(lat * hairs * 3.3 + s.misc.y * 11.0, along * 0.02));
+    float carry = 0.6 * bn + 0.4 * bfine;
+
+    float t = mix(-0.3, 1.02, s.radii.z);
+    float mask = smoothstep(t - 0.035, t + 0.035, 0.62 * carry + 0.38 * grain);
+    return cov * mask;
+}
+
+// The stroke in progress: every hair that touches leaves the paper as inked as the brush is
+// wet, however long it lingers. Blended with max, so one stroke never builds on itself.
+fragment float4 stamp_layer_frag(StampV in [[stage_in]],
+                                 const device Stamp *stamps [[buffer(0)]],
+                                 texture2d<float> paper [[texture(0)]]) {
+    Stamp s = stamps[in.iid];
+    return s.pigment * stampContact(s, in.pos.xy, paper);
+}
+
+// Ink seeping out of a resting brush: adds up over time.
+fragment StampOut stamp_frag(StampV in [[stage_in]],
+                             const device Stamp *stamps [[buffer(0)]],
+                             texture2d<float> paper [[texture(0)]]) {
+    Stamp s = stamps[in.iid];
+    float a = stampContact(s, in.pos.xy, paper);
+    StampOut o;
+    o.wet = float4(s.pigment.rgb * 0.2, s.pigment.a) * a;
+    o.dry = float4(s.pigment.rgb * 0.8, 0.0) * a;
+    return o;
+}
+
+// Moves what the stroke layer gained this frame onto the sheet.
+fragment StampOut transfer_frag(FSOut in [[stage_in]],
+                                texture2d<float> layer [[texture(0)]],
+                                texture2d<float> done [[texture(1)]],
+                                constant float4 &u [[buffer(0)]]) {
+    uint2 p = uint2(in.pos.xy);
+    float4 d = max(layer.read(p) - done.read(p), float4(0.0));
+    StampOut o;
+    o.wet = float4(d.rgb * (1.0 - u.x), d.a);
+    o.dry = float4(d.rgb * u.x, 0.0);
+    return o;
+}
+
+// MARK: Capillary flow, evaporation, fixing
+
+struct StepU {
+    float4 a; // diffusion, pigment mobility, fibre capacity, evaporation per step
+    float4 b; // fixing per step, settle everything (0/1), max water, unused
+};
+
+struct StepOut {
+    float4 wet [[color(0)]];
+    float4 dry [[color(1)]];
+};
+
+fragment StepOut step_frag(FSOut in [[stage_in]],
+                           texture2d<float> wetT [[texture(0)]],
+                           texture2d<float> dryT [[texture(1)]],
+                           texture2d<float> paper [[texture(2)]],
+                           constant StepU &u [[buffer(0)]]) {
+    int2 p = int2(in.pos.xy);
+    int2 hi = int2(wetT.get_width() - 1, wetT.get_height() - 1);
+    float4 c = wetT.read(uint2(p));
+    float4 dr = dryT.read(uint2(p));
+    float permC = paper.read(uint2(p)).r * 1.5;
+
+    float K = u.a.x, mob = u.a.y, cap = u.a.z;
+    float wc = c.a;
+    float3 concC = c.rgb / max(wc, 1e-3);
+    float exC = max(0.0, wc - cap);
+    // Saturated fibres conduct far better than damp ones, which keeps the wet front compact
+    // and ragged instead of fading out like a blur.
+    float gC = min(0.15 + exC * 2.0, 1.3);
+
+    const int2 offs[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
+                           int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+    float dW = 0.0;
+    float3 dP = float3(0.0);
+    for (int i = 0; i < 8; i++) {
+        int2 q = clamp(p + offs[i], int2(0), hi);
+        float4 n = wetT.read(uint2(q));
+        float permN = paper.read(uint2(q)).r * 1.5;
+        float k = K * (i < 4 ? 1.0 : 0.5) * 0.5 * (permC + permN);
+        // Only water beyond what the fibres can hold moves, and only downhill.
+        float exN = max(0.0, n.a - cap);
+        float fin = k * min(0.15 + exN * 2.0, 1.3) * min(exN, max(0.0, n.a - wc));
+        float fout = k * gC * min(exC, max(0.0, wc - n.a));
+        dW += fin - fout;
+        // Pigment only travels with a strong flow; the thin water at the front runs ahead clear,
+        // which leaves a dark body with a paler halo.
+        dP += mob * (fin * smoothstep(0.0, 0.1, exN) * n.rgb / max(n.a, 1e-3)
+                     - fout * smoothstep(0.0, 0.1, exC) * concC);
+    }
+
+    float w = max(0.0, wc + dW);
+    float3 pg = max(float3(0.0), c.rgb + dP);
+
+    w = max(0.0, w - u.a.w * (0.7 + 0.3 * permC));
+    float f = saturate(u.b.x + (1.0 - smoothstep(0.0, 0.05, w)) + u.b.y);
+    if (u.b.y > 0.5) w = 0.0;
+
+    StepOut o;
+    o.dry = float4(dr.rgb + pg * f, dr.a);
+    o.wet = float4(pg * (1.0 - f), min(w, u.b.z));
+    return o;
+}
+
+// MARK: Presenting the sheet
+
+struct CompU {
+    float4 rect;       // sheet origin.xy, size.xy in target px
+    float4 tint;       // paper rgb, fibre visibility
+    float4 guide;      // style, rows, cols, margin
+    float4 guideColor; // rgb, alpha
+    float4 hover;      // uv.xy, height 0…1, strength
+    float4 misc;       // fleck strength, shadow on/off, aspect (w/h), unused
+};
+
+static float lineMask(float dist, float halfWidth) {
+    return 1.0 - smoothstep(halfWidth - 0.6, halfWidth + 0.6, dist);
+}
+
+fragment float4 composite_frag(FSOut in [[stage_in]],
+                               texture2d<float> wetT [[texture(0)]],
+                               texture2d<float> dryT [[texture(1)]],
+                               texture2d<float> paper [[texture(2)]],
+                               sampler smp [[sampler(0)]],
+                               constant CompU &u [[buffer(0)]]) {
+    float2 fp = in.pos.xy;
+    float2 uv = (fp - u.rect.xy) / u.rect.zw;
+
+    if (any(uv < 0.0) || any(uv > 1.0)) {
+        if (u.misc.y < 0.5) return float4(0.0);
+        float lift = u.rect.w * 0.006 + 3.0;
+        float2 q = fp - float2(lift * 0.5, lift);
+        float2 dd = max(max(u.rect.xy - q, q - (u.rect.xy + u.rect.zw)), float2(0.0));
+        float a = 0.42 * exp(-length(dd) / (lift * 1.4));
+        return float4(0.0, 0.0, 0.0, a);
+    }
+
+    float4 pt = paper.sample(smp, uv);
+    float4 wet = wetT.sample(smp, uv);
+    float3 dry = dryT.sample(smp, uv).rgb;
+
+    float3 col = u.tint.rgb;
+    col *= 1.0 - u.tint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
+    col = mix(col, float3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * u.misc.x);
+
+    // Printed guides sit under the ink.
+    float style = u.guide.x;
+    if (style > 0.5) {
+        float rows = u.guide.y, cols = u.guide.z;
+        float2 sizePx = u.rect.zw;
+        float m = u.guide.w * min(sizePx.x, sizePx.y);
+        float2 inner = sizePx - 2.0 * m;
+        float2 g = (uv * sizePx - m) / inner;
+        if (all(g >= -0.002) && all(g <= 1.002)) {
+            float2 cellPx = inner / float2(cols, rows);
+            float2 cu = fract(clamp(g, 0.0, 0.9999) * float2(cols, rows));
+            float2 cp = cu * cellPx;
+            float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
+            float border = min(min(cp.x, cellPx.x - cp.x), min(cp.y, cellPx.y - cp.y));
+            float line = lineMask(border, lw);
+            float inner_ = 0.0;
+            float period = max(6.0, cellPx.x * 0.045);
+            float dashX = step(0.5, fract(cp.x / period));
+            float dashY = step(0.5, fract(cp.y / period));
+            if (style > 1.5 && style < 3.5) {
+                inner_ = max(inner_, lineMask(abs(cp.x - cellPx.x * 0.5), lw * 0.6) * dashY);
+                inner_ = max(inner_, lineMask(abs(cp.y - cellPx.y * 0.5), lw * 0.6) * dashX);
+            }
+            if (style > 2.5 && style < 3.5) {
+                float2 n1 = normalize(float2(cellPx.y, -cellPx.x));
+                float2 n2 = normalize(float2(cellPx.y, cellPx.x));
+                float diag = min(abs(dot(cp, n1)), abs(dot(cp - float2(0.0, cellPx.y), n2)));
+                inner_ = max(inner_, lineMask(diag, lw * 0.6) * dashX);
+            }
+            if (style > 3.5) {
+                float2 third = abs(fract(cu * 3.0 + 0.5) - 0.5) * cellPx / 3.0;
+                inner_ = max(inner_, lineMask(third.x, lw * 0.6) * dashY);
+                inner_ = max(inner_, lineMask(third.y, lw * 0.6) * dashX);
+            }
+            float ga = max(line, inner_ * 0.6) * u.guideColor.a;
+            col = mix(col, u.guideColor.rgb, ga);
+        }
+    }
+
+    // Wet paper turns slightly translucent and darker; wet ink reads a touch deeper than dry.
+    float wetness = saturate(wet.a * 1.6);
+    col *= 1.0 - 0.07 * wetness;
+    float3 density = dry + wet.rgb * 1.12;
+    // Ink piles up to an opaque film rather than darkening without limit.
+    float peak = max(density.r, max(density.g, density.b));
+    density *= peak > 1e-4 ? 3.1 * (1.0 - exp(-peak * 1.6 / 3.1)) / peak : 1.0;
+    col *= exp(-density);
+
+    // Shadow of the hovering brush tip.
+    if (u.hover.w > 0.0) {
+        float2 d = (uv - u.hover.xy) * float2(u.misc.z, 1.0);
+        float rad = 0.012 + 0.03 * u.hover.z;
+        col *= 1.0 - u.hover.w * 0.3 * (1.0 - u.hover.z * 0.6) * exp(-dot(d, d) / (rad * rad));
+    }
+
+    // Soft light falling across the desk.
+    col *= 0.97 + 0.05 * (1.0 - uv.y) - 0.02 * uv.x;
+    return float4(col, 1.0);
+}

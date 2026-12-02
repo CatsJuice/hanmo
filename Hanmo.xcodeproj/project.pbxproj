@@ -1,0 +1,428 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0A92F3AD766C63BF84017AFC /* PaperCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */; };
+		156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */ = {isa = PBXBuildFile; fileRef = A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */; };
+		1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */ = {isa = PBXBuildFile; fileRef = 9691B170D4136DF3423ACA32 /* Inkstone.metal */; };
+		2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */; };
+		3E588B7CB39FCB8580485076 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F084301ECD06A473EA951A51 /* Panels.swift */; };
+		3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */; };
+		51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E7100B3E836BB080BB13B0 /* DeskObjects.swift */; };
+		626FD03F1BD263A04769B394 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BB19C27D27F685BBE90BA20 /* Models.swift */; };
+		70CB8E45E8722535C41ECFD5 /* InkstoneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194EAEE2C6DFF5866FE50291 /* InkstoneView.swift */; };
+		8D6260270A5A53FE07D43C5E /* DeskSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */; };
+		9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */; };
+		A05B49466645D914671D0D2F /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03567323D168088A2502C0 /* GalleryView.swift */; };
+		A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 363AB205774D602DDBA85F8F /* StrokeEngine.swift */; };
+		C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB045AE0E8E3C311F852523 /* DeskView.swift */; };
+		F08FE9463D302807637ADDA5 /* PaperRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */; };
+		F9FD2164B497EC2F7E2ACDAB /* HanmoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */; };
+		FD8DC0942071EC6853C63126 /* Paper.metal in Sources */ = {isa = PBXBuildFile; fileRef = 60CC0AAA6C8A1EB26AF03168 /* Paper.metal */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperCanvasView.swift; sourceTree = "<group>"; };
+		194EAEE2C6DFF5866FE50291 /* InkstoneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkstoneView.swift; sourceTree = "<group>"; };
+		1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoScript.swift; sourceTree = "<group>"; };
+		363AB205774D602DDBA85F8F /* StrokeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeEngine.swift; sourceTree = "<group>"; };
+		420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HanmoApp.swift; sourceTree = "<group>"; };
+		4BB045AE0E8E3C311F852523 /* DeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskView.swift; sourceTree = "<group>"; };
+		60CC0AAA6C8A1EB26AF03168 /* Paper.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Paper.metal; sourceTree = "<group>"; };
+		6BB19C27D27F685BBE90BA20 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		73E7100B3E836BB080BB13B0 /* DeskObjects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskObjects.swift; sourceTree = "<group>"; };
+		795F24F1A215E39DC1EA6603 /* Hanmo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Hanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskMaterial.swift; sourceTree = "<group>"; };
+		9691B170D4136DF3423ACA32 /* Inkstone.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Inkstone.metal; sourceTree = "<group>"; };
+		A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Surfaces.metal; sourceTree = "<group>"; };
+		CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSession.swift; sourceTree = "<group>"; };
+		CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperRenderer.swift; sourceTree = "<group>"; };
+		DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkStore.swift; sourceTree = "<group>"; };
+		DF03567323D168088A2502C0 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
+		F084301ECD06A473EA951A51 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1BCCE1A15B33E10EF15EE054 /* Desk */ = {
+			isa = PBXGroup;
+			children = (
+				81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */,
+				73E7100B3E836BB080BB13B0 /* DeskObjects.swift */,
+				4BB045AE0E8E3C311F852523 /* DeskView.swift */,
+				F084301ECD06A473EA951A51 /* Panels.swift */,
+			);
+			path = Desk;
+			sourceTree = "<group>";
+		};
+		1DD8CF87FB431B7A79C6A217 = {
+			isa = PBXGroup;
+			children = (
+				96C27B9AE1BA057CF28E6022 /* Hanmo */,
+				6AC957A3556F271200BA09BA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3655529ADEC9E7F37FC114D4 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */,
+				CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */,
+				6BB19C27D27F685BBE90BA20 /* Models.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		43A996C54178B88506FDC379 /* Shaders */ = {
+			isa = PBXGroup;
+			children = (
+				9691B170D4136DF3423ACA32 /* Inkstone.metal */,
+				60CC0AAA6C8A1EB26AF03168 /* Paper.metal */,
+				A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */,
+			);
+			path = Shaders;
+			sourceTree = "<group>";
+		};
+		6AC957A3556F271200BA09BA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				795F24F1A215E39DC1EA6603 /* Hanmo.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		96C27B9AE1BA057CF28E6022 /* Hanmo */ = {
+			isa = PBXGroup;
+			children = (
+				D5F8D31F077AAE178C104769 /* App */,
+				1BCCE1A15B33E10EF15EE054 /* Desk */,
+				C29097638A58B8E13916D0C5 /* Gallery */,
+				972F1A191855402C4BF0E999 /* Ink */,
+				F3AC0E438D814294ACE4CF50 /* Inkstone */,
+				3655529ADEC9E7F37FC114D4 /* Models */,
+				43A996C54178B88506FDC379 /* Shaders */,
+			);
+			path = Hanmo;
+			sourceTree = "<group>";
+		};
+		972F1A191855402C4BF0E999 /* Ink */ = {
+			isa = PBXGroup;
+			children = (
+				1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */,
+				0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */,
+				CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */,
+				363AB205774D602DDBA85F8F /* StrokeEngine.swift */,
+			);
+			path = Ink;
+			sourceTree = "<group>";
+		};
+		C29097638A58B8E13916D0C5 /* Gallery */ = {
+			isa = PBXGroup;
+			children = (
+				DF03567323D168088A2502C0 /* GalleryView.swift */,
+			);
+			path = Gallery;
+			sourceTree = "<group>";
+		};
+		D5F8D31F077AAE178C104769 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		F3AC0E438D814294ACE4CF50 /* Inkstone */ = {
+			isa = PBXGroup;
+			children = (
+				194EAEE2C6DFF5866FE50291 /* InkstoneView.swift */,
+			);
+			path = Inkstone;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5E0404CA6F85C256B40C355B /* Hanmo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0E4F922F2DB2C475CF1EB5E6 /* Build configuration list for PBXNativeTarget "Hanmo" */;
+			buildPhases = (
+				B9E83BB42075E7E4C779B96E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Hanmo;
+			packageProductDependencies = (
+			);
+			productName = Hanmo;
+			productReference = 795F24F1A215E39DC1EA6603 /* Hanmo.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		642764D421A7B727EC7E3A9A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					5E0404CA6F85C256B40C355B = {
+						DevelopmentTeam = 4J5MYA2B5V;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 6FCB2139DAEF28E4F9C78C1E /* Build configuration list for PBXProject "Hanmo" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1DD8CF87FB431B7A79C6A217;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5E0404CA6F85C256B40C355B /* Hanmo */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B9E83BB42075E7E4C779B96E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */,
+				9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */,
+				3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */,
+				51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */,
+				8D6260270A5A53FE07D43C5E /* DeskSession.swift in Sources */,
+				C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */,
+				A05B49466645D914671D0D2F /* GalleryView.swift in Sources */,
+				F9FD2164B497EC2F7E2ACDAB /* HanmoApp.swift in Sources */,
+				1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */,
+				70CB8E45E8722535C41ECFD5 /* InkstoneView.swift in Sources */,
+				626FD03F1BD263A04769B394 /* Models.swift in Sources */,
+				3E588B7CB39FCB8580485076 /* Panels.swift in Sources */,
+				FD8DC0942071EC6853C63126 /* Paper.metal in Sources */,
+				0A92F3AD766C63BF84017AFC /* PaperCanvasView.swift in Sources */,
+				F08FE9463D302807637ADDA5 /* PaperRenderer.swift in Sources */,
+				A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */,
+				156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		CF818DC479C64A734DDEAA1F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		E4D9A040C3C2B10AC2C508D2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F79B65774DD82E6911E6C31C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4J5MYA2B5V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.catsjuice.hanmo;
+				PRODUCT_NAME = Hanmo;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Debug;
+		};
+		FFE102CB4D3E185FA15D0BE9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4J5MYA2B5V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.catsjuice.hanmo;
+				PRODUCT_NAME = Hanmo;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0E4F922F2DB2C475CF1EB5E6 /* Build configuration list for PBXNativeTarget "Hanmo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F79B65774DD82E6911E6C31C /* Debug */,
+				FFE102CB4D3E185FA15D0BE9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6FCB2139DAEF28E4F9C78C1E /* Build configuration list for PBXProject "Hanmo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E4D9A040C3C2B10AC2C508D2 /* Debug */,
+				CF818DC479C64A734DDEAA1F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 642764D421A7B727EC7E3A9A /* Project object */;
+}

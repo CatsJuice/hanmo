@@ -1,0 +1,29 @@
+name: Hanmo
+options:
+  bundleIdPrefix: com.catsjuice
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+targets:
+  Hanmo:
+    type: application
+    platform: iOS
+    sources:
+      - Hanmo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.catsjuice.hanmo
+        PRODUCT_NAME: Hanmo
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 4J5MYA2B5V
+        INFOPLIST_KEY_CFBundleDisplayName: 翰墨
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown"
+        MTL_FAST_MATH: YES
