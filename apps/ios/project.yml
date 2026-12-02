@@ -9,7 +9,13 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Hanmo
+      - path: Hanmo
+        excludes:
+          - Samples/SampleWorks
+      # Kept as a folder, so each work keeps its own directory in the app.
+      - path: Hanmo/Samples/SampleWorks
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: so.oooo.hanmo

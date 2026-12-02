@@ -5,6 +5,12 @@ struct HanmoApp: App {
     @StateObject private var store = ArtworkStore()
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        #if DEBUG
+        SampleBaker.runIfAsked()
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

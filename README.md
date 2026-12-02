@@ -33,6 +33,7 @@
 - 默认桌面跟随系统深浅色，另有十一种材质可选（从胡桃木到纯白）。
 - 双指缩放和平移，撤销最多 200 步。
 - 作品集：每件作品单独保存，自动存盘。
+- 示例作品：第一次打开时作品集里有十件示例——静夜思条幅、永字、洒金福字、千字文临习、墨竹、远山、红梅、芭蕉俳句、韩文、英文，都是用本应用的笔墨模拟写出来的，也都能回放。
 - 书写回放：按原来的笔顺和节奏在白纸上重写一遍，可暂停、从头、1–8 倍速。书桌顶栏或作品集长按菜单进入，可导出 1080p 或 4K 的 MP4 视频。
 
 ![浅色桌面](docs/desk-white.jpg)
@@ -99,5 +100,10 @@ iPad 应用代码结构（`apps/ios` 下）：
 | `Hanmo/Desk` | 书桌界面、桌上物件、设置面板 |
 | `Hanmo/Gallery` | 作品集 |
 | `Hanmo/Models` | 纸、笔、墨的参数和作品存储 |
+| `Hanmo/Samples` | 示例作品（`SampleWorks`）和生成它们的烘焙器，见 [design/samples](design/samples/README.md) |
 
 Web 版把同一套模型、笔触引擎和着色器移植到 TypeScript 与 GLSL ES 3.0，墨迹效果与 iPad 版一致；为照顾普通电脑的显卡，纸面模拟分辨率略低。
+
+## 致谢
+
+示例作品里汉字的笔画中线来自 [Make Me a Hanzi](https://github.com/skishore/makemeahanzi)（Arphic Public License），日文的来自 [KanjiVG](https://kanjivg.tagaini.net)（© Ulrich Apel，CC BY-SA 3.0），俳句那件示例作品同样以 CC BY-SA 3.0 提供。

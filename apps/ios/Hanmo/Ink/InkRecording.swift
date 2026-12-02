@@ -335,6 +335,9 @@ final class InkPlayer {
                     done = true
                     break
                 }
+                // Fold the last stroke's detail into the sheet first, or it would come back
+                // over what is rubbed out when the next stroke begins.
+                if used == 0 { renderer.beginStroke() }
                 while used < erase.count {
                     let v = erase.values(used)
                     guard v[0] <= local else { break }

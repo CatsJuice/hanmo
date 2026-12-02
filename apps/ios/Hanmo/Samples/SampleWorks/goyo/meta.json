@@ -1,0 +1,20 @@
+{
+  "changedAt" : 812500800,
+  "createdAt" : 812500800,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.06,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 33,
+  "id" : "BD66AED8-DE92-5960-9A78-94851588CBEB",
+  "inkHeight" : 1320,
+  "inkRev" : "sample-goyo",
+  "inkWidth" : 1320,
+  "paperID" : "shu",
+  "replayable" : true,
+  "title" : "고요",
+  "updatedAt" : 812500800,
+  "widthCM" : 33
+}

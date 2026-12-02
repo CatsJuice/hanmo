@@ -23,10 +23,30 @@ final class ArtworkStore: ObservableObject {
         root = docs.appendingPathComponent("works", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         cloud = CloudSync(local: root)
+        addSamplesOnce()
         load()
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
         cloud.start()
+    }
+
+    /// The first time the app opens, the sample works that come with it are put in the library,
+    /// ink, recording and all. They keep the ids they were baked with, so a second device does
+    /// not add them twice, and their dates are old, so deleting or editing one anywhere wins.
+    private func addSamplesOnce() {
+        let key = "samplesAdded"
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(true, forKey: key)
+        guard let samples = Bundle.main.url(forResource: "SampleWorks", withExtension: nil) else { return }
+        let gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+        let fm = FileManager.default
+        for source in (try? fm.contentsOfDirectory(at: samples, includingPropertiesForKeys: nil)) ?? [] {
+            guard let data = try? Data(contentsOf: source.appendingPathComponent("meta.json")),
+                  let work = try? JSONDecoder().decode(Artwork.self, from: data),
+                  gone[work.id.uuidString] == nil, !fm.fileExists(atPath: dir(work.id).path) else { continue }
+            try? fm.copyItem(at: source, to: dir(work.id))
+        }
     }
 
     /// Compares the library with iCloud soon. Called after every change, and when the app

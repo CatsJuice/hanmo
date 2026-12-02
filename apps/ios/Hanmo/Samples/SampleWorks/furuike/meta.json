@@ -1,0 +1,20 @@
+{
+  "changedAt" : 812502600,
+  "createdAt" : 812502600,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.06,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 69,
+  "id" : "4E64ABFB-D274-5D99-8ACE-290C6E93603D",
+  "inkHeight" : 2760,
+  "inkRev" : "sample-furuike",
+  "inkWidth" : 1360,
+  "paperID" : "shu",
+  "replayable" : true,
+  "title" : "古池や",
+  "updatedAt" : 812502600,
+  "widthCM" : 34
+}

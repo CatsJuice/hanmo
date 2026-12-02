@@ -1,0 +1,20 @@
+{
+  "changedAt" : 812502000,
+  "createdAt" : 812502000,
+  "guide" : {
+    "cols" : 1,
+    "margin" : 0.06,
+    "rows" : 1,
+    "style" : "mi"
+  },
+  "heightCM" : 50,
+  "id" : "887FF42D-D6FC-5604-8092-20069CAEDFFD",
+  "inkHeight" : 2000,
+  "inkRev" : "sample-yong",
+  "inkWidth" : 2000,
+  "paperID" : "banshu",
+  "replayable" : true,
+  "title" : "永",
+  "updatedAt" : 812502000,
+  "widthCM" : 50
+}

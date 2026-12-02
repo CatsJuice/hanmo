@@ -1,0 +1,20 @@
+{
+  "changedAt" : 812503800,
+  "createdAt" : 812503800,
+  "guide" : {
+    "cols" : 3,
+    "margin" : 0.06,
+    "rows" : 4,
+    "style" : "none"
+  },
+  "heightCM" : 46,
+  "id" : "0C2756D3-A1ED-5067-80A0-B1BC654633A3",
+  "inkHeight" : 1673,
+  "inkRev" : "sample-plum",
+  "inkWidth" : 2510,
+  "paperID" : "banshu",
+  "replayable" : true,
+  "title" : "梅",
+  "updatedAt" : 812503800,
+  "widthCM" : 69
+}
