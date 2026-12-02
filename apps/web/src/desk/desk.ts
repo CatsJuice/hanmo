@@ -1,0 +1,662 @@
+// Port of apps/ios/Hanmo/Desk/DeskView.swift onto the canvas: the sheet on the desk, the tools on
+// a clear glass dock to the right (along the bottom in portrait), glass controls along the top.
+import { BRUSHES, findPaper, inkEvaporation, type Artwork } from '@hanmo/core';
+import { Inkstone, type IRect } from '@hanmo/render';
+import type { Compositor, Rect } from '../gfx/compositor';
+import type { UI } from '../gfx/ui';
+import { alpha, button, deskText, dialog, glassButton, popover, resetTip, SERIF, textField } from '../gfx/widgets';
+import { currentDesk, type Desk } from '../prefs';
+import { DeskSession } from '../session';
+import { store } from '../store';
+import { brushMetrics } from './brushHead';
+import { PaperScene } from './paper';
+import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, sharePanel, type Content } from './panels';
+
+type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser';
+
+export interface DeskLayout {
+  landscape: boolean;
+  area: Rect;
+  dock: Rect;
+  bowl: number;
+  scale: number;
+}
+
+export function deskLayout(w: number, h: number): DeskLayout {
+  const landscape = w >= h;
+  const bowl = landscape ? Math.min(176, h * 0.165) : Math.min(170, w * 0.17);
+  const scale = h > 950 || w > 1300 ? 1.3 : 1.1;
+  if (landscape) {
+    const dw = bowl + 52;
+    return { landscape, bowl, scale, dock: { x: w - 12 - dw, y: 12, w: dw, h: h - 24 }, area: { x: 0, y: 0, w: w - dw - 12, h } };
+  }
+  const dh = bowl + 64;
+  return { landscape, bowl, scale, dock: { x: 12, y: h - 12 - dh, w: w - 24, h: dh }, area: { x: 0, y: 0, w, h: h - dh - 12 } };
+}
+
+const now = () => performance.now() / 1000;
+
+/** A bowl drawn into the shared canvas. */
+class BowlDrawable {
+  rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
+  /** The bowl has been worked out at least once, so it has something to show. */
+  stepped = false;
+  constructor(readonly stone: Inkstone) {}
+  draw(_s: IRect, viewW: number, viewH: number, dpr: number) {
+    this.stone.draw(this.rect.x * dpr, this.rect.y * dpr, this.rect.w * dpr, viewW, viewH);
+  }
+}
+
+export class DeskScreen {
+  readonly session = new DeskSession();
+  artwork: Artwork;
+  readonly paper: PaperScene;
+  private ink: BowlDrawable;
+  private water: BowlDrawable;
+  private panel: Panel | null = null;
+  private anchor: Rect = { x: 0, y: 0, w: 0, h: 0 };
+  private confirmingClear = false;
+  private resizing: { w: number; h: number } | null = null;
+  /** The size being picked in the paper panel, before it is applied. */
+  private pickedSize: { w: number; h: number } | null = null;
+  private dirty = false;
+  private saveTimer = 0;
+  loaded = false;
+  /** False while the sheet is still flying in from the gallery: the desk lies bare until it lands. */
+  showSheet = true;
+  error: string | null = null;
+  private disposed = false;
+  private lastSession = this.session.get();
+
+  constructor(
+    private gfx: Compositor,
+    artwork: Artwork,
+    private hooks: { invalidate: () => void; close: (work: Artwork) => void },
+  ) {
+    this.artwork = artwork;
+    const gl = gfx.gl;
+    this.paper = new PaperScene(gl, this.session.brushState, {
+      onHistory: () => hooks.invalidate(),
+      onStrokeEnd: () => this.markDirty(),
+      onWake: () => hooks.invalidate(),
+    });
+    this.paper.dpr = gfx.dpr;
+    this.paper.setPaper(findPaper(artwork.paperID));
+    this.paper.setGuide(artwork.guide);
+    this.paper.setEvaporation(inkEvaporation(this.session.get().ink));
+    const stone = (water: boolean) => {
+      const s = new Inkstone(gl, this.session.brushState, water);
+      s.onWake = () => hooks.invalidate();
+      return new BowlDrawable(s);
+    };
+    this.ink = stone(false);
+    this.water = stone(true);
+    this.session.subscribe(() => {
+      const s = this.session.get();
+      const prev = this.lastSession;
+      this.lastSession = s;
+      if (s.ink !== prev.ink) this.paper.setEvaporation(inkEvaporation(s.ink));
+      if (s.ink !== prev.ink || s.brush !== prev.brush || s.waterEpoch !== prev.waterEpoch) {
+        this.ink.stone.wake();
+        this.water.stone.wake();
+      }
+      hooks.invalidate();
+    });
+    document.addEventListener('visibilitychange', this.onHide);
+    addEventListener('pagehide', this.onHide);
+  }
+
+  /** Reads the ink and lays the sheet out. */
+  async load() {
+    const work = this.artwork;
+    const [ink, fine] = await Promise.all([store.loadInk(work), store.loadFine(work)]);
+    if (this.disposed) return;
+    this.paper.layOut(work.widthCM, work.heightCM, ink, fine);
+    this.loaded = true;
+    if (new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
+    this.hooks.invalidate();
+  }
+
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.saveTimer);
+    document.removeEventListener('visibilitychange', this.onHide);
+    removeEventListener('pagehide', this.onHide);
+    this.session.dispose();
+    this.paper.dispose();
+    this.ink.stone.dispose();
+    this.water.stone.dispose();
+  }
+
+  private onHide = () => {
+    if (document.visibilityState === 'hidden') void this.save();
+  };
+
+  // MARK: Saving
+
+  async save() {
+    clearTimeout(this.saveTimer);
+    if (!this.dirty || !this.loaded) return;
+    this.dirty = false;
+    const exp = await this.paper.export();
+    const work = this.artwork;
+    if (!exp) {
+      store.update(work);
+      return;
+    }
+    const saved = { ...work, inkWidth: exp.width, inkHeight: exp.height };
+    this.artwork = saved;
+    await store.saveInk(saved, exp.ink, exp.fine, exp.thumbnail);
+  }
+
+  private markDirty() {
+    this.dirty = true;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => void this.save(), 10_000);
+    this.hooks.invalidate();
+  }
+
+  private update(next: Artwork) {
+    const prev = this.artwork;
+    this.artwork = next;
+    if (next.paperID !== prev.paperID) this.paper.setPaper(findPaper(next.paperID));
+    if (JSON.stringify(next.guide) !== JSON.stringify(prev.guide)) this.paper.setGuide(next.guide);
+    this.markDirty();
+  }
+
+  undo() {
+    this.paper.undo();
+    this.markDirty();
+  }
+
+  redo() {
+    this.paper.redo();
+    this.markDirty();
+  }
+
+  /** Closes what is open; false when nothing was. */
+  escape() {
+    if (this.confirmingClear || this.resizing) {
+      this.confirmingClear = false;
+      this.resizing = null;
+      return true;
+    }
+    if (this.panel) {
+      this.panel = null;
+      return true;
+    }
+    return false;
+  }
+
+  /** Hands a finished picture to the system share sheet, or downloads it. */
+  private async deliver(blob: Blob) {
+    this.panel = null;
+    this.hooks.invalidate();
+    const name = `${this.artwork.title || '翰墨'}.png`;
+    const file = new File([blob], name, { type: 'image/png' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: this.artwork.title });
+        return;
+      } catch {
+        /* fall through to a download */
+      }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  private async back() {
+    this.panel = null;
+    await this.save();
+    this.hooks.close(this.artwork);
+  }
+
+  // MARK: Frames
+
+  get active() {
+    return this.paper.active || this.ink.stone.active || this.water.stone.active;
+  }
+
+  /** Moves the ink on and tells the compositor what changed. */
+  step() {
+    const p = this.paper;
+    p.dpr = this.gfx.dpr;
+    if (p.ready && p.active) {
+      const res = p.step();
+      if (res.full) this.gfx.report('paper', p.bounds);
+      for (const r of res.rects) this.gfx.reportDevice('paper', r);
+    }
+    for (const [key, b] of [
+      ['bowl.ink', this.ink],
+      ['bowl.water', this.water],
+    ] as const) {
+      // A bowl steps at least once, even if its first frame comes late (a background tab).
+      if (b.stone.active || !b.stepped) {
+        b.stepped = true;
+        b.stone.step();
+        this.gfx.report(key, b.rect);
+      }
+    }
+  }
+
+  // MARK: Drawing
+
+  build(ui: UI) {
+    const desk = currentDesk();
+    const look = desk.look;
+    const L = deskLayout(ui.width, ui.height);
+    const s = this.session.get();
+    this.paper.setArea(L.area);
+
+    ui.op({ kind: 'desk', key: 'desk', rect: { x: 0, y: 0, w: ui.width, h: ui.height }, material: desk.material, layout: { w: ui.width, h: ui.height }, name: 'desk' });
+
+    // The sheet.
+    if (this.error) {
+      ui.text('gl-error', '这个浏览器无法运行纸面模拟', SERIF(17, 600), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 - 20, look.deskInk, { align: 'center' });
+      ui.text('gl-error2', this.error, SERIF(13), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 + 8, alpha(look.deskInk, 0.7), { align: 'center', maxWidth: L.area.w - 40 });
+    }
+    // What the pen rubs out with, nothing while writing. Whole cells need guides on the sheet.
+    this.paper.setRubber(s.erasing ? (s.eraserMode === 'cell' && this.artwork.guide.style !== 'none' ? { kind: 'cell' } : { kind: 'free', diameterCM: s.eraserSize }) : null);
+    if (this.paper.ready && this.showSheet) {
+      const sr = this.paper.sheetRect;
+      ui.custom('paper', sr, this.paper.bounds, this.paper, `${this.paper.renderer.width}x${this.paper.renderer.height}`);
+      const outline = this.paper.rubberOutline;
+      if (outline) {
+        ui.pushClip(L.area);
+        ui.rect('rubber', outline.rect, outline.round ? outline.rect.w / 2 : 2, { fill: [1, 1, 1, 0.22], stroke: [0, 0, 0, 0.5], strokeWidth: 1.5 });
+        ui.popClip();
+      }
+      ui.region({
+        id: 'sheet',
+        ...L.area,
+        cursor: 'crosshair',
+        onDown: (p) => {
+          this.paper.onDown(p);
+          return true;
+        },
+        onMove: this.paper.onMove,
+        onUp: this.paper.onUp,
+        onCancel: this.paper.onCancel,
+        onHover: this.paper.onHover,
+        onWheel: (e) => this.paper.onWheel(e),
+      });
+    }
+
+    this.buildDock(ui, L, desk, s);
+    this.buildHeader(ui, L, desk);
+    this.buildPanels(ui, desk);
+  }
+
+  /** Where the sheet lies (or will lie, before it is loaded). */
+  sheetRect(width: number, height: number): Rect {
+    if (this.paper.ready) return this.paper.sheetRect;
+    const L = deskLayout(width, height);
+    return PaperScene.restingRect(L.area, this.artwork.widthCM, this.artwork.heightCM);
+  }
+
+  private buildHeader(ui: UI, L: DeskLayout, desk: Desk) {
+    const look = desk.look;
+    const y = 12;
+    let x = L.area.x + 12;
+    const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel; filled?: boolean } = {}) => {
+      const bx = x;
+      resetTip(ui, key);
+      glassButton(ui, key, {
+        x: bx,
+        y,
+        icon,
+        look,
+        label,
+        disabled: opts.disabled,
+        active: !!opts.panel && this.panel === opts.panel,
+        filled: opts.filled,
+        onClick: () => {
+          this.anchor = { x: bx, y, w: 44, h: 44 };
+          if (opts.panel) {
+            // The share panel makes a fresh preview each time it opens.
+            if (opts.panel === 'share' && this.panel !== 'share') ui.forget('sharepanel');
+            this.panel = this.panel === opts.panel ? null : opts.panel;
+          } else onClick?.();
+        },
+      });
+      x += 52;
+    };
+    btn('h.back', 'back', '返回作品集', () => void this.back());
+    btn('h.undo', 'undo', '撤销 (⌘Z)', () => this.undo(), { disabled: !this.paper.canUndo });
+    btn('h.redo', 'redo', '重做 (⇧⌘Z)', () => this.redo(), { disabled: !this.paper.canRedo });
+    btn('h.share', 'share', '分享或保存图片', undefined, { panel: 'share' });
+    btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
+    btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
+    btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
+    // The first touch picks the rubber up; a touch while it is in the hand opens its settings.
+    // Taking a brush from the rest puts it down.
+    const erasing = this.session.get().erasing;
+    btn(
+      'h.eraser',
+      'eraser',
+      erasing ? '橡皮：擦除方式、大小' : '橡皮',
+      () => {
+        // Asked at the moment of the click: two clicks may land before the next frame.
+        if (this.session.get().erasing) this.panel = this.panel === 'eraser' ? null : 'eraser';
+        else this.session.setErasing(true);
+      },
+      { filled: erasing },
+    );
+    const right = L.area.x + L.area.w - 12;
+    const zoomed = this.paper.zoomed;
+    const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - x - 6));
+    textField(ui, 'title', {
+      x: x + 6,
+      y,
+      w: tw,
+      h: 44,
+      value: this.artwork.title,
+      placeholder: '作品名',
+      style: SERIF(18, 600),
+      color: look.deskInk,
+      look,
+      onChange: (v) => this.update({ ...this.artwork, title: v }),
+    });
+    if (zoomed) glassButton(ui, 'h.zoom', { x: right - 44, y, icon: 'shrink', look, label: '还原缩放', onClick: () => this.paper.resetZoom() });
+  }
+
+  private buildDock(ui: UI, L: DeskLayout, desk: Desk, s: ReturnType<DeskSession['get']>) {
+    const look = desk.look;
+    const d = L.dock;
+    // Frosted and tinted, so the ink on the sheet behind does not fight the bowls and brushes.
+    ui.glass('dock', d, 30, 'clear', look.night, { blur: 12, tint: look.night ? [0.13, 0.13, 0.14, 0.5] : [0.97, 0.965, 0.95, 0.5] });
+    ui.pushClip(d);
+    const bowl = L.bowl;
+    const placeBowl = (b: BowlDrawable, key: string, x: number, y: number) => {
+      b.rect = { x, y, w: bowl, h: bowl };
+      b.stone.locate = (e) => [(e.clientX - x) / bowl, (e.clientY - y) / bowl];
+      ui.custom(key, b.rect, b.rect, b, `${bowl}`);
+      const st = b.stone;
+      ui.region({
+        id: key,
+        x,
+        y,
+        w: bowl,
+        h: bowl,
+        circle: true,
+        cursor: 'crosshair',
+        onDown: (p) => st.onDown(p.e),
+        onMove: (p) => st.onMove(p.e),
+        onUp: (p) => st.onUp(p.e),
+        onCancel: (p) => st.onUp(p.e),
+        onHover: (p) => (p ? st.onMove(p.e) : st.onLeave({ pointerId: -1 } as PointerEvent)),
+      });
+    };
+    const rim = (key: string, bx: number, by: number, icon: string, label: string, onClick: () => void, panel?: Panel) => {
+      resetTip(ui, key);
+      glassButton(ui, key, {
+        x: bx + bowl - 32,
+        y: by + bowl - 32,
+        size: 36,
+        icon,
+        look,
+        label,
+        active: !!panel && this.panel === panel,
+        onClick: () => {
+          if (panel) {
+            this.anchor = { x: bx + bowl - 32, y: by + bowl - 32, w: 36, h: 36 };
+            this.panel = this.panel === panel ? null : panel;
+          } else onClick();
+        },
+      });
+    };
+
+    const pad = 14;
+    const metrics = BRUSHES.map((k) => brushMetrics(k, L.scale));
+    const itemH = metrics.map((m) => Math.max(30, m.diameter + 10));
+    const brushGap = 6 * L.scale;
+    const brushesH = itemH.reduce((a, b) => a + b, 0) + brushGap * (BRUSHES.length - 1);
+    const slide = 46 * L.scale;
+
+    if (L.landscape) {
+      const cx = d.x + d.w / 2;
+      let y = d.y + pad;
+      const bx = cx - bowl / 2;
+      placeBowl(this.ink, 'bowl.ink', bx, y);
+      const inkY = y;
+      y += bowl + 10;
+      placeBowl(this.water, 'bowl.water', bx, y);
+      const waterY = y;
+      y += bowl + 10 + 6;
+      this.gauge(ui, d.x + pad, y, d.w - 2 * pad, look, s);
+      y += 20 + 10;
+      const stackW = bowl - 32, stackH = stackW / Math.SQRT2;
+      const cornerH = stackH + 32 + 4 + 16;
+      const left = d.y + d.h - pad - y - cornerH - 10;
+      const spare = Math.max(0, left - brushesH);
+      const brushY = y + spare / 2;
+      this.brushes(ui, d.x + d.w - pad + 28, brushY, true, L, look, s, metrics, itemH, brushGap, slide);
+      this.paperCorner(ui, cx, d.y + d.h - pad - cornerH, bowl, stackW, stackH, true, look);
+      rim('rim.ink', bx, inkY, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
+      rim('rim.water', bx, waterY, 'refresh', '换一盂清水', () => this.session.changeWater());
+    } else {
+      const cy = d.y + d.h / 2;
+      let x = d.x + pad;
+      const by = cy - bowl / 2;
+      placeBowl(this.ink, 'bowl.ink', x, by);
+      const inkX = x;
+      x += bowl + 16;
+      placeBowl(this.water, 'bowl.water', x, by);
+      const waterX = x;
+      x += bowl + 16;
+      const cornerH = bowl + 30;
+      const stackH = cornerH - 52, stackW = stackH / Math.SQRT2;
+      const cornerW = Math.max(stackW + 32, 70);
+      const rest = d.x + d.w - pad - cornerW - 16 - x;
+      const gaugeW = Math.max(90, Math.min(170, rest * 0.4));
+      this.gauge(ui, x, cy - 10, gaugeW, look, s);
+      x += gaugeW + 16;
+      const brushW = Math.max(110, Math.min(260, rest - gaugeW - 32));
+      const spare = Math.max(0, rest - gaugeW - 16 - brushW);
+      ui.pushClip({ x: x + spare / 2, y: d.y, w: brushW, h: d.h });
+      this.brushes(ui, x + spare / 2, cy - brushesH / 2, false, L, look, s, metrics, itemH, brushGap, slide);
+      ui.popClip();
+      this.paperCorner(ui, d.x + d.w - pad - cornerW / 2, cy - cornerH / 2, cornerH, stackW, stackH, false, look);
+      rim('rim.ink', inkX, by, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
+      rim('rim.water', waterX, by, 'refresh', '换一盂清水', () => this.session.changeWater());
+    }
+    ui.popClip();
+  }
+
+  /** How much ink the brush is carrying. Above the mark the brush is over-full and will blot. */
+  private gauge(ui: UI, x: number, y: number, w: number, look: Desk['look'], s: ReturnType<DeskSession['get']>) {
+    const lw = deskText(ui, 'gauge.label', '含墨', SERIF(11, 500, 2), x, y + 3, look, { opacity: look.night ? 0.62 : 0.7 });
+    const tx = x + lw + 8, tw = Math.max(10, w - lw - 8);
+    ui.rect('gauge.track', { x: tx, y: y + 4, w: tw, h: 12 }, 6, { fill: alpha(look.deskInk, 0.2) });
+    const load = ui.spring('gauge.load', s.load, { stiffness: 200, damping: 28 });
+    const c = s.ink.color.rgb;
+    if (load > 0.005) ui.rect('gauge.fill', { x: tx, y: y + 4, w: Math.max(12, tw * Math.min(1, load)), h: 12 }, 6, { fill: [c.r, c.g, c.b, 1], stroke: [1, 1, 1, 0.25], strokeWidth: 0.5 });
+    ui.rect('gauge.mark', { x: tx + tw * 0.8, y: y + 4, w: 1, h: 12 }, 0, { fill: [1, 1, 1, 0.45] });
+  }
+
+  /** The brushes, laid so that only their heads reach in from the edge. The one in use sits further out. */
+  private brushes(
+    ui: UI,
+    edge: number,
+    top: number,
+    fromRight: boolean,
+    L: DeskLayout,
+    look: Desk['look'],
+    s: ReturnType<DeskSession['get']>,
+    metrics: ReturnType<typeof brushMetrics>[],
+    itemH: number[],
+    gap: number,
+    slide: number,
+  ) {
+    const ink = this.session.brushState.inkRGB;
+    let y = top;
+    BRUSHES.forEach((kind, i) => {
+      const m = metrics[i];
+      // With the rubber in the hand, every brush is back on the rest.
+      const selected = kind.id === s.brush.id && !s.erasing;
+      const key = `brush.${kind.id}`;
+      const out = ui.spring(`${key}.slide`, selected ? 0 : slide, { stiffness: 260, damping: 20 });
+      const nameStyle = SERIF(11, selected ? 700 : 400, 1);
+      const nameW = ui.sprites.measure(kind.name, nameStyle).width;
+      const headW = m.length + m.ferrule + 26 * L.scale + slide;
+      const headH = m.diameter + 8;
+      const w = 10 + nameW + 9 + headW;
+      const h = itemH[i];
+      // A long brush keeps its name inside the dock and runs off the far side instead.
+      const x0 = (fromRight ? Math.max(edge - w, L.dock.x + 4) : edge) + out;
+      const cy = y + h / 2;
+      deskText(ui, `${key}.name`, kind.name, nameStyle, x0 + 10, cy - 8, look, { opacity: selected ? 0.95 : 0.55 });
+      const sprite = brushSprite(ui, kind, headW, headH, {
+        ink,
+        load: selected ? s.load : 0,
+        scale: L.scale,
+        shadow: selected ? [5, 10, 7, 0.45] : [2, 3, 2.5, 0.5],
+      });
+      ui.sprite(`${key}.head`, sprite, x0 + 10 + nameW + 9, cy - headH / 2);
+      const rect = { x: x0, y, w, h };
+      ui.region({
+        id: key,
+        ...rect,
+        cursor: 'pointer',
+        onClick: () => {
+          if (s.erasing) {
+            this.session.setErasing(false);
+            this.session.setBrush(kind);
+          } else if (selected) {
+            this.anchor = rect;
+            this.panel = 'brush';
+          } else this.session.setBrush(kind);
+        },
+      });
+      y += h + gap;
+    });
+  }
+
+  private paperCorner(ui: UI, cx: number, top: number, size: number, stackW: number, stackH: number, landscape: boolean, look: Desk['look']) {
+    const paper = findPaper(this.artwork.paperID);
+    const scy = top + 16 + stackH / 2;
+    const rot = [-8, 6, -4, 3, 0], dx = [-7, 7, -4, 4, 0], dy = [6, -5, 5, -3, 0];
+    rot.forEach((r, i) => {
+      const k = 0.95 + i * 0.012;
+      ui.rect(`stack.${i}`, { x: cx - stackW / 2 + dx[i], y: scy - stackH / 2 + dy[i], w: stackW, h: stackH }, 2, {
+        fill: [paper.tint.r * k, paper.tint.g * k, paper.tint.b * k, 1],
+        stroke: [0, 0, 0, 0.07],
+        strokeWidth: 0.5,
+        shadow: { dx: 0, dy: 1, blur: 1.5, color: [0, 0, 0, 0.12] },
+        rotate: (r * Math.PI) / 180,
+      });
+    });
+    ui.text('stack.name', paper.name, SERIF(13, 500), cx, scy - 9, paper.flecks > 0 ? [0.95, 0.8, 0.4, 1] : [0, 0, 0, 0.42], { align: 'center' });
+    deskText(ui, 'stack.size', `${this.artwork.widthCM}×${this.artwork.heightCM}`, SERIF(11, 500, 2), cx, scy + stackH / 2 + 20, look, { align: 'center', opacity: 0.65 });
+    const rect = landscape ? { x: cx - size / 2, y: top, w: size, h: stackH + 52 } : { x: cx - Math.max(stackW + 32, 70) / 2, y: top, w: Math.max(stackW + 32, 70), h: size };
+    ui.region({
+      id: 'paper-corner',
+      ...rect,
+      cursor: 'pointer',
+      onClick: () => {
+        this.anchor = rect;
+        this.pickedSize = null;
+        this.panel = this.panel === 'paper' ? null : 'paper';
+      },
+    });
+  }
+
+  private buildPanels(ui: UI, desk: Desk) {
+    const look = desk.look;
+    const close = () => (this.panel = null);
+    const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) =>
+      popover(ui, `pop.${p}`, { open: this.panel === p, anchor: this.anchor, width, look, onClose: close, content, side, maxHeight });
+
+    const hasGuides = this.artwork.guide.style !== 'none';
+    pop(
+      'share',
+      340,
+      sharePanel(
+        ui,
+        'sharepanel',
+        {
+          hasGuides,
+          picture: (maxSide, guides, paper) => this.paper.picture(maxSide, guides, 'image/png', paper),
+          deliver: (blob) => this.deliver(blob),
+        },
+        look,
+        this.hooks.invalidate,
+      ),
+    );
+    pop('eraser', 340, eraserPanel(ui, 'eraserpanel', this.session, hasGuides, look));
+    pop('desk', 380, deskPanel(ui, 'deskpanel', desk));
+    pop('pen', 340, penPanel(ui, 'penpanel', this.session, look));
+    pop('ink', 340, inkPanel(ui, 'inkpanel', this.session, look));
+    pop('brush', 340, brushPanel(ui, 'brushpanel', this.session, look), 'left');
+    const size = this.pickedSize ?? { w: this.artwork.widthCM, h: this.artwork.heightCM };
+    pop(
+      'paper',
+      360,
+      (x, y, w) => {
+        let cy = y;
+        cy += paperOptions(ui, 'paperpanel', x, cy, w, this.artwork.paperID, this.artwork.guide, look, (id) => this.update({ ...this.artwork, paperID: id }), (g) =>
+          this.update({ ...this.artwork, guide: g }),
+        );
+        cy += 18;
+        cy += paperSizeOptions(ui, 'papersize', x, cy, w, size.w, size.h, look, (pw, ph) => (this.pickedSize = { w: pw, h: ph }));
+        if (size.w !== this.artwork.widthCM || size.h !== this.artwork.heightCM) {
+          cy += 18;
+          button(ui, 'paper.resize', x, cy, '换成这个尺寸的新纸', 'primary', look, () => (this.resizing = { ...size }), { w });
+          cy += 44;
+        }
+        return cy - y;
+      },
+      undefined,
+      640,
+    );
+
+    dialog(ui, 'confirm-clear', {
+      open: this.confirmingClear,
+      title: '换一张新纸？',
+      message: '当前字迹会被清空，可以撤销。',
+      look,
+      onClose: () => (this.confirmingClear = false),
+      buttons: [
+        { label: '取消', role: 'cancel', onClick: () => (this.confirmingClear = false) },
+        {
+          label: '换新纸',
+          role: 'destructive',
+          onClick: () => {
+            this.confirmingClear = false;
+            this.paper.clearSheet();
+            this.markDirty();
+          },
+        },
+      ],
+    });
+    dialog(ui, 'confirm-resize', {
+      open: !!this.resizing,
+      title: '换纸会清空当前纸上的字迹',
+      look,
+      onClose: () => (this.resizing = null),
+      buttons: [
+        { label: '取消', role: 'cancel', onClick: () => (this.resizing = null) },
+        {
+          label: '换新纸',
+          role: 'destructive',
+          onClick: () => {
+            const r = this.resizing!;
+            this.resizing = null;
+            this.panel = null;
+            this.pickedSize = null;
+            this.artwork = { ...this.artwork, widthCM: r.w, heightCM: r.h };
+            this.paper.layOut(r.w, r.h, null);
+            this.markDirty();
+          },
+        },
+      ],
+    });
+  }
+
+  /** The time the last frame was drawn, for the idle check. */
+  static now = now;
+}

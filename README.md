@@ -1,6 +1,6 @@
 # 翰墨 Hanmo
 
-在 iPad 上用 Apple Pencil 写毛笔字的拟真书桌。
+在 iPad 上用 Apple Pencil 写毛笔字的拟真书桌，另有一个在浏览器里运行的 Web 版本。
 
 一张俯视的书桌：桌上铺着纸，旁边是砚台、清水盂、墨锭和几支毛笔。蘸墨、逼墨、落笔、洗笔，都按真实的顺序来。
 
@@ -38,19 +38,48 @@
 
 ## 运行
 
+仓库是一个 pnpm monorepo：
+
+| 目录 | 内容 |
+| --- | --- |
+| `apps/ios` | iPad 应用（SwiftUI + Metal） |
+| `apps/web` | Web 版本（React + WebGL2） |
+| `packages/core` | 纸、笔、墨、书桌的参数，笔触引擎，示范笔画（TypeScript，与平台无关） |
+| `packages/render` | 纸面、砚台、桌面的 WebGL2 渲染与模拟（由 Metal 着色器移植） |
+
+### iPad
+
 需要 Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)，iPad 系统 iPadOS 18 及以上。
 
 ```bash
-xcodegen generate
+cd apps/ios && xcodegen generate
 ```
 
 ```bash
-open Hanmo.xcodeproj
+open apps/ios/Hanmo.xcodeproj
 ```
 
-装到真机前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 换成你自己的开发团队 ID。
+装到真机前，把 `apps/ios/project.yml` 里的 `DEVELOPMENT_TEAM` 换成你自己的开发团队 ID。
 
 没有 Pencil 也能用手指写，只是没有压力和倾斜，粗细改由行笔快慢决定。在模拟器里加启动参数 `-openDesk -demo` 可以直接打开书桌并自动写一组示范笔画。
+
+### Web
+
+需要 Node 20+ 和 pnpm，浏览器需支持 WebGL2 与 `EXT_color_buffer_float`（新版 Chrome、Edge、Safari、Firefox 均可）。
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm dev
+```
+
+打开 http://localhost:5178 。网址加 `?demo` 直接打开书桌并写示范笔画。`pnpm build` 输出静态文件到 `apps/web/dist`，可部署到任意静态托管。
+
+- 支持手写笔的压力与倾斜（Pointer Events），也能用鼠标或手指写。
+- 双指或 ⌘/Ctrl + 滚轮缩放，滚轮或鼠标中键/右键拖动平移，⌘Z / ⇧⌘Z 撤销重做。
+- 作品存在浏览器的 IndexedDB 里，设置存在 localStorage。
 
 ## 实现
 
@@ -59,7 +88,7 @@ open Hanmo.xcodeproj
 - 笔头是一个被笔根拖着走的笔尖，牵引长度随压力和倾斜变化，由此得到藏锋、中锋、侧锋。
 - 砚台里的墨是一个小型流体求解器，瓷壁上的墨膜另用一张更细的网格模拟。
 
-代码结构：
+iPad 应用代码结构（`apps/ios` 下）：
 
 | 目录 | 内容 |
 | --- | --- |
@@ -69,3 +98,5 @@ open Hanmo.xcodeproj
 | `Hanmo/Desk` | 书桌界面、桌上物件、设置面板 |
 | `Hanmo/Gallery` | 作品集 |
 | `Hanmo/Models` | 纸、笔、墨的参数和作品存储 |
+
+Web 版把同一套模型、笔触引擎和着色器移植到 TypeScript 与 GLSL ES 3.0，墨迹效果与 iPad 版一致；为照顾普通电脑的显卡，纸面模拟分辨率略低。

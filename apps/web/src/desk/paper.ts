@@ -1,0 +1,574 @@
+// Port of apps/ios/Hanmo/Ink/PaperCanvasView.swift for the shared canvas: the sheet laid in its
+// area of the desk, pointer input (pen, touch, mouse), pinch / wheel zoom, and the parts of the
+// sheet that changed each frame, for the compositor to redraw.
+import {
+  DEMO_SUITE,
+  DemoPlayer,
+  simulationSize,
+  StrokeEngine,
+  type BrushSample,
+  type BrushState,
+  type GuideConfig,
+  type PaperKind,
+} from '@hanmo/core';
+import { PaperRenderer, penTilt, type Box, type GL, type IRect } from '@hanmo/render';
+import type { Drawable, Rect } from '../gfx/compositor';
+import type { PEvent } from '../gfx/ui';
+
+/** Sim budget for browsers: six RGBA16F textures of this many pixels are kept. */
+export const WEB_SIM_PIXELS = 2_500_000;
+
+const now = () => performance.now() / 1000;
+
+export interface PaperEvents {
+  onHistory?: () => void;
+  onStrokeEnd?: () => void;
+  /** The sheet wants frames. */
+  onWake?: () => void;
+}
+
+/** What the pen rubs out with: a round rubber of a given size on the paper, or whole guide cells. */
+export type Rubber = { kind: 'free'; diameterCM: number } | { kind: 'cell' };
+
+export interface SheetExport {
+  ink: Uint16Array;
+  fine: ArrayBuffer;
+  width: number;
+  height: number;
+  thumbnail: Blob | null;
+}
+
+export class PaperScene implements Drawable {
+  readonly renderer: PaperRenderer;
+  private engine: StrokeEngine;
+  zoom = 1;
+  private pan = { x: 0, y: 0 };
+  /** The part of the desk the sheet lies in, CSS px. */
+  area: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  dpr = 1;
+  private drawingPointer: number | null = null;
+  private pencilSeen = false;
+  private strokeHasSnapshot = false;
+  private demo: DemoPlayer | null = null;
+  private touches = new Map<number, { x: number; y: number }>();
+  private pinch: { dist: number; mid: { x: number; y: number } } | null = null;
+  private lastFrame = 0;
+  private lastActivity = 0;
+  private lastInput = 0;
+  private lastDamp = 0;
+  private needsFull = true;
+  private drawnHover: [number, number, number, number] = [0, 0, 0, 0];
+  private disposed = false;
+  private lastSim = 0;
+  private rubber: Rubber | null = null;
+  /** Where the rubber last was (sheet px), and the last cell it emptied. */
+  private rubbedAt: { x: number; y: number } | null = null;
+  private rubbedCell: Box | null = null;
+  /** Areas rubbed out since the last frame. */
+  private rubbedBoxes: Box[] = [];
+  /** The pointer over the sheet while the rubber is in the hand, CSS px. */
+  private rubberAt: { x: number; y: number } | null = null;
+
+  constructor(
+    gl: GL,
+    brush: BrushState,
+    private events: PaperEvents = {},
+  ) {
+    this.renderer = new PaperRenderer(gl);
+    this.renderer.fineBudget = 8_000_000;
+    this.engine = new StrokeEngine(brush);
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.renderer.dispose();
+  }
+
+  // MARK: Sheet configuration
+
+  layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null) {
+    const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
+    // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
+    const screenPxPerCM = (96 / 2.54) * this.dpr;
+    this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);
+    if (ink) this.renderer.loadInk(ink);
+    if (fine) this.renderer.loadFine(fine);
+    this.engine.pxPerCM = size.pxPerCM;
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.changed();
+  }
+
+  setArea(r: Rect) {
+    if (r.x === this.area.x && r.y === this.area.y && r.w === this.area.w && r.h === this.area.h) return;
+    this.area = r;
+    this.clampPan();
+    this.changed();
+  }
+
+  setPaper(paper: PaperKind) {
+    if (this.renderer.paper.id === paper.id) return;
+    this.renderer.paper = paper;
+    this.engine.paper = paper;
+    this.renderer.regeneratePaper();
+    this.changed();
+  }
+
+  setGuide(guide: GuideConfig) {
+    if (JSON.stringify(guide) === JSON.stringify(this.renderer.guide)) return;
+    this.renderer.guide = { ...guide };
+    this.changed();
+  }
+
+  setEvaporation(v: number) {
+    this.renderer.evaporation = v;
+  }
+
+  /** null puts the brush back in the hand. */
+  setRubber(rubber: Rubber | null) {
+    if (JSON.stringify(rubber) === JSON.stringify(this.rubber)) return;
+    this.rubber = rubber;
+    this.rubberAt = null;
+    this.renderer.hover = [0, 0, 0, 0];
+    this.wake(false);
+  }
+
+  /** The rubber's outline under the pointer, CSS px, for the desk to draw over the sheet. */
+  get rubberOutline(): { rect: Rect; round: boolean } | null {
+    const rb = this.rubber, at = this.rubberAt, r = this.renderer;
+    if (!rb || !at || r.width === 0) return null;
+    const sr = this.sheetRect;
+    const k = sr.w / r.width;
+    if (rb.kind === 'free') {
+      const radius = (rb.diameterCM / 2) * this.engine.pxPerCM * k;
+      return { rect: { x: at.x - radius, y: at.y - radius, w: radius * 2, h: radius * 2 }, round: true };
+    }
+    const [px, py] = this.sheetPoint(at);
+    const cell = r.guideCell({ x: px, y: py });
+    if (!cell) return null;
+    return { rect: { x: sr.x + cell.x0 * k, y: sr.y + cell.y0 * k, w: (cell.x1 - cell.x0) * k, h: (cell.y1 - cell.y0) * k }, round: false };
+  }
+
+  private rub(e: PointerEvent) {
+    const rb = this.rubber, r = this.renderer;
+    if (!rb) return;
+    const [x, y] = this.sheetPoint({ x: e.clientX, y: e.clientY });
+    const p = { x, y };
+    if (rb.kind === 'free') {
+      const radius = (rb.diameterCM / 2) * this.engine.pxPerCM;
+      const box = r.erase(this.rubbedAt ?? p, p, radius);
+      if (box) this.rubbedBoxes.push(box);
+      this.rubbedAt = p;
+    } else {
+      const cell = r.guideCell(p);
+      if (!cell) return;
+      const last = this.rubbedCell;
+      if (last && last.x0 === cell.x0 && last.y0 === cell.y0) return;
+      this.rubbedCell = cell;
+      const box = r.eraseBox(cell);
+      if (box) this.rubbedBoxes.push(box);
+    }
+  }
+
+  get canUndo() {
+    return this.renderer.canUndo;
+  }
+  get canRedo() {
+    return this.renderer.canRedo;
+  }
+  get zoomed() {
+    return Math.abs(this.zoom - 1) > 0.01 || this.pan.x !== 0 || this.pan.y !== 0;
+  }
+  get ready() {
+    return this.renderer.width > 0;
+  }
+
+  undo() {
+    if (!this.renderer.canUndo) return;
+    this.renderer.undo(now());
+    this.changed();
+  }
+
+  redo() {
+    if (!this.renderer.canRedo) return;
+    this.renderer.redo(now());
+    this.changed();
+  }
+
+  clearSheet() {
+    this.renderer.beginUndoStep(true);
+    this.renderer.clear();
+    this.changed();
+  }
+
+  resetZoom() {
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.changed();
+  }
+
+  runDemo() {
+    const r = this.renderer;
+    if (r.width === 0) return;
+    r.clear();
+    this.demo = new DemoPlayer(DEMO_SUITE, [r.width, r.height], () => {
+      r.beginUndoStep();
+      r.beginStroke();
+    }, () => this.events.onStrokeEnd?.());
+    this.wake(false);
+  }
+
+  /** Settled ink layers plus a thumbnail, for saving. */
+  async export(): Promise<SheetExport | null> {
+    const r = this.renderer;
+    const ink = r.inkData();
+    if (!ink) return null;
+    const fine = r.fineData();
+    return { ink, fine, width: r.width, height: r.height, thumbnail: await this.picture(900, true, 'image/jpeg') };
+  }
+
+  /** The sheet as a picture, at most `maxSide` on its long side. */
+  async picture(maxSide = 6000, guides = true, type = 'image/png', paper = true): Promise<Blob | null> {
+    const img = this.renderer.image(maxSide, guides, !paper);
+    if (!img) return null;
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    c.getContext('2d')!.putImageData(img, 0, 0);
+    return new Promise((resolve) => c.toBlob(resolve, type, 0.85));
+  }
+
+  /** Something other than the ink changed the picture: redraw the whole sheet. */
+  private changed() {
+    this.events.onHistory?.();
+    this.wake(true);
+  }
+
+  // MARK: View transform
+
+  /** The sheet on the page, CSS px. */
+  get sheetRect(): Rect {
+    const r = this.renderer;
+    const a = this.area;
+    if (r.width === 0) return { x: a.x + a.w / 2, y: a.y + a.h / 2, w: 0, h: 0 };
+    const pad = 16;
+    const fit = Math.min((a.w - 2 * pad) / r.width, (a.h - 2 * pad) / r.height);
+    const w = r.width * fit * this.zoom, h = r.height * fit * this.zoom;
+    return { x: a.x + a.w / 2 - w / 2 + this.pan.x, y: a.y + a.h / 2 - h / 2 + this.pan.y, w, h };
+  }
+
+  /** Where the sheet would lie at rest for a sheet of this shape, before it is loaded. */
+  static restingRect(area: Rect, widthCM: number, heightCM: number): Rect {
+    const pad = 16;
+    const fit = Math.min((area.w - 2 * pad) / widthCM, (area.h - 2 * pad) / heightCM);
+    const w = widthCM * fit, h = heightCM * fit;
+    return { x: area.x + area.w / 2 - w / 2, y: area.y + area.h / 2 - h / 2, w, h };
+  }
+
+  /** What the sheet draws on, its shadow included. */
+  get bounds(): Rect {
+    const s = this.sheetRect;
+    const pad = s.h * 0.02 + 12;
+    return { x: s.x - pad, y: s.y - pad, w: s.w + 2 * pad, h: s.h + 2 * pad };
+  }
+
+  private sheetPoint(p: { x: number; y: number }): [number, number] {
+    const r = this.sheetRect;
+    return [((p.x - r.x) / r.w) * this.renderer.width, ((p.y - r.y) / r.h) * this.renderer.height];
+  }
+
+  private clampPan() {
+    const r = this.sheetRect;
+    const keep = 80;
+    const a = this.area;
+    this.pan.x += Math.max(a.x + keep - (r.x + r.w), Math.min(0, a.x + a.w - keep - r.x));
+    this.pan.y += Math.max(a.y + keep - (r.y + r.h), Math.min(0, a.y + a.h - keep - r.y));
+    if (this.zoom <= 1.001) this.pan = { x: 0, y: 0 };
+  }
+
+  private zoomAround(point: { x: number; y: number }, factor: number) {
+    const before = this.sheetRect;
+    const ax = (point.x - before.x) / before.w, ay = (point.y - before.y) / before.h;
+    this.zoom = Math.min(6, Math.max(1, this.zoom * factor));
+    const after = this.sheetRect;
+    // Keep the sheet point under the fingers where it was.
+    this.pan.x += point.x - (after.x + ax * after.w);
+    this.pan.y += point.y - (after.y + ay * after.h);
+    this.clampPan();
+  }
+
+  onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      // Trackpad pinch arrives as a wheel with ctrl held.
+      this.zoomAround({ x: e.clientX, y: e.clientY }, Math.exp(-e.deltaY * 0.01));
+    } else {
+      this.pan.x -= e.deltaX;
+      this.pan.y -= e.deltaY;
+      this.clampPan();
+    }
+    this.changed();
+    return true;
+  };
+
+  // MARK: Pointers
+
+  private sample(e: PointerEvent): BrushSample {
+    const isPencil = e.pointerType === 'pen';
+    const tilt = isPencil ? penTilt(e) : { altitude: Math.PI / 2, azimuth: null };
+    return {
+      position: this.sheetPoint({ x: e.clientX, y: e.clientY }),
+      force: isPencil ? e.pressure : 0,
+      altitude: tilt.altitude,
+      azimuth: tilt.azimuth ?? [0, 0],
+      time: e.timeStamp / 1000,
+      isPencil,
+    };
+  }
+
+  private setHover(e: PointerEvent | null) {
+    const r = this.renderer;
+    if (!e || r.width === 0) {
+      r.hover = [0, 0, 0, 0];
+    } else {
+      const p = this.sheetPoint({ x: e.clientX, y: e.clientY });
+      r.hover = [p[0] / r.width, p[1] / r.height, e.pointerType === 'pen' ? 0.15 : 0.35, this.drawingPointer === null ? 1 : 0];
+    }
+    this.wake(false);
+  }
+
+  onHover = (p: PEvent | null) => {
+    if (this.rubber) {
+      this.rubberAt = p && p.e.pointerType !== 'touch' ? { x: p.x, y: p.y } : this.drawingPointer !== null ? this.rubberAt : null;
+      this.events.onWake?.();
+      return;
+    }
+    if (!p) {
+      if (this.drawingPointer === null) this.setHover(null);
+      return;
+    }
+    if (p.e.pointerType !== 'touch' && this.drawingPointer === null) this.setHover(p.e);
+  };
+
+  onDown = (p: PEvent) => {
+    const e = p.e;
+    const r = this.renderer;
+    if (r.width === 0) return;
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.touches.size === 2) {
+        // A second finger: this is a pinch, not a stroke.
+        if (this.drawingPointer !== null && !this.pencilSeen) this.cancelStroke();
+        this.pinch = this.pinchState();
+        return;
+      }
+      if (this.touches.size > 2 || this.pencilSeen) return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      // Middle or right drag slides the sheet about.
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (this.drawingPointer !== null) return;
+    if (e.pointerType === 'pen') this.pencilSeen = true;
+    this.drawingPointer = e.pointerId;
+    r.hover[3] = 0;
+    if (this.rubber) {
+      // One drag of the rubber is one undo step.
+      this.strokeHasSnapshot = true;
+      r.beginUndoStep();
+      this.rubbedAt = null;
+      this.rubbedCell = null;
+      this.rub(e);
+      this.rubberAt = { x: p.x, y: p.y };
+      this.wake(false);
+      return;
+    }
+    // A dry brush leaves no mark, so there is nothing to undo.
+    this.strokeHasSnapshot = this.engine.brush.load > 0.003;
+    if (this.strokeHasSnapshot) r.beginUndoStep();
+    r.beginStroke();
+    this.engine.begin(this.sample(e));
+    this.wake(false);
+  };
+
+  private pinchState() {
+    const [a, b] = [...this.touches.values()];
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  }
+
+  onMove = (p: PEvent) => {
+    const e = p.e;
+    if (this.touches.has(e.pointerId)) {
+      const prev = this.touches.get(e.pointerId)!;
+      const q = { x: e.clientX, y: e.clientY };
+      this.touches.set(e.pointerId, q);
+      if (this.pinch && this.touches.size === 2) {
+        const next = this.pinchState();
+        this.pan.x += next.mid.x - this.pinch.mid.x;
+        this.pan.y += next.mid.y - this.pinch.mid.y;
+        this.zoomAround(next.mid, next.dist / Math.max(1, this.pinch.dist));
+        this.pinch = next;
+        this.changed();
+        return;
+      }
+      if (e.pointerType === 'mouse') {
+        this.pan.x += q.x - prev.x;
+        this.pan.y += q.y - prev.y;
+        this.clampPan();
+        this.changed();
+        return;
+      }
+    }
+    if (this.drawingPointer === e.pointerId) {
+      const events = e.getCoalescedEvents?.() ?? [];
+      if (this.rubber) {
+        for (const c of events.length ? events : [e]) this.rub(c);
+        this.rubberAt = { x: p.x, y: p.y };
+      } else {
+        for (const c of events.length ? events : [e]) this.engine.move(this.sample(c));
+      }
+      this.wake(false);
+    }
+  };
+
+  onUp = (p: PEvent) => {
+    const e = p.e;
+    if (this.touches.delete(e.pointerId)) {
+      if (this.touches.size < 2 && this.pinch) {
+        this.pinch = null;
+        this.clampPan();
+        this.changed();
+      }
+    }
+    if (this.drawingPointer !== e.pointerId) return;
+    if (this.rubber) {
+      this.rub(e);
+      this.drawingPointer = null;
+      // A finger takes the outline away with it; a hovering mouse or pen keeps it.
+      if (e.pointerType === 'touch') this.rubberAt = null;
+      this.events.onHistory?.();
+      if (this.renderer.canUndo) this.events.onStrokeEnd?.();
+      this.wake(false);
+      return;
+    }
+    this.engine.move(this.sample(e));
+    this.engine.end();
+    this.drawingPointer = null;
+    this.events.onHistory?.();
+    if (this.strokeHasSnapshot) this.events.onStrokeEnd?.();
+    if (e.pointerType !== 'touch') this.setHover(e);
+    this.wake(false);
+  };
+
+  onCancel = (p: PEvent) => {
+    const e = p.e;
+    this.touches.delete(e.pointerId);
+    if (this.touches.size < 2) this.pinch = null;
+    if (this.drawingPointer === e.pointerId) this.cancelStroke();
+  };
+
+  private cancelStroke() {
+    // A second finger arrived (pinch): take the stroke back.
+    if (!this.rubber) this.engine.cancel();
+    this.rubberAt = null;
+    this.drawingPointer = null;
+    if (this.strokeHasSnapshot) this.renderer.abandonStep(now());
+    this.changed();
+  }
+
+  // MARK: Frames
+
+  /** `full` when anything but the brush changed the picture. */
+  wake(full = true) {
+    if (full) this.needsFull = true;
+    this.lastActivity = now();
+    this.lastInput = this.lastActivity;
+    this.events.onWake?.();
+  }
+
+  /** True while ink is moving or wet, or input just arrived. */
+  get active() {
+    const t = now();
+    return !this.disposed && (this.engine.isActive || this.renderer.isWet || !!this.demo || t - this.lastActivity <= 0.4 || t - this.lastInput < 0.3 || this.needsFull);
+  }
+
+  /**
+   * Moves the ink on by a frame. Returns the parts of the screen (device px) that changed, or
+   * `full` for the whole sheet.
+   */
+  step(): { full: boolean; rects: IRect[] } {
+    const r = this.renderer;
+    const t = now();
+    const dt = this.lastFrame > 0 ? Math.min(0.1, t - this.lastFrame) : 1 / 60;
+    this.lastFrame = t;
+    if (r.width === 0 || this.disposed) return { full: false, rects: [] };
+
+    if (this.demo) {
+      this.demo.advance(this.engine, t);
+      this.lastActivity = t;
+      if (this.demo.isFinished) {
+        this.demo = null;
+        this.events.onHistory?.();
+      }
+    }
+    if (this.engine.isActive) this.engine.tick(dt, t);
+    const pending = this.engine.takeStamps();
+    r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
+    // Ink only drying wants no more than 30 steps of the simulation a second.
+    const busy = this.engine.isActive || !!this.demo || pending.contact.count > 0 || t - this.lastInput < 0.3;
+    if (busy || t - this.lastSim >= 1 / 31) {
+      r.simulate(this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt, t);
+      this.lastSim = t;
+    }
+
+    const full = this.needsFull;
+    this.needsFull = false;
+    const boxes: Box[] = [];
+    if (!full) {
+      // Between full redraws only the places that changed are shaded: under the brush, where
+      // ink is still wet, and under the shadow of the hovering tip.
+      if (pending.contact.count > 0 || pending.seep.count > 0) {
+        boxes.push({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
+      }
+      boxes.push(...r.retiredRects, ...this.rubbedBoxes);
+      // Drying is slow to the eye: 20 times a second is plenty.
+      if (t - this.lastDamp > 0.05) {
+        this.lastDamp = t;
+        boxes.push(...r.wetRects);
+      }
+      const h = r.hover;
+      if (h.some((v, i) => v !== this.drawnHover[i])) {
+        for (const x of [this.drawnHover, h]) {
+          if (x[3] <= 0) continue;
+          const cx = x[0] * r.width, cy = x[1] * r.height;
+          const reach = 0.15 * r.height + 4;
+          boxes.push({ x0: cx - reach, y0: cy - reach, x1: cx + reach, y1: cy + reach });
+        }
+      }
+    }
+    this.rubbedBoxes = [];
+    this.drawnHover = [...r.hover] as [number, number, number, number];
+    if (this.engine.isActive || r.isWet) this.lastActivity = t;
+
+    const d = this.dpr;
+    const sr = this.sheetRect;
+    const sx = (sr.w * d) / r.width, sy = (sr.h * d) / r.height;
+    const rects: IRect[] = [];
+    for (const b of boxes) {
+      const x0 = Math.floor(sr.x * d + b.x0 * sx) - 2, y0 = Math.floor(sr.y * d + b.y0 * sy) - 2;
+      const x1 = Math.ceil(sr.x * d + b.x1 * sx) + 2, y1 = Math.ceil(sr.y * d + b.y1 * sy) + 2;
+      if (x1 > x0 && y1 > y0) rects.push({ x0, y0, x1, y1 });
+    }
+    return { full, rects };
+  }
+
+  draw(scissor: IRect, viewW: number, viewH: number, dpr: number) {
+    const r = this.renderer;
+    if (r.width === 0) return;
+    const sr = this.sheetRect;
+    const gl = r.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    r.composite([sr.x * dpr, sr.y * dpr, sr.w * dpr, sr.h * dpr], viewW, viewH, true, true, [scissor]);
+  }
+}

@@ -1,0 +1,354 @@
+// Port of apps/ios/Hanmo/Ink/StrokeEngine.swift.
+//
+// The tuft is modelled as a root (under the hand) dragging a tip behind it on a leash whose
+// length grows with pressure and tilt. That single mechanism yields 藏锋/露锋 at the start of a
+// stroke, 中锋 when upright, 侧锋 when the pen is laid over, and the lag of the hairs in turns.
+import type { BrushState } from './brush';
+import { PAPERS, type PaperKind, type Vec2 } from './models';
+
+/** One reading of the pen (or a finger / mouse), already mapped into sheet pixels. */
+export interface BrushSample {
+  position: Vec2;
+  /** Normalised force 0…1. Ignored when `isPencil` is false. */
+  force: number;
+  /** Radians above the sheet: π/2 is upright. */
+  altitude: number;
+  /** Direction the back of the pen leans towards, in sheet space. */
+  azimuth: Vec2;
+  /** Seconds. */
+  time: number;
+  isPencil: boolean;
+}
+
+/**
+ * Floats per brush footprint; matches the instanced attributes of the stamp shaders:
+ * tipRoot(4) radii(4) pigment(4) misc(4) extra(4).
+ */
+export const STAMP_FLOATS = 20;
+
+/** A growable list of footprints, packed for upload. */
+export class StampList {
+  data = new Float32Array(STAMP_FLOATS * 64);
+  count = 0;
+
+  push(values: ArrayLike<number>) {
+    if ((this.count + 1) * STAMP_FLOATS > this.data.length) {
+      const next = new Float32Array(this.data.length * 2);
+      next.set(this.data);
+      this.data = next;
+    }
+    this.data.set(values, this.count * STAMP_FLOATS);
+    this.count++;
+  }
+
+  clear() {
+    this.count = 0;
+  }
+
+  get view() {
+    return this.data.subarray(0, this.count * STAMP_FLOATS);
+  }
+}
+
+export interface StampBatch {
+  contact: StampList;
+  seep: StampList;
+  min: Vec2;
+  max: Vec2;
+}
+
+const len = (x: number, y: number) => Math.hypot(x, y);
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+
+export class StrokeEngine {
+  paper: PaperKind = PAPERS[0];
+  pxPerCM = 36;
+  isActive = false;
+
+  private stamps = new StampList();
+  private seepStamps = new StampList();
+  private boundsMin: Vec2 = [Infinity, Infinity];
+  private boundsMax: Vec2 = [-Infinity, -Infinity];
+
+  private root: Vec2 = [0, 0];
+  private aim: Vec2 = [0, 0];
+  private tip: Vec2 = [0, 0];
+  private width = 1;
+  private press = 0;
+  private axis: Vec2 = [0, -1];
+  private travel: Vec2 = [0, 1];
+  private speed = 0;
+  private lastTime = 0;
+  private startTime = 0;
+  private distance = 0;
+  private seed = 0;
+  private isPencil = false;
+  private lastSample: BrushSample | null = null;
+  private scratch = new Float32Array(STAMP_FLOATS);
+
+  constructor(readonly brush: BrushState) {}
+
+  private get maxWidth() {
+    return Math.max(2, this.brush.maxWidthCM * this.pxPerCM);
+  }
+  private get softness() {
+    return this.brush.kind.softness;
+  }
+
+  /** Hands over what was laid down since the last call; the lists are reused next time. */
+  takeStamps(): StampBatch {
+    const out: StampBatch = {
+      contact: this.stamps,
+      seep: this.seepStamps,
+      min: [...this.boundsMin] as Vec2,
+      max: [...this.boundsMax] as Vec2,
+    };
+    // Swap in fresh lists so the caller can read the old ones.
+    this.stamps = this.spare[0];
+    this.seepStamps = this.spare[1];
+    this.stamps.clear();
+    this.seepStamps.clear();
+    this.spare = [out.contact, out.seep];
+    this.boundsMin = [Infinity, Infinity];
+    this.boundsMax = [-Infinity, -Infinity];
+    return out;
+  }
+  private spare: [StampList, StampList] = [new StampList(), new StampList()];
+
+  // MARK: Sensor mapping
+
+  private targetPress(s: BrushSample) {
+    if (s.isPencil) {
+      const k = this.brush.sensitivity;
+      const gain = 0.6 + 1.3 * k + 0.25 * this.softness;
+      return Math.min(1, Math.pow(Math.max(0, s.force) * gain, 1.9 - 0.7 * k));
+    }
+    // No force sensor: slower movement presses harder, and the stroke eases in.
+    const ease = Math.min(1, (s.time - this.startTime) / 0.14);
+    const p = 0.62 - 0.42 * Math.min(1, this.speed / (this.pxPerCM * 45));
+    return Math.max(0.1, p) * (0.25 + 0.75 * ease);
+  }
+
+  /** How far the pen is laid over: 0 at a normal writing angle, 1 when nearly flat. */
+  private tilt(s: BrushSample) {
+    if (!s.isPencil) return 0;
+    return clamp((Math.cos(s.altitude) - 0.55) / 0.4, 0, 1);
+  }
+
+  private footprintWidth(press: number, tilt: number) {
+    return this.maxWidth * (0.045 + 0.955 * press) * (1 + 0.6 * tilt);
+  }
+
+  // MARK: Stroke lifecycle
+
+  begin(s: BrushSample) {
+    this.isActive = true;
+    this.lastSample = { ...s };
+    this.isPencil = s.isPencil;
+    this.root = [...s.position];
+    this.aim = [...s.position];
+    this.tip = [...s.position];
+    this.lastTime = s.time;
+    this.startTime = s.time;
+    this.speed = 0;
+    this.distance = 0;
+    this.seed = Math.random();
+    this.press = this.targetPress(s) * 0.5;
+    this.width = this.footprintWidth(this.press, this.tilt(s));
+    const al = len(s.azimuth[0], s.azimuth[1]);
+    this.axis = al > 0.1 ? [s.azimuth[0] / al, s.azimuth[1] / al] : [0.5, 0.86];
+    this.deposit(this.root, this.tip, this.width, 0);
+  }
+
+  move(s: BrushSample) {
+    if (!this.isActive) return;
+    this.lastSample = { ...s, position: [...s.position] };
+    const dt = Math.min(0.05, Math.max(1 / 480, s.time - this.lastTime));
+    this.lastTime = s.time;
+
+    // Stabiliser: follow the hand through a low-pass filter.
+    const steady = this.brush.stabilizer * this.brush.stabilizer * 0.11;
+    if (steady > 0.0005) {
+      const k = 1 - Math.exp(-dt / steady);
+      this.aim = [this.aim[0] + (s.position[0] - this.aim[0]) * k, this.aim[1] + (s.position[1] - this.aim[1]) * k];
+    } else {
+      this.aim = [...s.position];
+    }
+    // Drag of the hairs on the paper: rough paper and soft brushes trail the hand more.
+    const tau = 0.004 + 0.03 * this.paper.friction * (0.5 + this.softness);
+    const kr = 1 - Math.exp(-dt / tau);
+    const newRoot: Vec2 = [this.root[0] + (this.aim[0] - this.root[0]) * kr, this.root[1] + (this.aim[1] - this.root[1]) * kr];
+
+    this.press += (this.targetPress(s) - this.press) * (1 - Math.exp(-dt / 0.028));
+    const tiltAmount = this.tilt(s);
+    const newWidth = this.footprintWidth(this.press, tiltAmount);
+    const leash = newWidth * (0.85 + 1.3 * tiltAmount) * (0.8 + 0.4 * this.softness);
+
+    // The tip is dragged behind the root…
+    let newTip: Vec2 = [...this.tip];
+    const bx = newTip[0] - newRoot[0], by = newTip[1] - newRoot[1];
+    const bl = len(bx, by);
+    if (bl > leash) newTip = [newRoot[0] + (bx / bl) * leash, newRoot[1] + (by / bl) * leash];
+    // …and a tilted brush lays its hairs out away from the handle.
+    const al = len(s.azimuth[0], s.azimuth[1]);
+    if (tiltAmount > 0.01 && al > 0.1) {
+      const rest: Vec2 = [newRoot[0] - (s.azimuth[0] / al) * leash, newRoot[1] - (s.azimuth[1] / al) * leash];
+      const k = tiltAmount * (1 - Math.exp(-dt / 0.05));
+      newTip = [newTip[0] + (rest[0] - newTip[0]) * k, newTip[1] + (rest[1] - newTip[1]) * k];
+    }
+
+    const sx = newRoot[0] - this.root[0], sy = newRoot[1] - this.root[1];
+    const segLength = len(sx, sy);
+    if (segLength > 0.25) {
+      this.travel = [sx / segLength, sy / segLength];
+      this.speed += (segLength / dt - this.speed) * 0.35;
+      const spacing = Math.max(0.75, Math.min(this.width, newWidth) * 0.09);
+      const count = Math.max(1, Math.ceil(segLength / spacing));
+      const stepLength = segLength / count;
+      for (let i = 1; i <= count; i++) {
+        const t = i / count;
+        const r: Vec2 = [this.root[0] + sx * t, this.root[1] + sy * t];
+        const tp: Vec2 = [this.tip[0] + (newTip[0] - this.tip[0]) * t, this.tip[1] + (newTip[1] - this.tip[1]) * t];
+        const w = this.width + (newWidth - this.width) * t;
+        this.distance += stepLength;
+        this.deposit(r, tp, w, stepLength);
+      }
+      this.root = newRoot;
+      this.tip = newTip;
+      this.width = newWidth;
+    } else {
+      // Barely moving: let pressure and tilt reshape the footprint in place.
+      this.tip = [newTip[0] + (this.root[0] - newRoot[0]), newTip[1] + (this.root[1] - newRoot[1])];
+      this.width = newWidth;
+      this.speed *= 0.9;
+      // Pressing down in place (顿笔) spreads the hairs over fresh paper.
+      this.deposit(this.root, this.tip, this.width, 0);
+    }
+  }
+
+  /**
+   * Called every frame while the brush rests on the sheet: ink keeps seeping out of a loaded
+   * brush, so lingering on absorbent paper grows a blot.
+   */
+  tick(dt: number, now: number) {
+    if (!this.isActive) return;
+    // Input events stop when the hand stops, but the hairs keep catching up with it.
+    if (this.lastSample && now - this.lastTime > 0.02) {
+      this.move({ ...this.lastSample, time: now });
+    }
+    if (this.brush.load <= 0.04) return;
+    const absorb = this.paper.absorbency;
+    const still = Math.max(0, 1 - this.speed / (this.pxPerCM * 6));
+    if (still <= 0.01) return;
+    const rate = dt * still * this.brush.load;
+    this.seep(this.root, this.tip, this.width, rate * (0.6 + 1.2 * absorb), rate * (0.5 + 3.0 * absorb));
+    this.consume(this.width * this.width * rate * 1.5);
+    this.speed *= 0.8;
+  }
+
+  end() {
+    if (!this.isActive) return;
+    // The stabiliser runs behind the hand: let the line arrive where the pen left.
+    const held = this.lastSample;
+    if (held && this.isPencil && len(this.aim[0] - held.position[0], this.aim[1] - held.position[1]) > 1.5) {
+      const h = { ...held };
+      for (let i = 0; i < 10 && len(this.aim[0] - h.position[0], this.aim[1] - h.position[1]) > 0.75; i++) {
+        h.time = this.lastTime + 1 / 120;
+        // Lifting off: the pressure is on its way to nothing.
+        h.force *= 0.8;
+        this.move(h);
+      }
+    }
+    // A finger cannot ease off pressure, so finish the stroke with a short taper.
+    if (!this.isPencil && this.speed > this.pxPerCM * 2) {
+      let w = this.width;
+      const r: Vec2 = [...this.root];
+      let tp: Vec2 = [...this.tip];
+      for (let i = 0; i < 8; i++) {
+        const stepLength = w * 0.14;
+        r[0] += this.travel[0] * stepLength;
+        r[1] += this.travel[1] * stepLength;
+        w *= 0.74;
+        const bx = tp[0] - r[0], by = tp[1] - r[1];
+        const bl = len(bx, by);
+        const leash = w * 0.85;
+        if (bl > leash) tp = [r[0] + (bx / bl) * leash, r[1] + (by / bl) * leash];
+        this.distance += stepLength;
+        this.deposit([...r], tp, w, stepLength);
+      }
+    }
+    this.isActive = false;
+  }
+
+  cancel() {
+    this.isActive = false;
+    this.takeStamps();
+  }
+
+  // MARK: Deposition
+
+  private get speedN() {
+    return Math.min(1.5, this.speed / (this.pxPerCM * 60));
+  }
+
+  /** 0 = every hair wet, 1 = only the wettest hairs still leave their tracks. */
+  private get currentDryness() {
+    const load = this.brush.load;
+    const empty = clamp((0.5 - load) / 0.5, 0, 1);
+    const base = 0.78 * Math.pow(empty, 1.4);
+    const hurry = this.speedN * (0.1 + 0.3 * empty);
+    const last = 0.35 * (1 - Math.min(1, load / 0.04));
+    return Math.min(1.35, Math.max(0, base + hurry + (this.paper.grain - 0.5) * 0.2 + last));
+  }
+
+  private deposit(r: Vec2, tp: Vec2, w: number, stepLength: number) {
+    const load = this.brush.load;
+    if (load <= 0.003) return;
+    const absorb = this.paper.absorbency;
+    const pg = this.brush.pigment;
+    const thin = Math.min(1.35, Math.max(0.9, 1.35 - 0.15 * Math.max(pg[0], pg[1], pg[2])));
+    // The tone holds while there is ink to spare, then greys a little as the hairs dry out.
+    const pigment = 2.6 * (0.55 + 0.45 * Math.min(1, load / 0.3));
+    // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
+    const water = ((0.06 + 1.4 * load * load + 3.2 * Math.max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin) / (1 + 0.5 * this.speedN);
+    this.instance(r, tp, w, pigment, water, false);
+    this.stamps.push(this.scratch);
+    // A dry brush only touches here and there, so it gives up its last ink slowly.
+    const touching = Math.max(0.2, 1 - 0.8 * this.currentDryness);
+    this.consume(stepLength * w * (0.45 + 1.1 * load) * touching);
+  }
+
+  private consume(area: number) {
+    const reservoir = 22 * this.maxWidth * this.maxWidth * this.brush.kind.capacity;
+    this.brush.load = Math.max(0, this.brush.load - area / reservoir);
+  }
+
+  private seep(r: Vec2, tp: Vec2, w: number, pigment: number, water: number) {
+    if (this.brush.load <= 0.003) return;
+    this.instance(r, tp, w, pigment, water, true);
+    this.seepStamps.push(this.scratch);
+  }
+
+  private instance(r: Vec2, tp: Vec2, w: number, pigment: number, water: number, seep: boolean) {
+    const dryness = this.currentDryness;
+    const rootRadius = Math.max(0.6, w * 0.5);
+    const tipRadius = Math.max(0.4, w * 0.11);
+    const dx = r[0] - tp[0], dy = r[1] - tp[1];
+    const dl = len(dx, dy);
+    if (dl > 0.5) this.axis = [dx / dl, dy / dl];
+    const pg = this.brush.pigment;
+    const pad = rootRadius + 4;
+    // Edge raggedness grows as the hairs dry, in proportion to how rough the paper is.
+    const rough = Math.min(1.2, this.paper.grain * (0.12 + 1.7 * dryness));
+    this.boundsMin = [Math.min(this.boundsMin[0], r[0] - pad, tp[0] - pad), Math.min(this.boundsMin[1], r[1] - pad, tp[1] - pad)];
+    this.boundsMax = [Math.max(this.boundsMax[0], r[0] + pad, tp[0] + pad), Math.max(this.boundsMax[1], r[1] + pad, tp[1] + pad)];
+    const s = this.scratch;
+    s[0] = tp[0]; s[1] = tp[1]; s[2] = r[0]; s[3] = r[1];
+    s[4] = tipRadius; s[5] = rootRadius; s[6] = seep ? 0 : dryness; s[7] = this.distance;
+    s[8] = pg[0] * pigment; s[9] = pg[1] * pigment; s[10] = pg[2] * pigment; s[11] = water;
+    // A seeping brush soaks in everywhere, with no bristle gaps.
+    s[12] = seep ? 0 : rough; s[13] = this.seed; s[14] = this.axis[0]; s[15] = this.axis[1];
+    s[16] = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36);
+    s[17] = 0; s[18] = 0; s[19] = 0;
+  }
+}

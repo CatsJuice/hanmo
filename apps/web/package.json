@@ -1,0 +1,21 @@
+{
+  "name": "@hanmo/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "翰墨 in the browser: the brush calligraphy desk on WebGL2",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@hanmo/core": "workspace:*",
+    "@hanmo/render": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}

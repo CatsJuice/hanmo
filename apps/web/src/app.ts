@@ -1,0 +1,272 @@
+// Port of RootView in apps/ios/Hanmo/App/HanmoApp.swift: the gallery, with the desk opened over
+// it; the sheet flies between its thumbnail and its place on the desk. Everything is drawn into
+// one WebGL canvas.
+import { defaultGuide, findPaper, PAPER_SIZES, type Artwork } from '@hanmo/core';
+import { DeskScreen } from './desk/desk';
+import { GalleryScreen, type Shade } from './gallery/gallery';
+import { Compositor, type Rect } from './gfx/compositor';
+import type { Sprite } from './gfx/sprites';
+import { UI } from './gfx/ui';
+import { onPrefsChange } from './prefs';
+import { store } from './store';
+
+interface Flight {
+  kind: 'open' | 'close';
+  work: Artwork;
+  start: number;
+  /** The screen as it was, fading out over the new one. */
+  snap: { tex: WebGLTexture; id: number };
+  /** The screen with the sheet still on it, to cut the flying sheet from (closing). */
+  sheet?: { tex: WebGLTexture; id: number };
+  from: Rect;
+  /** What flies: a thumbnail, part of the snapshot, or a plain sheet of the paper's colour. */
+  sprite: Sprite | null;
+  uv: [number, number, number, number] | null;
+  tint: [number, number, number];
+  /** The shadow under the sheet where it set off. */
+  shade: Shade;
+  /** When the sheet reached the desk and the desk was ready. */
+  landed: number;
+}
+
+/** `?slow` stretches the transitions tenfold, to look at them frame by frame. */
+const SLOW = new URLSearchParams(location.search).has('slow') ? 10 : 1;
+const FLY = 0.46 * SLOW;
+const FADE = 0.3 * SLOW;
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const lerpRect = (a: Rect, b: Rect, t: number): Rect => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t) });
+
+/** The paper shader's shadow round the sheet on the desk (see shaders/paper.ts), as a drop shadow. */
+function deskShade(r: Rect): Shade {
+  const lift = r.h * 0.006 + 3 / Math.min(2, devicePixelRatio || 1);
+  return { dy: 0.3 * lift, blur: lift, a: 0.18, radius: 0 };
+}
+
+function centreRect(work: Artwork, fraction: number, W: number, H: number): Rect {
+  const aspect = work.widthCM / work.heightCM;
+  const w = Math.min(W, H) * fraction;
+  return { x: W / 2 - w / 2, y: H / 2 - w / aspect / 2, w, h: w / aspect };
+}
+
+export class App {
+  readonly gfx: Compositor;
+  readonly ui: UI;
+  private gallery: GalleryScreen;
+  private desk: DeskScreen | null = null;
+  private flight: Flight | null = null;
+  private raf = 0;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.gfx = new Compositor(canvas);
+    this.ui = new UI(this.gfx);
+    this.ui.onInvalidate = this.invalidate;
+    this.gallery = new GalleryScreen({ invalidate: this.invalidate, open: (w, from) => this.open(w, from) });
+    store.subscribe(this.invalidate);
+    onPrefsChange(() => {
+      this.gfx.redrawAll();
+      this.invalidate();
+    });
+    this.listen();
+    addEventListener('resize', this.invalidate);
+    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    canvas.addEventListener('webglcontextrestored', () => location.reload());
+
+    // `?desk` opens (or creates) a sheet straight away, `?demo` also writes the reference strokes.
+    const q = new URLSearchParams(location.search);
+    void store.ready.then(() => {
+      if (q.has('desk') || q.has('demo')) {
+        const work = store.works[0] ?? store.create('试笔', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
+        this.showDesk(work);
+      }
+      this.invalidate();
+    });
+    this.invalidate();
+  }
+
+  invalidate = () => {
+    if (!this.raf) this.raf = requestAnimationFrame(this.frame);
+  };
+
+  // MARK: Frames
+
+  private frame = (now: number) => {
+    this.raf = 0;
+    this.render(now / 1000);
+    const desk = this.desk;
+    if (this.ui.wantsFrame || this.flight || (desk && desk.active)) this.invalidate();
+  };
+
+  private render(t: number) {
+    const ui = this.ui, gfx = this.gfx;
+    const W = innerWidth, H = innerHeight;
+    gfx.resize(W, H, Math.min(2, devicePixelRatio || 1));
+    this.desk?.step();
+    ui.begin(t, W, H);
+    this.land(t);
+    if (this.desk) this.desk.build(ui);
+    else this.gallery.build(ui);
+    this.buildFlight(ui, t);
+    ui.end();
+    gfx.render(ui.ops);
+  }
+
+  /** Where it lands, the flying sheet waits for what it turns into (the paper on the desk, or the
+   *  card's new thumbnail). Decided before the screens are built, so that what it turns into is
+   *  drawn under it, shadow and all, in the very frame the flying sheet lets go of its own. */
+  private land(t: number) {
+    const f = this.flight;
+    if (!f || f.landed || t - f.start < FLY) return;
+    const ready = f.kind === 'open' ? this.desk?.loaded ?? true : this.gallery.thumbReady(f.work) || t - f.start > FLY + 1.5;
+    if (!ready) return;
+    f.landed = t;
+    if (f.kind === 'open' && this.desk) this.desk.showSheet = true;
+    else this.gallery.hidden = null;
+  }
+
+  private buildFlight(ui: UI, t: number) {
+    const f = this.flight;
+    if (!f) return;
+    const W = ui.width, H = ui.height;
+    const age = t - f.start;
+    // The old screen fades away.
+    const fade = 1 - Math.min(1, age / FADE);
+    if (fade > 0) ui.op({ kind: 'texture', key: 'flight.snap', rect: { x: 0, y: 0, w: W, h: H }, tex: f.snap.tex, texID: f.snap.id, style: { uv: [0, 1, 1, 0], opacity: ease(fade) } });
+
+    let to: Rect | null;
+    if (f.kind === 'open') to = this.desk ? this.desk.sheetRect(W, H) : null;
+    else to = this.gallery.thumbRects.get(f.work.id) ?? null;
+    to ??= centreRect(f.work, f.kind === 'open' ? 0.7 : 0.2, W, H);
+    const p = ease(Math.min(1, age / FLY));
+    const r = lerpRect(f.from, to, p);
+
+    // Once landed (see `land`), the sheet melts into what now lies under it.
+    const opacity = f.landed ? 1 - Math.min(1, (t - f.landed) / ((f.kind === 'open' ? 0.22 : 0.16) * SLOW)) : 1;
+    if (opacity <= 0) {
+      this.flight = null;
+      this.gallery.hidden = null;
+      if (this.desk) this.desk.showSheet = true;
+      ui.wantsFrame = true;
+      return;
+    }
+    // The shadow turns from the one the sheet cast where it left into the one it casts where it
+    // lands, lifting off the page in between. Once landed, the sheet below casts its own.
+    const end = f.kind === 'open' ? deskShade(to) : this.gallery.restingShade();
+    const lift = Math.sin(Math.PI * p);
+    const radius = lerp(f.shade.radius, end.radius, p);
+    if (!f.landed) {
+      const sh = { dy: lerp(f.shade.dy, end.dy, p) + 10 * lift, blur: lerp(f.shade.blur, end.blur, p) + 14 * lift, a: lerp(f.shade.a, end.a, p) + 0.08 * lift };
+      ui.rect('flight.shadow', r, radius, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: sh.dy, blur: sh.blur, color: [0, 0, 0, sh.a] } });
+    }
+    if (f.uv && f.sheet) ui.op({ kind: 'texture', key: 'flight.sheet', rect: r, tex: f.sheet.tex, texID: f.sheet.id, style: { uv: f.uv, opacity, radius } });
+    else if (f.sprite) ui.spriteIn('flight.sheet', f.sprite, r, { opacity, radius });
+    else ui.rect('flight.sheet', r, radius, { fill: [...f.tint, 1], opacity });
+    ui.wantsFrame = true;
+  }
+
+  // MARK: Moving between the gallery and the desk
+
+  private showDesk(work: Artwork) {
+    const desk = new DeskScreen(this.gfx, work, { invalidate: this.invalidate, close: (w) => this.close(w) });
+    this.desk = desk;
+    this.ui.blur();
+    void desk.load().catch((e) => {
+      desk.error = String(e?.message ?? e);
+      this.invalidate();
+    });
+    this.invalidate();
+  }
+
+  private open(work: Artwork, from: Rect | null) {
+    if (this.desk || this.flight) return;
+    const ui = this.ui;
+    const W = innerWidth, H = innerHeight;
+    // Draw the gallery once more without the card, and keep that picture to fade out.
+    this.gallery.hidden = work.id;
+    const sprite = this.gallery.thumbSprite(ui, work);
+    const shade = this.gallery.thumbShades.get(work.id) ?? this.gallery.restingShade();
+    this.render(performance.now() / 1000);
+    const snap = this.gfx.snapshot();
+    const t = findPaper(work.paperID).tint;
+    this.showDesk(work);
+    this.desk!.showSheet = false;
+    this.flight = { kind: 'open', work, start: performance.now() / 1000, snap, from: from ?? centreRect(work, 0.2, W, H), sprite, uv: null, tint: [t.r, t.g, t.b], shade, landed: 0 };
+    this.invalidate();
+  }
+
+  private close(work: Artwork) {
+    const desk = this.desk;
+    if (!desk || this.flight) return;
+    const W = innerWidth, H = innerHeight;
+    // The desk as it is now, to cut the sheet out of and fly it back; then the desk without the
+    // sheet (or its shadow) to fade away, so the sheet is not left behind on it.
+    this.render(performance.now() / 1000);
+    const sheet = this.gfx.snapshot(1);
+    desk.showSheet = false;
+    this.render(performance.now() / 1000);
+    const snap = this.gfx.snapshot();
+    const from = desk.paper.ready ? desk.paper.sheetRect : centreRect(work, 0.7, W, H);
+    const uv: [number, number, number, number] = [from.x / W, 1 - from.y / H, (from.x + from.w) / W, 1 - (from.y + from.h) / H];
+    desk.dispose();
+    this.desk = null;
+    this.ui.blur();
+    this.gfx.redrawAll();
+    const t = findPaper(work.paperID).tint;
+    this.gallery.hidden = work.id;
+    this.flight = { kind: 'close', work, start: performance.now() / 1000, snap, sheet, from, sprite: null, uv, tint: [t.r, t.g, t.b], shade: deskShade(from), landed: 0 };
+    this.invalidate();
+  }
+
+  // MARK: Input
+
+  private listen() {
+    const c = this.canvas, ui = this.ui;
+    const blocked = () => !!this.flight;
+    c.addEventListener('pointerdown', (e) => {
+      if (blocked()) return;
+      c.setPointerCapture(e.pointerId);
+      ui.pointerDown(e);
+      this.invalidate();
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (blocked()) return;
+      ui.pointerMove(e);
+    });
+    c.addEventListener('pointerup', (e) => {
+      ui.pointerUp(e);
+      this.invalidate();
+    });
+    c.addEventListener('pointercancel', (e) => {
+      ui.pointerUp(e, true);
+      this.invalidate();
+    });
+    c.addEventListener('pointerleave', (e) => ui.pointerLeave(e));
+    c.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        if (!blocked()) ui.wheel(e);
+      },
+      { passive: false },
+    );
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    addEventListener('keydown', (e) => {
+      if (ui.focus) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z' && this.desk) {
+        e.preventDefault();
+        if (e.shiftKey) this.desk.redo();
+        else this.desk.undo();
+        this.invalidate();
+      } else if (mod && e.key.toLowerCase() === 'y' && this.desk) {
+        e.preventDefault();
+        this.desk.redo();
+        this.invalidate();
+      } else if (e.key === 'Escape') {
+        if (this.desk) this.desk.escape();
+        else this.gallery.escape();
+        this.invalidate();
+      }
+    });
+  }
+}

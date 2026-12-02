@@ -13,5 +13,5 @@ MASK=$B/inkmask.png
 rsvg-convert -w 2048 "${MASK%.png}.svg" -o "$MASK"
 swiftc -O render.swift -o "$B/render"
 "$B/render" "$B/paper.png" "$MASK" "$B/render-$SHAPE.png" 2048 "$SHAPE"
-magick "$B/render-$SHAPE.png" -resize 1024x1024 -alpha off ../../Hanmo/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+magick "$B/render-$SHAPE.png" -resize 1024x1024 -alpha off ../../apps/ios/Hanmo/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 echo "AppIcon.png 已更新（$SHAPE）"

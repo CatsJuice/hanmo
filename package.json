@@ -1,0 +1,16 @@
+{
+  "name": "hanmo",
+  "private": true,
+  "packageManager": "pnpm@10.12.4",
+  "scripts": {
+    "dev": "pnpm --filter @hanmo/web dev",
+    "build": "pnpm --filter @hanmo/web build",
+    "preview": "pnpm --filter @hanmo/web preview",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "ios:generate": "cd apps/ios && xcodegen generate"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}

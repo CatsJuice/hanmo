@@ -1,0 +1,413 @@
+// GLSL ES 3.0 port of apps/ios/Hanmo/Shaders/Paper.metal.
+//
+//   wet   (RGBA16F)  rgb = mobile pigment (absorbance), a = water
+//   dry   (RGBA16F)  rgb = pigment fixed in the fibres (absorbance)
+//   paper (RGBA8)    r = permeability / 1.5, g = surface grain, b = visible fibre, a = gold flecks
+//
+// Colour on screen is `paper * exp(-(dry + wet))`, so overlapping washes darken the way real ink does.
+import { NOISE_GLSL } from '../gl';
+
+const HEAD = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+${NOISE_GLSL}
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+`;
+
+const FBM = /* glsl */ `
+float fbm(vec2 p) {
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 5; i++) {
+    s += a * vnoise(p);
+    p = p * 2.03 + 17.7;
+    a *= 0.5;
+  }
+  return s / 0.96875;
+}
+`;
+
+// MARK: Paper structure
+
+export const PAPERGEN_FS = HEAD + FBM + /* glsl */ `
+uniform vec4 uA; // seed, fibre amount, feature scale (px), flecks
+out vec4 outColor;
+void main() {
+  vec2 p = gl_FragCoord.xy;
+  float seed = uA.x, fibre = uA.y, s = uA.z;
+  float cloud = fbm(p / (s * 16.0) + seed);
+  float fine = fbm(p / (s * 2.4) + seed * 3.1);
+  float tooth = vnoise(p / (s * 0.8) + seed * 7.0);
+  float fib = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float ang = seed + float(i) * 0.83;
+    vec2 d = vec2(cos(ang), sin(ang));
+    vec2 q = vec2(dot(p, d) / (s * 26.0), dot(p, vec2(-d.y, d.x)) / (s * 1.1));
+    fib = max(fib, pow(vnoise(q + float(i) * 37.0), 7.0));
+  }
+  // Dense patches of pulp hold ink back; long fibres wick it along their length.
+  float pulp = 0.45 * cloud + 0.35 * fine + 0.2 * tooth;
+  float perm = clamp(0.2 + 2.3 * pulp * pulp + 0.9 * fib * fibre, 0.12, 1.5);
+  float grain = saturate(0.5 * fine + 0.35 * tooth + 0.35 * fib * fibre);
+  float fleck = 0.0;
+  if (uA.w > 0.0) {
+    float cs = s * 11.0;
+    vec2 cell = floor(p / cs);
+    float h = hash21(cell + seed);
+    vec2 c = (cell + 0.25 + 0.5 * vec2(hash21(cell + 3.0), hash21(cell + 9.0))) * cs;
+    vec2 d = (p - c) / cs;
+    float ang = h * 40.0;
+    d = vec2(d.x * cos(ang) - d.y * sin(ang), d.x * sin(ang) + d.y * cos(ang));
+    float rad = 0.05 + 0.16 * hash21(cell + 21.0);
+    float shape = max(abs(d.x), abs(d.y) * 1.6) + 0.08 * vnoise(p / (s * 0.9));
+    fleck = h > 0.9 ? 1.0 - smoothstep(rad * 0.75, rad, shape) : 0.0;
+  }
+  outColor = vec4(perm / 1.5, grain, fib, fleck);
+}`;
+
+// MARK: Brush footprint
+
+/** Instanced quad around one footprint; the footprint is handed to the fragment stage flat. */
+export const STAMP_VS = /* glsl */ `#version 300 es
+precision highp float;
+layout(location = 0) in vec4 aTipRoot; // tip.xy, root.xy (sim px)
+layout(location = 1) in vec4 aRadii;   // tip radius, root radius, dryness, distance along stroke
+layout(location = 2) in vec4 aPigment; // rgb pigment, a water
+layout(location = 3) in vec4 aMisc;    // edge raggedness, bristle seed, axis.xy
+layout(location = 4) in vec4 aExtra;   // how far a wet edge feathers into the paper (px)
+layout(location = 5) in vec2 aCorner;  // per vertex: 0/1 corners of the quad
+uniform vec2 uSimSize;
+flat out vec4 sTipRoot;
+flat out vec4 sRadii;
+flat out vec4 sPigment;
+flat out vec4 sMisc;
+flat out vec4 sExtra;
+void main() {
+  vec2 lo = min(aTipRoot.xy - aRadii.x, aTipRoot.zw - aRadii.y) - 3.0 - aExtra.x;
+  vec2 hi = max(aTipRoot.xy + aRadii.x, aTipRoot.zw + aRadii.y) + 3.0 + aExtra.x;
+  vec2 px = mix(lo, hi, aCorner);
+  sTipRoot = aTipRoot; sRadii = aRadii; sPigment = aPigment; sMisc = aMisc; sExtra = aExtra;
+  gl_Position = vec4(px / uSimSize * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const STAMP_CONTACT = /* glsl */ `
+flat in vec4 sTipRoot;
+flat in vec4 sRadii;
+flat in vec4 sPigment;
+flat in vec4 sMisc;
+flat in vec4 sExtra;
+
+// Teardrop: a capsule whose two ends have different radii (after Inigo Quilez).
+float teardrop(vec2 p, vec2 a, vec2 b, float ra, float rb) {
+  vec2 ba = b - a;
+  float h = length(ba);
+  if (h <= abs(rb - ra) + 1e-3) return rb >= ra ? length(p - b) - rb : length(p - a) - ra;
+  vec2 ax = ba / h;
+  vec2 q = vec2(abs(dot(p - a, vec2(-ax.y, ax.x))), dot(p - a, ax));
+  float bb = (ra - rb) / h;
+  float aa = sqrt(1.0 - bb * bb);
+  float k = dot(q, vec2(-bb, aa));
+  if (k < 0.0) return length(q) - ra;
+  if (k > aa * h) return length(q - vec2(0.0, h)) - rb;
+  return dot(q, vec2(aa, bb)) - ra;
+}
+
+vec4 paperAt(sampler2D paper, vec2 p) {
+  ivec2 sz = textureSize(paper, 0);
+  return texelFetch(paper, clamp(ivec2(p), ivec2(0), sz - 1), 0);
+}
+
+// How much of the footprint actually touches the paper at this pixel. p is in sim px.
+float stampContact(vec2 p, vec4 pt, float edge) {
+  float d = teardrop(p, sTipRoot.xy, sTipRoot.zw, sRadii.x, sRadii.y);
+  float grain = pt.g;
+  float feather = sExtra.x;
+  float cov = 1.0 - smoothstep(-edge - feather * 0.35, edge + feather, d + sMisc.x * ((grain - 0.5) * 4.0 + (pt.r - 0.4) * 3.0));
+
+  // Bristles: each hair carries its own amount of ink; tracks stay coherent along the stroke.
+  vec2 axis = sMisc.zw;
+  float lat = dot(p - sTipRoot.zw, vec2(-axis.y, axis.x)) / max(sRadii.y, 0.5);
+  float hairs = 7.0 + sRadii.y * 0.5;
+  float along = sRadii.w + dot(p - sTipRoot.zw, axis);
+  float bn = vnoise(vec2(lat * hairs + sMisc.y * 31.0, along * 0.006));
+  float bfine = vnoise(vec2(lat * hairs * 3.3 + sMisc.y * 11.0, along * 0.02));
+  float carry = 0.6 * bn + 0.4 * bfine;
+
+  float dry = sRadii.z;
+  float t = 0.24 + 0.4 * dry - 0.55 * (1.0 - smoothstep(0.0, 0.12, dry));
+  float soft = 0.035 + 0.03 * saturate(dry);
+  float hairShare = 0.62 + 0.2 * saturate(dry);
+  float mask = smoothstep(t - soft, t + soft, hairShare * carry + (1.0 - hairShare) * grain);
+  return cov * mask;
+}
+`;
+
+/** The stroke in progress, max-blended so one stroke never builds on itself. */
+export const STAMP_LAYER_FS = HEAD + STAMP_CONTACT + /* glsl */ `
+uniform sampler2D uPaper;
+out vec4 outColor;
+void main() {
+  vec2 p = gl_FragCoord.xy;
+  outColor = sPigment * stampContact(p, paperAt(uPaper, p), 0.8);
+}`;
+
+/** The same footprint at display resolution: the pigment that fixes where the hairs touch. */
+export const STAMP_FINE_FS = HEAD + STAMP_CONTACT + /* glsl */ `
+uniform sampler2D uPaper;
+uniform vec4 uA; // fine px per sim px, share of the pigment that fixes where it lands, sim size
+out vec4 outColor;
+void main() {
+  vec2 p = gl_FragCoord.xy / uA.x;
+  vec4 pt = texture(uPaper, p / uA.zw);
+  pt.g = mix(pt.g, vnoise(p * 2.9 + 41.0), 0.3);
+  float c = stampContact(p, pt, 0.8 / uA.x);
+  outColor = vec4(sPigment.rgb * uA.y * c, c);
+}`;
+
+/** Ink seeping out of a resting brush: adds up over time. */
+export const STAMP_SEEP_FS = HEAD + STAMP_CONTACT + /* glsl */ `
+uniform sampler2D uPaper;
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+void main() {
+  vec2 p = gl_FragCoord.xy;
+  float a = stampContact(p, paperAt(uPaper, p), 0.8);
+  outWet = vec4(sPigment.rgb * 0.2, sPigment.a) * a;
+  outDry = vec4(sPigment.rgb * 0.8, 0.0) * a;
+}`;
+
+// Rubbing out. The target is blended as `dst * (1 - alpha)`, so the alpha returned is how much
+// of the ink goes: a stretch of the rubber's path (a capsule), or everything inside the scissor
+// rectangle for a whole cell.
+const ERASE_HEAD = /* glsl */ `#version 300 es
+precision highp float;
+uniform vec4 uSeg;  // path a.xy, b.xy in target pixels
+uniform vec4 uP;    // radius, feather, 0 path / 1 everything
+float eraseMask(vec2 q) {
+  if (uP.z > 0.5) return 1.0;
+  vec2 ab = uSeg.zw - uSeg.xy;
+  float t = clamp(dot(q - uSeg.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  float d = length(q - (uSeg.xy + ab * t));
+  return 1.0 - smoothstep(uP.x - uP.y, uP.x, d);
+}
+`;
+
+/** Rubs out of the wet and dry layers together. */
+export const ERASE_FS = /* glsl */ `${ERASE_HEAD}
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+void main() {
+  float m = eraseMask(gl_FragCoord.xy);
+  outWet = vec4(0.0, 0.0, 0.0, m);
+  outDry = outWet;
+}`;
+
+/** Rubs out of the detail layer. */
+export const ERASE_FINE_FS = /* glsl */ `${ERASE_HEAD}
+out vec4 outColor;
+void main() { outColor = vec4(0.0, 0.0, 0.0, eraseMask(gl_FragCoord.xy)); }`;
+
+/** Plain copy, used to fold a finished stroke into the sheet and to rescale saved detail. */
+export const COPY_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uSrc;
+out vec4 outColor;
+void main() { outColor = texture(uSrc, vUV); }`;
+
+/** Moves what the stroke layer gained this frame onto the sheet. */
+export const TRANSFER_FS = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uLayer;
+uniform sampler2D uDone;
+uniform vec4 uA; // x fixes in the sim's dry layer, y stays mobile
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 d = max(texelFetch(uLayer, p, 0) - texelFetch(uDone, p, 0), vec4(0.0));
+  outWet = vec4(d.rgb * uA.y, d.a);
+  outDry = vec4(d.rgb * uA.x, 0.0);
+}`;
+
+// MARK: Capillary flow, evaporation, fixing
+
+export const STEP_FS = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uWet;
+uniform sampler2D uDry;
+uniform sampler2D uPaper;
+uniform vec4 uA; // diffusion, pigment mobility, fibre capacity, evaporation per step
+uniform vec4 uB; // fixing per step, settle everything (0/1), max water, unused
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 hi = textureSize(uWet, 0) - 1;
+  vec4 c = texelFetch(uWet, p, 0);
+  vec4 dr = texelFetch(uDry, p, 0);
+  float permC = texelFetch(uPaper, p, 0).r * 1.5;
+  float K = uA.x, mob = uA.y, cap = uA.z;
+  float wc = c.a;
+  vec3 concC = c.rgb / max(wc, 1e-3);
+  float exC = max(0.0, wc - cap);
+  // Saturated fibres conduct far better than damp ones: a compact, ragged wet front.
+  float gC = min(0.15 + exC * 2.0, 1.3);
+  ivec2 offs[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+                           ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+  float dW = 0.0;
+  vec3 dP = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    ivec2 q = clamp(p + offs[i], ivec2(0), hi);
+    vec4 n = texelFetch(uWet, q, 0);
+    float permN = texelFetch(uPaper, q, 0).r * 1.5;
+    float k = K * (i < 4 ? 1.0 : 0.5) * 0.5 * (permC + permN);
+    // Only water beyond what the fibres can hold moves, and only downhill.
+    float exN = max(0.0, n.a - cap);
+    float fin = k * min(0.15 + exN * 2.0, 1.3) * min(exN, max(0.0, n.a - wc));
+    float fout = k * gC * min(exC, max(0.0, wc - n.a));
+    dW += fin - fout;
+    // Pigment only travels with a strong flow; the thin water at the front runs ahead clear.
+    dP += mob * (fin * smoothstep(0.0, 0.1, exN) * n.rgb / max(n.a, 1e-3)
+                 - fout * smoothstep(0.0, 0.1, exC) * concC);
+  }
+  float w = max(0.0, wc + dW);
+  vec3 pg = max(vec3(0.0), c.rgb + dP);
+  w = max(0.0, w - uA.w * (0.7 + 0.3 * permC));
+  float f = saturate(uB.x + (1.0 - smoothstep(0.0, 0.05, w)) + uB.y);
+  if (uB.y > 0.5) w = 0.0;
+  outDry = vec4(dr.rgb + pg * f, dr.a);
+  outWet = vec4(pg * (1.0 - f), min(w, uB.z));
+}`;
+
+// MARK: Presenting the sheet
+
+export const COMPOSITE_FS = HEAD + /* glsl */ `
+uniform sampler2D uWet;
+uniform sampler2D uDry;
+uniform sampler2D uPaperT;
+uniform sampler2D uFine;
+uniform sampler2D uStroke;
+uniform vec4 uRect;       // sheet origin.xy, size.xy in target px (y down)
+uniform vec4 uTint;       // paper rgb, fibre visibility
+uniform vec4 uGuide;      // style, rows, cols, margin
+uniform vec4 uGuideColor; // rgb, alpha
+uniform vec4 uHover;      // uv.xy, height 0…1, strength
+uniform vec4 uMisc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
+uniform float uViewH;     // target height in px, to turn gl_FragCoord.y downwards
+out vec4 outColor;
+
+float lineMask(float dist, float halfWidth) {
+  return 1.0 - smoothstep(halfWidth - 0.6, halfWidth + 0.6, dist);
+}
+
+void main() {
+  vec2 fp = vec2(gl_FragCoord.x, uViewH - gl_FragCoord.y);
+  vec2 uv = (fp - uRect.xy) / uRect.zw;
+
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    if (uMisc.y < 0.5 || uMisc.y > 1.5) { outColor = vec4(0.0); return; }
+    float lift = uRect.w * 0.006 + 3.0;
+    vec2 q = fp - vec2(0.0, lift * 0.3);
+    vec2 dd = max(max(uRect.xy - q, q - (uRect.xy + uRect.zw)), vec2(0.0));
+    float away = length(dd);
+    float fade = 1.0 - smoothstep(0.0, 1.0, away / (lift * 2.3));
+    float a = 0.09 * fade * fade * fade;
+    outColor = vec4(0.0, 0.0, 0.0, a);
+    return;
+  }
+
+  vec4 pt = texture(uPaperT, uv);
+  vec4 wet = texture(uWet, uv);
+  vec3 dry = texture(uDry, uv).rgb;
+
+  // Without the paper, the ink is worked out over white and the white is taken back out below.
+  bool bare = uMisc.y > 1.5;
+  vec3 col = bare ? vec3(1.0) : uTint.rgb;
+  if (!bare) {
+    col *= 1.0 - uTint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
+    col = mix(col, vec3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * uMisc.x);
+  }
+
+  // Printed guides sit under the ink.
+  float style = uGuide.x * uMisc.w;
+  if (style > 0.5) {
+    float rows = uGuide.y, cols = uGuide.z;
+    vec2 sizePx = uRect.zw;
+    float m = uGuide.w * min(sizePx.x, sizePx.y);
+    vec2 inner = sizePx - 2.0 * m;
+    vec2 g = (uv * sizePx - m) / inner;
+    if (all(greaterThanEqual(g, vec2(-0.002))) && all(lessThanEqual(g, vec2(1.002)))) {
+      vec2 cellPx = inner / vec2(cols, rows);
+      vec2 cu = fract(clamp(g, 0.0, 0.9999) * vec2(cols, rows));
+      vec2 cp = cu * cellPx;
+      float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
+      float border = min(min(cp.x, cellPx.x - cp.x), min(cp.y, cellPx.y - cp.y));
+      float line = lineMask(border, lw);
+      float inner_ = 0.0;
+      float period = max(6.0, cellPx.x * 0.045);
+      float dashX = step(0.5, fract(cp.x / period));
+      float dashY = step(0.5, fract(cp.y / period));
+      if (style > 1.5 && style < 3.5) {
+        inner_ = max(inner_, lineMask(abs(cp.x - cellPx.x * 0.5), lw * 0.6) * dashY);
+        inner_ = max(inner_, lineMask(abs(cp.y - cellPx.y * 0.5), lw * 0.6) * dashX);
+      }
+      if (style > 2.5 && style < 3.5) {
+        vec2 n1 = normalize(vec2(cellPx.y, -cellPx.x));
+        vec2 n2 = normalize(vec2(cellPx.y, cellPx.x));
+        float diag = min(abs(dot(cp, n1)), abs(dot(cp - vec2(0.0, cellPx.y), n2)));
+        inner_ = max(inner_, lineMask(diag, lw * 0.6) * dashX);
+      }
+      if (style > 3.5) {
+        vec2 third = abs(fract(cu * 3.0 + 0.5) - 0.5) * cellPx / 3.0;
+        inner_ = max(inner_, lineMask(third.x, lw * 0.6) * dashY);
+        inner_ = max(inner_, lineMask(third.y, lw * 0.6) * dashX);
+      }
+      float ga = max(line, inner_ * 0.6) * uGuideColor.a;
+      col = mix(col, uGuideColor.rgb, ga);
+    }
+  }
+
+  // Wet paper turns slightly translucent and darker.
+  float wetness = bare ? 0.0 : saturate(wet.a * 1.6);
+  col *= 1.0 - 0.07 * wetness;
+  // Crisp detail, averaged over the pixel's footprint when shown smaller than stored.
+  vec2 ratio = vec2(textureSize(uFine, 0)) / uRect.zw;
+  int taps = clamp(int(ceil(max(ratio.x, ratio.y) - 0.25)), 1, 4);
+  vec3 fine = vec3(0.0);
+  for (int j = 0; j < 4; j++) {
+    if (j >= taps) break;
+    for (int i = 0; i < 4; i++) {
+      if (i >= taps) break;
+      vec2 o = (vec2(i, j) + 0.5) / float(taps) - 0.5;
+      vec2 q = uv + o / uRect.zw;
+      fine += texture(uFine, q).rgb + texture(uStroke, q).rgb;
+    }
+  }
+  fine /= float(taps * taps);
+  vec3 density = dry + fine + wet.rgb * 1.12;
+  // Ink piles up to an opaque film rather than darkening without limit.
+  float peak = max(density.r, max(density.g, density.b));
+  density *= peak > 1e-4 ? 3.1 * (1.0 - exp(-peak * 1.6 / 3.1)) / peak : 1.0;
+  col *= exp(-density);
+
+  if (bare) {
+    // The least see-through cover that gives this colour over white, premultiplied.
+    float a = 1.0 - min(col.r, min(col.g, col.b));
+    outColor = vec4(max(col - (1.0 - a), 0.0), a);
+    return;
+  }
+
+  // Shadow of the hovering brush tip.
+  if (uHover.w > 0.0) {
+    vec2 d = (uv - uHover.xy) * vec2(uMisc.z, 1.0);
+    float rad = 0.012 + 0.03 * uHover.z;
+    col *= 1.0 - uHover.w * 0.3 * (1.0 - uHover.z * 0.6) * exp(-dot(d, d) / (rad * rad));
+  }
+
+  // Soft light falling across the desk.
+  col *= 0.97 + 0.05 * (1.0 - uv.y) - 0.02 * uv.x;
+  outColor = vec4(col, 1.0);
+}`;
