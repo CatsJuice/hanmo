@@ -3,11 +3,16 @@ import SwiftUI
 @main
 struct HanmoApp: App {
     @StateObject private var store = ArtworkStore()
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+        }
+        // Coming back to the app: see what the other devices have done meanwhile.
+        .onChange(of: phase) { _, now in
+            if now == .active { store.sync() }
         }
     }
 }
@@ -73,6 +78,7 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
+        .onChange(of: open?.id) { _, id in store.editing = id }
         .onAppear {
             Perf.watchMainThread()
             // Launch argument for UI checks: open (or create) a sheet straight away.

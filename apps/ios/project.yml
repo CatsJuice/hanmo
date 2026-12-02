@@ -1,6 +1,6 @@
 name: Hanmo
 options:
-  bundleIdPrefix: com.catsjuice
+  bundleIdPrefix: so.oooo
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
@@ -12,14 +12,16 @@ targets:
       - Hanmo
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.catsjuice.hanmo
+        PRODUCT_BUNDLE_IDENTIFIER: so.oooo.hanmo
         PRODUCT_NAME: Hanmo
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "2"
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Hanmo/Hanmo.entitlements
         DEVELOPMENT_TEAM: 4J5MYA2B5V
         INFOPLIST_KEY_CFBundleDisplayName: 翰墨
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

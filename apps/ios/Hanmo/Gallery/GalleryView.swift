@@ -24,6 +24,7 @@ struct GalleryView: View {
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
     @State private var confirmingDelete = false
+    @State private var showingCloud = false
 
     /// Sheets packed in columns at their own proportions, without captions, instead of the
     /// captioned grid.
@@ -196,6 +197,8 @@ struct GalleryView: View {
                 }
                 .buttonStyle(.plain)
             } else {
+                DeskButton(symbol: cloudSymbol, label: "iCloud 同步") { showingCloud = true }
+                    .popover(isPresented: $showingCloud) { cloudPanel.panelBackground() }
                 if !(shownWorks.isEmpty && shownFolders.isEmpty) {
                     DeskButton(symbol: waterfall ? "square.grid.2x2" : "rectangle.3.group",
                                label: waterfall ? "切换到网格视图" : "切换到瀑布流视图") {
@@ -229,6 +232,43 @@ struct GalleryView: View {
             }
         }
         .frame(minHeight: 48)
+    }
+
+    private var cloudSymbol: String {
+        switch store.cloudState {
+        case .unavailable: "icloud.slash"
+        case .syncing: "arrow.triangle.2.circlepath.icloud"
+        case .waiting: "icloud.and.arrow.down"
+        case .idle: "checkmark.icloud"
+        }
+    }
+
+    private var cloudPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("iCloud 同步").font(.system(size: 17, weight: .semibold, design: .serif))
+            Group {
+                switch store.cloudState {
+                case .unavailable:
+                    Text("未开启。请在系统设置里登录 iCloud，并为翰墨打开 iCloud 云盘。")
+                case .syncing:
+                    Text("正在同步…")
+                case .waiting:
+                    Text("正在从 iCloud 下载作品…")
+                case .idle(let date):
+                    Text("已同步 · \(date.formatted(date: .omitted, time: .shortened))")
+                }
+            }
+            .font(.system(size: 14))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            if store.cloudState != .unavailable {
+                Button("立即同步") { store.sync() }
+                    .font(.system(size: 15, weight: .medium))
+                    .disabled(store.cloudState == .syncing)
+            }
+        }
+        .padding(18)
+        .frame(width: 260, alignment: .leading)
     }
 
     private func pill(_ title: String, symbol: String) -> some View {

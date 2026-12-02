@@ -8,13 +8,48 @@ final class ArtworkStore: ObservableObject {
     /// Freshly rendered thumbnails, so the gallery does not wait for the file to land.
     @Published private(set) var thumbnails: [UUID: UIImage] = [:]
 
+    /// Where syncing with iCloud stands, for the gallery to show.
+    @Published private(set) var cloudState = CloudSync.State.unavailable
+    /// The work open on the desk: syncing leaves it alone until it is closed.
+    var editing: UUID? {
+        didSet { if editing != oldValue { sync() } }
+    }
+
     private let root: URL
+    private let cloud: CloudSync
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("works", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        cloud = CloudSync(local: root)
         load()
+        cloud.onState = { [weak self] state in self?.cloudState = state }
+        cloud.onLocalChange = { [weak self] in self?.reload() }
+        cloud.start()
+    }
+
+    /// Compares the library with iCloud soon. Called after every change, and when the app
+    /// comes to the front.
+    func sync() {
+        cloud.kick(holding: editing.map { [$0] } ?? [])
+    }
+
+    /// Reads the library again after syncing replaced or removed works on disk.
+    private func reload() {
+        loaded = [:]
+        // What is on disk is now the newer picture.
+        thumbnails = thumbnails.filter { $0.key == editing }
+        load()
+    }
+
+    private var goneURL: URL { root.appendingPathComponent("deleted.json") }
+
+    /// Notes a deletion, so syncing removes the thing elsewhere instead of bringing it back.
+    private func noteDeleted(_ id: UUID) {
+        var gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+        gone[id.uuidString] = Date()
+        if let data = try? JSONEncoder().encode(gone) { try? data.write(to: goneURL, options: .atomic) }
     }
 
     private func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -51,6 +86,7 @@ final class ArtworkStore: ObservableObject {
         let known = Set(folders.map(\.id))
         for i in works.indices where works[i].folderID.map({ !known.contains($0) }) == true {
             works[i].folderID = nil
+            works[i].changedAt = Date()
             writeMeta(works[i])
         }
     }
@@ -61,6 +97,7 @@ final class ArtworkStore: ObservableObject {
         if let data = try? JSONEncoder().encode(folders) {
             try? data.write(to: foldersURL, options: .atomic)
         }
+        sync()
     }
 
     func works(in folder: UUID?) -> [Artwork] { works.filter { $0.folderID == folder } }
@@ -76,6 +113,7 @@ final class ArtworkStore: ObservableObject {
     func renameFolder(_ id: UUID, to name: String) {
         guard let i = folders.firstIndex(where: { $0.id == id }) else { return }
         folders[i].name = name
+        folders[i].changedAt = Date()
         writeFolders()
     }
 
@@ -83,14 +121,17 @@ final class ArtworkStore: ObservableObject {
     func deleteFolder(_ id: UUID) {
         move(Set(works(in: id).map(\.id)), to: nil)
         folders.removeAll { $0.id == id }
+        noteDeleted(id)
         writeFolders()
     }
 
     func move(_ ids: Set<UUID>, to folder: UUID?) {
         for i in works.indices where ids.contains(works[i].id) && works[i].folderID != folder {
             works[i].folderID = folder
+            works[i].changedAt = Date()
             writeMeta(works[i])
         }
+        sync()
     }
 
     func delete(_ ids: Set<UUID>) {
@@ -103,6 +144,7 @@ final class ArtworkStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
         writeMeta(work)
         works.insert(work, at: 0)
+        sync()
         return work
     }
 
@@ -127,8 +169,14 @@ final class ArtworkStore: ObservableObject {
     }
 
     func update(_ work: Artwork) {
+        var work = work
+        work.changedAt = Date()
+        let known = works.firstIndex { $0.id == work.id }
+        // The ink's revision is the store's to set: a caller's older copy must not put it back.
+        if let known { work.inkRev = works[known].inkRev }
         writeMeta(work)
-        if let i = works.firstIndex(where: { $0.id == work.id }) {
+        defer { sync() }
+        if let i = known {
             works[i] = work
         } else {
             works.insert(work, at: 0)
@@ -138,6 +186,8 @@ final class ArtworkStore: ObservableObject {
 
     func delete(_ work: Artwork) {
         try? FileManager.default.removeItem(at: dir(work.id))
+        noteDeleted(work.id)
+        defer { sync() }
         works.removeAll { $0.id == work.id }
         thumbnails[work.id] = nil
         loaded[work.id] = nil
@@ -156,7 +206,7 @@ final class ArtworkStore: ObservableObject {
         work.updatedAt = Date()
         update(work)
         if let thumbnail { thumbnails[work.id] = thumbnail }
-        let inkURL = inkURL(work.id), thumbURL = thumbURL(work.id), fineURL = fineURL(work.id)
+        let inkURL = inkURL(work.id), thumbURL = thumbURL(work.id), fineURL = fineURL(work.id), id = work.id
         Task.detached(priority: .utility) {
             if let packed = try? (raw as NSData).compressed(using: .lzfse) {
                 try? (packed as Data).write(to: inkURL, options: .atomic)
@@ -167,7 +217,18 @@ final class ArtworkStore: ObservableObject {
             if let jpg = thumbnail?.jpegData(compressionQuality: 0.85) {
                 try? jpg.write(to: thumbURL, options: .atomic)
             }
+            await self.inkLanded(id)
         }
+    }
+
+    /// The ink files are on disk: only now is the work marked as having new ink, so syncing
+    /// never sends a record that is ahead of its files.
+    private func inkLanded(_ id: UUID) {
+        guard let i = works.firstIndex(where: { $0.id == id }) else { return }
+        works[i].inkRev = UUID().uuidString
+        works[i].changedAt = Date()
+        writeMeta(works[i])
+        sync()
     }
 
     func loadInk(for work: Artwork) -> Data? {

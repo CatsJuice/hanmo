@@ -9,9 +9,11 @@
 /* Begin PBXBuildFile section */
 		0A92F3AD766C63BF84017AFC /* PaperCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */; };
 		156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */ = {isa = PBXBuildFile; fileRef = A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */; };
+		16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */; };
 		1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */ = {isa = PBXBuildFile; fileRef = 9691B170D4136DF3423ACA32 /* Inkstone.metal */; };
 		25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E666C46B69E38D26576DE28 /* SharePanel.swift */; };
 		2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */; };
+		3878ACB44C4FBDC3E16DD828 /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */; };
 		3E588B7CB39FCB8580485076 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F084301ECD06A473EA951A51 /* Panels.swift */; };
 		3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */; };
 		51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E7100B3E836BB080BB13B0 /* DeskObjects.swift */; };
@@ -30,6 +32,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hanmo.entitlements; sourceTree = "<group>"; };
 		0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperCanvasView.swift; sourceTree = "<group>"; };
 		194EAEE2C6DFF5866FE50291 /* InkstoneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkstoneView.swift; sourceTree = "<group>"; };
 		1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoScript.swift; sourceTree = "<group>"; };
@@ -37,6 +40,7 @@
 		349BC33F903093B6D9B3CB37 /* Perf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Perf.swift; sourceTree = "<group>"; };
 		363AB205774D602DDBA85F8F /* StrokeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeEngine.swift; sourceTree = "<group>"; };
 		420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HanmoApp.swift; sourceTree = "<group>"; };
+		46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
 		4BB045AE0E8E3C311F852523 /* DeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskView.swift; sourceTree = "<group>"; };
 		60CC0AAA6C8A1EB26AF03168 /* Paper.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Paper.metal; sourceTree = "<group>"; };
 		6BB19C27D27F685BBE90BA20 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
@@ -46,6 +50,7 @@
 		81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskMaterial.swift; sourceTree = "<group>"; };
 		9691B170D4136DF3423ACA32 /* Inkstone.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Inkstone.metal; sourceTree = "<group>"; };
 		A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Surfaces.metal; sourceTree = "<group>"; };
+		AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSession.swift; sourceTree = "<group>"; };
 		CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperRenderer.swift; sourceTree = "<group>"; };
 		DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkStore.swift; sourceTree = "<group>"; };
@@ -79,6 +84,7 @@
 			isa = PBXGroup;
 			children = (
 				DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */,
+				46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */,
 				CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */,
 				6BB19C27D27F685BBE90BA20 /* Models.swift */,
 			);
@@ -106,6 +112,8 @@
 		96C27B9AE1BA057CF28E6022 /* Hanmo */ = {
 			isa = PBXGroup;
 			children = (
+				AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */,
+				06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */,
 				D5F8D31F077AAE178C104769 /* App */,
 				1BCCE1A15B33E10EF15EE054 /* Desk */,
 				C29097638A58B8E13916D0C5 /* Gallery */,
@@ -161,6 +169,7 @@
 			buildConfigurationList = 0E4F922F2DB2C475CF1EB5E6 /* Build configuration list for PBXNativeTarget "Hanmo" */;
 			buildPhases = (
 				B9E83BB42075E7E4C779B96E /* Sources */,
+				C42F866DE0D2EC8D8BDCE180 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -207,12 +216,24 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		C42F866DE0D2EC8D8BDCE180 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		B9E83BB42075E7E4C779B96E /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */,
+				3878ACB44C4FBDC3E16DD828 /* CloudSync.swift in Sources */,
 				9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */,
 				3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */,
 				51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */,
@@ -361,6 +382,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Hanmo/Hanmo.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -378,7 +400,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = com.catsjuice.hanmo;
+				PRODUCT_BUNDLE_IDENTIFIER = so.oooo.hanmo;
 				PRODUCT_NAME = Hanmo;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -390,6 +412,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Hanmo/Hanmo.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -407,7 +430,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = com.catsjuice.hanmo;
+				PRODUCT_BUNDLE_IDENTIFIER = so.oooo.hanmo;
 				PRODUCT_NAME = Hanmo;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
