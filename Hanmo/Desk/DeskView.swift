@@ -167,23 +167,23 @@ struct DeskView: View {
     }
 
     /// 砚台，右下角换墨色。
-    private func inkstone(side: CGFloat) -> some View {
+    private func inkstone(side: CGFloat, rim: CGFloat) -> some View {
         InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush)
             .frame(width: side, height: side)
             .overlay(alignment: .bottomTrailing) {
                 rimButton("paintpalette", label: "墨：颜色、浓淡、风干速度") { panel = .ink }
                     .popover(isPresented: panelBinding(.ink)) { InkPanel(session: session).panelBackground() }
-                    .offset(x: 4, y: 4)
+                    .offset(x: rim, y: 4)
             }
     }
 
     /// 清水盂：把笔伸进去涮动洗笔，水浑了点右下角换水。
-    private func waterBowl(side: CGFloat) -> some View {
+    private func waterBowl(side: CGFloat, rim: CGFloat) -> some View {
         InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush, water: true, epoch: session.waterEpoch)
             .frame(width: side, height: side)
             .overlay(alignment: .bottomTrailing) {
                 rimButton("arrow.triangle.2.circlepath", label: "换一盂清水") { session.changeWater() }
-                    .offset(x: 4, y: 4)
+                    .offset(x: rim, y: 4)
             }
     }
 
@@ -194,8 +194,10 @@ struct DeskView: View {
         let stack = landscape ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
         let bowl: CGFloat = landscape ? min(176, size.height * 0.165) : min(170, size.width * 0.17)
         return stack {
-            inkstone(side: bowl)
-            waterBowl(side: bowl)
+            // In landscape the dock is wider than a bowl by 12 a side, and the gauge below fills
+            // it: the rim buttons reach out to the gauge's right end.
+            inkstone(side: bowl, rim: landscape ? 12 : 4)
+            waterBowl(side: bowl, rim: landscape ? 12 : 4)
             LiveLoadGauge(meter: session.meter, color: inkColor)
                 .frame(width: landscape ? nil : 170)
                 .padding(.top, landscape ? 6 : 0)
