@@ -80,7 +80,7 @@ pnpm dev
 
 打开 http://localhost:5178 。网址加 `?demo` 直接打开书桌并写示范笔画。`pnpm build` 输出静态文件到 `apps/web/dist`，可部署到任意静态托管。
 
-线上地址：https://catsjuice.github.io/hanmo/ （官网），网页版在 [/app](https://catsjuice.github.io/hanmo/app/)。官网、`/privacy`、`/support` 是 `apps/site/public` 下的静态页面；推送到 `main` 后由 GitHub Actions 执行 `pnpm build:pages`，把它们和网页版拼进 `_site/` 部署到 GitHub Pages。
+线上地址：https://hanmo.oooo.so/ （官网），网页版在 [/app](https://hanmo.oooo.so/app/)。官网、`/privacy`、`/support` 是 `apps/site/public` 下的静态页面；推送到 `main` 后由 GitHub Actions 执行 `pnpm build:pages`，把它们和网页版拼进 `_site/` 部署到 GitHub Pages。
 
 - 支持手写笔的压力与倾斜（Pointer Events），也能用鼠标或手指写。
 - 双指或 ⌘/Ctrl + 滚轮缩放，滚轮或鼠标中键/右键拖动平移，⌘Z / ⇧⌘Z 撤销重做。
