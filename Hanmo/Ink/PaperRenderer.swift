@@ -635,7 +635,7 @@ final class PaperRenderer {
     }
 
     func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,
-                         scissors: [MTLScissorRect]? = nil) {
+                         bare: Bool = false, scissors: [MTLScissorRect]? = nil) {
         guard let paperTex, let fine, let fineStroke, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         let gold = paper.flecks > 0
         var u = CompositeUniforms(
@@ -644,7 +644,7 @@ final class PaperRenderer {
             guide: SIMD4(guide.style.shaderIndex, Float(guide.rows), Float(guide.cols), Float(guide.margin)),
             guideColor: SIMD4(paper.guide.vec, gold ? 0.75 : 0.55),
             hover: hover,
-            misc: SIMD4(Float(paper.flecks), shadow ? 1 : 0, Float(width) / Float(max(height, 1)), guides ? 1 : 0))
+            misc: SIMD4(Float(paper.flecks), bare ? 2 : (shadow ? 1 : 0), Float(width) / Float(max(height, 1)), guides ? 1 : 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
@@ -759,8 +759,9 @@ final class PaperRenderer {
     }
 
     /// Renders the sheet (paper, guides and ink) to an image, at most `maxSide` on its long side
-    /// and never larger than the detail it holds.
-    func image(maxSide: Int, guides: Bool = true) -> UIImage? {
+    /// and never larger than the detail it holds. `bare` leaves the paper out: ink (and guides,
+    /// if asked for) on a transparent ground.
+    func image(maxSide: Int, guides: Bool = true, bare: Bool = false) -> UIImage? {
         guard !wet.isEmpty, let cb = queue.makeCommandBuffer() else { return nil }
         let scale = min(1, Double(maxSide) / Double(max(fineWidth, fineHeight)))
         let w = max(1, Int(Double(fineWidth) * scale)), h = max(1, Int(Double(fineHeight) * scale))
@@ -771,14 +772,14 @@ final class PaperRenderer {
         rp.colorAttachments[0].storeAction = .store
         let savedHover = hover
         hover = .zero
-        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false, guides: guides)
+        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false, guides: guides, bare: bare)
         hover = savedHover
         cb.commit()
         cb.waitUntilCompleted()
 
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         target.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | (bare ? CGImageAlphaInfo.first : CGImageAlphaInfo.noneSkipFirst).rawValue
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: info),

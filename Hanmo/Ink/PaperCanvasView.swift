@@ -30,9 +30,10 @@ final class CanvasController: ObservableObject {
         return (ink, fine, renderer.width, renderer.height, renderer.image(maxSide: 900))
     }
 
-    /// The sheet as a picture at the full resolution it was written in.
-    func picture(guides: Bool) -> UIImage? {
-        view?.renderer?.image(maxSide: 6000, guides: guides)
+    /// The sheet as a picture, by default at the full resolution it was written in.
+    /// `paper: false` gives the ink alone on a transparent ground.
+    func picture(guides: Bool, paper: Bool = true, maxSide: Int = 6000) -> UIImage? {
+        view?.renderer?.image(maxSide: maxSide, guides: guides, bare: !paper)
     }
 }
 

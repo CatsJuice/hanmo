@@ -14,10 +14,11 @@ struct DeskView: View {
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk, pen
+        case brush, ink, paper, desk, pen, share
         var id: Self { self }
     }
     @State private var panel: Panel?
+    @State private var shareAnchor = ShareAnchor.Box()
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
     @State private var confirmingClear = false
@@ -77,18 +78,15 @@ struct DeskView: View {
                 canvas.redo()
                 markDirty()
             }
-            ShareLink(item: SheetPicture(canvas: canvas, title: artwork.title, guides: true), preview: sharePreview) {
-                DeskGlyph(symbol: "square.and.arrow.up")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("分享或保存图片")
-            .contextMenu {
-                if artwork.guide.style != .none {
-                    ShareLink(item: SheetPicture(canvas: canvas, title: artwork.title, guides: false), preview: sharePreview) {
-                        Label("分享图片（不含格线）", systemImage: "square.and.arrow.up.on.square")
+            DeskButton(symbol: "square.and.arrow.up", label: "分享或保存图片") { panel = .share }
+                .background(ShareAnchor(anchor: shareAnchor))
+                .popover(isPresented: panelBinding(.share)) {
+                    SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none) { url in
+                        panel = nil
+                        shareAnchor.present(url)
                     }
+                    .panelBackground()
                 }
-            }
             DeskButton(symbol: "doc.badge.plus", label: "换一张新纸") { confirmingClear = true }
                 .confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $confirmingClear, titleVisibility: .visible) {
                     Button("换新纸", role: .destructive) {
@@ -120,10 +118,6 @@ struct DeskView: View {
                 .allowsHitTesting(false)
                 .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
-    }
-
-    private var sharePreview: SharePreview<Image, Never> {
-        SharePreview(artwork.title, image: store.thumbnail(for: artwork).map(Image.init(uiImage:)) ?? Image(systemName: "photo"))
     }
 
     private var title: some View {

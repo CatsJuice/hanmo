@@ -313,7 +313,7 @@ struct CompU {
     float4 guide;      // style, rows, cols, margin
     float4 guideColor; // rgb, alpha
     float4 hover;      // uv.xy, height 0…1, strength
-    float4 misc;       // fleck strength, shadow on/off, aspect (w/h), guides on/off
+    float4 misc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
 };
 
 static float lineMask(float dist, float halfWidth) {
@@ -349,9 +349,13 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     float4 wet = wetT.sample(smp, uv);
     float3 dry = dryT.sample(smp, uv).rgb;
 
-    float3 col = u.tint.rgb;
-    col *= 1.0 - u.tint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
-    col = mix(col, float3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * u.misc.x);
+    // Without the paper, the ink is worked out over white and the white is taken back out below.
+    bool bare = u.misc.y > 1.5;
+    float3 col = bare ? float3(1.0) : u.tint.rgb;
+    if (!bare) {
+        col *= 1.0 - u.tint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
+        col = mix(col, float3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * u.misc.x);
+    }
 
     // Printed guides sit under the ink.
     float style = u.guide.x * u.misc.w;
@@ -393,7 +397,7 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     }
 
     // Wet paper turns slightly translucent and darker; wet ink reads a touch deeper than dry.
-    float wetness = saturate(wet.a * 1.6);
+    float wetness = bare ? 0.0 : saturate(wet.a * 1.6);
     col *= 1.0 - 0.07 * wetness;
     // Crisp detail. Shown smaller than it is stored, it is averaged over the pixel's footprint
     // so thin hair marks do not shimmer.
@@ -413,6 +417,12 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     float peak = max(density.r, max(density.g, density.b));
     density *= peak > 1e-4 ? 3.1 * (1.0 - exp(-peak * 1.6 / 3.1)) / peak : 1.0;
     col *= exp(-density);
+
+    if (bare) {
+        // The least see-through cover that gives this colour over white (straight alpha).
+        float a = 1.0 - min(col.r, min(col.g, col.b));
+        return float4(a > 1e-4 ? saturate((col - (1.0 - a)) / a) : float3(0.0), a);
+    }
 
     // Shadow of the hovering brush tip.
     if (u.hover.w > 0.0) {
