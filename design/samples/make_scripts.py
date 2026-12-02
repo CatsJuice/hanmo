@@ -43,7 +43,7 @@ def signature(sheet, glyphs, text, x, y, size, seal_size=None, seal_chars="翰�
 @sample
 def jingyesi(g):
     s = Sheet("jingyesi", "静夜思", "banshu", 34, 100, age=10, seed=11)
-    hand = Hand(s, 8.0, weight=0.08, load=0.66, dip_every=2)
+    hand = Hand(s, 8.0, weight=0.085, load=0.78, dip_every=2)
     vertical_text(hand, g, "床前明月光疑是地上霜举头望明月低头思故乡", right=29.5, top=6, pitch_y=8.8, pitch_x=11, per_column=10)
     signature(s, g, "李白静夜思", x=6.2, y=58, size=2.3, seal_size=3.2)
     return s
@@ -62,26 +62,6 @@ def fu(g):
     s = Sheet("fu", "福", "sajin", 50, 50, age=40, seed=8)
     hand = Hand(s, 36, weight=0.068, load=0.58, brush="dou", pace=0.95, strength=0.95)
     hand.char(g.hanzi("福"), 7, 6)
-    return s
-
-
-@sample
-def qianziwen(g):
-    # 6 columns of 4 in the sheet's 田字格, read from the right.
-    w, h, margin = 46, 34, 0.06
-    m = margin * min(w, h)
-    cols, rows = 6, 4
-    cw, ch = (w - 2 * m) / cols, (h - 2 * m) / rows
-    s = Sheet("qianziwen", "千字文 · 临习", "maobian", w, h,
-              guide={"style": "tian", "rows": rows, "cols": cols, "margin": margin}, age=100, seed=21)
-    size = min(cw, ch) * 0.78
-    hand = Hand(s, size, weight=0.08, load=0.6, dip_every=2, pace=1.1)
-    text = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏"
-    for i, c in enumerate(text):
-        col, row = divmod(i, rows)
-        x = w - m - (col + 1) * cw + (cw - size) / 2
-        y = m + row * ch + (ch - size) / 2
-        hand.char(g.hanzi(c), x, y)
     return s
 
 

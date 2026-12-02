@@ -1,20 +1,20 @@
 {
-  "changedAt" : 812499600,
-  "createdAt" : 812499600,
-  "guide" : {
-    "cols" : 6,
-    "margin" : 0.06,
-    "rows" : 4,
-    "style" : "tian"
+  "changedAt": 812499600,
+  "createdAt": 812499600,
+  "guide": {
+    "cols": 6,
+    "margin": 0.06,
+    "rows": 4,
+    "style": "mi"
   },
-  "heightCM" : 34,
-  "id" : "D1AF1D49-E593-571D-86FB-14B45FA32A53",
-  "inkHeight" : 1360,
-  "inkRev" : "sample-qianziwen",
-  "inkWidth" : 1840,
-  "paperID" : "maobian",
-  "replayable" : true,
-  "title" : "千字文 · 临习",
-  "updatedAt" : 812499600,
-  "widthCM" : 46
+  "heightCM": 30,
+  "id": "D1AF1D49-E593-571D-86FB-14B45FA32A53",
+  "inkHeight": 1200,
+  "inkRev": "sample-qianziwen",
+  "inkWidth": 1600,
+  "paperID": "maobian",
+  "replayable": true,
+  "title": "千字文",
+  "updatedAt": 812499600,
+  "widthCM": 40
 }
