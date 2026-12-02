@@ -61,6 +61,11 @@ final class BrushState {
     }
 }
 
+/// How the rubber takes ink off: under a round tip, or a whole guide cell at a touch.
+enum EraserMode: String {
+    case free, cell
+}
+
 /// How much ink the brush holds, for the gauge. On its own so that the ten updates a second
 /// while writing redraw the gauge and nothing else.
 @MainActor
@@ -95,6 +100,15 @@ final class DeskSession: ObservableObject {
     @Published var stabilizer: Double {
         didSet { brushState.stabilizer = Float(stabilizer); persist() }
     }
+    /// The rubber is in the hand instead of the brush. Not kept between launches.
+    @Published var erasing = false
+    @Published var eraserMode: EraserMode {
+        didSet { persist() }
+    }
+    /// Width of the round rubber on the paper, in centimetres.
+    @Published var eraserSize: Double {
+        didSet { persist() }
+    }
     /// Bumped when the water is changed, to wake the bowl.
     @Published var waterEpoch = 0
 
@@ -113,6 +127,8 @@ final class DeskSession: ObservableObject {
         }
         pressure = defaults.object(forKey: "pressure") as? Double ?? 0.35
         stabilizer = defaults.object(forKey: "stabilizer") as? Double ?? 0.25
+        eraserMode = EraserMode(rawValue: defaults.string(forKey: "eraserMode") ?? "") ?? .free
+        eraserSize = defaults.object(forKey: "eraserSize") as? Double ?? 1.6
         brushState.sensitivity = Float(pressure)
         brushState.stabilizer = Float(stabilizer)
         brushState.kind = brush
@@ -143,6 +159,8 @@ final class DeskSession: ObservableObject {
         defaults.set(brushScale, forKey: "brushScale")
         defaults.set(pressure, forKey: "pressure")
         defaults.set(stabilizer, forKey: "stabilizer")
+        defaults.set(eraserMode.rawValue, forKey: "eraserMode")
+        defaults.set(eraserSize, forKey: "eraserSize")
         if let data = try? JSONEncoder().encode(ink) { defaults.set(data, forKey: "ink") }
     }
 }

@@ -32,6 +32,55 @@ private struct ChoiceChip: View {
     }
 }
 
+// MARK: - Rubber
+
+/// The rubber: a round one of a chosen size, or one that empties a guide cell at a touch.
+struct EraserPanel: View {
+    @ObservedObject var session: DeskSession
+    /// The sheet has guides, so there are cells to empty.
+    let hasGuides: Bool
+
+    private var mode: EraserMode { hasGuides ? session.eraserMode : .free }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            PanelSection(title: "擦除方式") {
+                HStack(spacing: 8) {
+                    ChoiceChip(title: "自由擦除", selected: mode == .free) { session.eraserMode = .free }
+                    ChoiceChip(title: "整格擦除", selected: mode == .cell) { session.eraserMode = .cell }
+                        .disabled(!hasGuides)
+                        .opacity(hasGuides ? 1 : 0.4)
+                }
+                Text(hasGuides ? (mode == .cell ? "点一下或划过，整格的字迹一并擦去。" : "像橡皮一样，擦去笔尖划过的地方。")
+                               : "整格擦除需要先在纸张设置里开启格线。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if mode == .free {
+                PanelSection(title: "橡皮大小") {
+                    HStack(spacing: 12) {
+                        Slider(value: $session.eraserSize, in: 0.3...8)
+                        // A hint of the size, not to scale.
+                        ZStack {
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(0.55), lineWidth: 1.5)
+                                .background(Circle().fill(Color.primary.opacity(0.08)))
+                                .frame(width: 5 + session.eraserSize * 7, height: 5 + session.eraserSize * 7)
+                        }
+                        .frame(width: 62, height: 62)
+                    }
+                    Text(String(format: "%.1f 厘米", session.eraserSize))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+}
+
 // MARK: - Pencil
 
 /// How the Pencil is read: pressure response and stabilising. Kept between launches.

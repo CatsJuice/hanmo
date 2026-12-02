@@ -14,6 +14,7 @@ struct StampInstance {
 
 private struct PaperGenUniforms { var a: SIMD4<Float> }
 private struct StepUniforms { var a: SIMD4<Float>; var b: SIMD4<Float> }
+private struct EraseUniforms { var seg: SIMD4<Float>; var p: SIMD4<Float> }
 private struct CompositeUniforms {
     var rect: SIMD4<Float>
     var tint: SIMD4<Float>
@@ -37,6 +38,8 @@ final class PaperRenderer {
     private let finePSO: MTLRenderPipelineState
     private let mergePSO: MTLRenderPipelineState
     private let copyPSO: MTLRenderPipelineState
+    private let erasePSO: MTLRenderPipelineState
+    private let eraseFinePSO: MTLRenderPipelineState
     private let sampler: MTLSamplerState
 
     private(set) var width = 0
@@ -124,7 +127,7 @@ final class PaperRenderer {
         self.device = device
         self.queue = queue
 
-        func pipeline(_ vertex: String, _ fragment: String, _ formats: [MTLPixelFormat], additive: Bool = false, maximum: Bool = false) -> MTLRenderPipelineState? {
+        func pipeline(_ vertex: String, _ fragment: String, _ formats: [MTLPixelFormat], additive: Bool = false, maximum: Bool = false, fading: Bool = false) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
@@ -141,6 +144,14 @@ final class PaperRenderer {
                     a.destinationRGBBlendFactor = .one
                     a.sourceAlphaBlendFactor = .one
                     a.destinationAlphaBlendFactor = .one
+                }
+                if fading {
+                    // What is there, times one minus the alpha drawn.
+                    a.isBlendingEnabled = true
+                    a.sourceRGBBlendFactor = .zero
+                    a.sourceAlphaBlendFactor = .zero
+                    a.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                    a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
                 }
             }
             do {
@@ -159,7 +170,11 @@ final class PaperRenderer {
               let comp = pipeline("fs_vert", "composite_frag", [.bgra8Unorm]),
               let fineP = pipeline("stamp_vert", "stamp_fine_frag", [.rgba16Float], maximum: true),
               let merge = pipeline("fs_vert", "copy_frag", [.rgba16Float], additive: true),
-              let copy = pipeline("fs_vert", "copy_frag", [.rgba16Float]) else { return nil }
+              let copy = pipeline("fs_vert", "copy_frag", [.rgba16Float]),
+              let erase = pipeline("fs_vert", "erase_frag", [.rgba16Float, .rgba16Float], fading: true),
+              let eraseFine = pipeline("fs_vert", "erase_fine_frag", [.rgba16Float], fading: true) else { return nil }
+        erasePSO = erase
+        eraseFinePSO = eraseFine
         finePSO = fineP
         mergePSO = merge
         copyPSO = copy
@@ -452,6 +467,96 @@ final class PaperRenderer {
             undoStack.append(inverse)
             undoBytes += inverse.bytes
         }
+    }
+
+    // MARK: Rubbing out
+
+    /// Sheet pixels of the guide cell under `point`, or nil off the grid or without guides.
+    func guideCell(at point: SIMD2<Float>) -> Box? {
+        guard guide.style != .none, guide.rows > 0, guide.cols > 0, width > 0 else { return nil }
+        // The same arithmetic as the guides in the composite shader.
+        let size = SIMD2(Float(width), Float(height))
+        let m = Float(guide.margin) * min(size.x, size.y)
+        let cell = (size - 2 * m) / SIMD2(Float(guide.cols), Float(guide.rows))
+        let g = (point - m) / cell
+        guard g.x >= 0, g.y >= 0, g.x < Float(guide.cols), g.y < Float(guide.rows) else { return nil }
+        let c = SIMD2(g.x.rounded(.down), g.y.rounded(.down))
+        let lo = m + c * cell, hi = lo + cell
+        return (Int(lo.x.rounded()), Int(lo.y.rounded()), Int(hi.x.rounded()), Int(hi.y.rounded()))
+    }
+
+    /// Rubs out along the path from `a` to `b` (sheet pixels). Returns the area that changed.
+    /// Wants an undo step open; a whole drag of the rubber is one step.
+    @discardableResult
+    func erase(from a: SIMD2<Float>, to b: SIMD2<Float>, radius: Float) -> Box? {
+        let lo = simd_min(a, b) - radius - 1, hi = simd_max(a, b) + radius + 1
+        let box: Box = (max(0, Int(lo.x.rounded(.down))), max(0, Int(lo.y.rounded(.down))),
+                        min(width, Int(hi.x.rounded(.up))), min(height, Int(hi.y.rounded(.up))))
+        return wipe(box) { scale in
+            EraseUniforms(seg: SIMD4(a.x, a.y, b.x, b.y) * scale, p: SIMD4(radius * scale, max(1.2, min(radius * 0.25, 2.5) * scale), 0, 0))
+        }
+    }
+
+    /// Rubs out everything inside `box` (sheet pixels).
+    @discardableResult
+    func erase(box: Box) -> Box? {
+        wipe((max(0, box.x0), max(0, box.y0), min(width, box.x1), min(height, box.y1))) { _ in
+            EraseUniforms(seg: .zero, p: SIMD4(0, 0, 1, 0))
+        }
+    }
+
+    private func wipe(_ box: Box, uniforms: (Float) -> EraseUniforms) -> Box? {
+        guard !wet.isEmpty, box.x1 > box.x0, box.y1 > box.y0, let cb = queue.makeCommandBuffer() else { return nil }
+        // The detail layer changes under the rubber, so what it held is kept first; the kept
+        // area grows with the rubbed one.
+        let fb: Box = (max(0, Int(Float(box.x0) * fineScale)), max(0, Int(Float(box.y0) * fineScale)),
+                       min(fineWidth, Int((Float(box.x1) * fineScale).rounded(.up))), min(fineHeight, Int((Float(box.y1) * fineScale).rounded(.up))))
+        if stepOpen, let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
+            let kept = pendingFine
+            let all = Self.union(kept?.box, fb)
+            if kept == nil || all != kept!.box, let blit = cb.makeBlitCommandEncoder() {
+                let tex = snapshot(blit, of: fine, all)
+                if let kept {
+                    copyBox(blit, from: kept.tex, at: (0, 0), size: (kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0),
+                            to: tex, at: (kept.box.x0 - all.x0, kept.box.y0 - all.y0))
+                }
+                blit.endEncoding()
+                pendingFine = (all, tex)
+            }
+        }
+        for i in 0..<2 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = wet[i]
+            rp.colorAttachments[1].texture = dry[i]
+            for slot in 0..<2 {
+                rp.colorAttachments[slot].loadAction = .load
+                rp.colorAttachments[slot].storeAction = .store
+            }
+            guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { continue }
+            var u = uniforms(1)
+            enc.setRenderPipelineState(erasePSO)
+            enc.setScissorRect(MTLScissorRect(x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0))
+            enc.setFragmentBytes(&u, length: MemoryLayout<EraseUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        if let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = fine
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                var u = uniforms(fineScale)
+                enc.setRenderPipelineState(eraseFinePSO)
+                enc.setScissorRect(MTLScissorRect(x: fb.x0, y: fb.y0, width: fb.x1 - fb.x0, height: fb.y1 - fb.y0))
+                enc.setFragmentBytes(&u, length: MemoryLayout<EraseUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+        }
+        cb.commit()
+        if stepOpen { stepBox = Self.union(stepBox, box) }
+        return box
     }
 
     // MARK: Per-frame encoding

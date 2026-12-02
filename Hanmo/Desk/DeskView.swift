@@ -14,7 +14,7 @@ struct DeskView: View {
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk, pen, share
+        case brush, ink, paper, desk, pen, share, eraser
         var id: Self { self }
     }
     @State private var panel: Panel?
@@ -24,6 +24,12 @@ struct DeskView: View {
     @State private var confirmingClear = false
 
     private var inkColor: Color { session.ink.color.rgb.color }
+
+    /// What the canvas rubs out with, nil while writing. Whole cells need guides on the sheet.
+    private var rubber: Rubber? {
+        guard session.erasing else { return nil }
+        return session.eraserMode == .cell && artwork.guide.style != .none ? .cell : .free(diameterCM: session.eraserSize)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -53,6 +59,7 @@ struct DeskView: View {
             markDirty()
         }
         .onChange(of: artwork.title) { _, _ in markDirty() }
+        .onChange(of: rubber) { _, rubber in canvas.setRubber(rubber) }
         .onChange(of: session.ink.drying) { _, _ in canvas.setEvaporation(session.ink.evaporation) }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { save() }
@@ -99,6 +106,14 @@ struct DeskView: View {
                 .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
             DeskButton(symbol: "pencil.tip", label: "笔：压感灵敏度、防抖") { panel = .pen }
                 .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+            DeskButton(symbol: "eraser", label: session.erasing ? "橡皮：擦除方式、大小" : "橡皮", active: session.erasing) {
+                // The first touch picks the rubber up; a touch while it is in the hand opens
+                // its settings. Taking a brush from the rest puts it down.
+                if session.erasing { panel = .eraser } else { session.erasing = true }
+            }
+            .popover(isPresented: panelBinding(.eraser)) {
+                EraserPanel(session: session, hasGuides: artwork.guide.style != .none).panelBackground()
+            }
             title.padding(.leading, 6)
             Spacer(minLength: 12)
             if canvas.isZoomed {
@@ -211,7 +226,10 @@ struct DeskView: View {
         // Bigger brushes where the screen has the room.
         let dockScale: CGFloat = UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
         return BrushDock(session: session, meter: session.meter, scale: dockScale) { kind in
-            if session.brush.id == kind.id {
+            if session.erasing {
+                session.erasing = false
+                session.brush = kind
+            } else if session.brush.id == kind.id {
                 panel = .brush
             } else {
                 session.brush = kind

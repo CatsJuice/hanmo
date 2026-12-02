@@ -18,6 +18,8 @@ final class CanvasController: ObservableObject {
     func setPaper(_ paper: PaperKind) { view?.setPaper(paper) }
     func setGuide(_ guide: GuideConfig) { view?.setGuide(guide) }
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
+    /// nil puts the brush back in the hand.
+    func setRubber(_ rubber: Rubber?) { view?.setRubber(rubber) }
     func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil) {
         view?.layOut(widthCM: widthCM, heightCM: heightCM, ink: ink, fine: fine)
     }
@@ -35,6 +37,12 @@ final class CanvasController: ObservableObject {
     func picture(guides: Bool, paper: Bool = true, maxSide: Int = 6000) -> UIImage? {
         view?.renderer?.image(maxSide: maxSide, guides: guides, bare: !paper)
     }
+}
+
+/// What the pen rubs out with: a round rubber of a given size on the paper, or whole guide cells.
+enum Rubber: Equatable {
+    case free(diameterCM: Double)
+    case cell
 }
 
 struct PaperCanvas: UIViewRepresentable {
@@ -72,6 +80,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var needsFull = true
     private var drawnHover = SIMD4<Float>(repeating: 0)
     private var frameCount = 0
+    private var rubber: Rubber?
+    /// Where the rubber last was, in sheet pixels, and the last cell it emptied.
+    private var rubbedAt: SIMD2<Float>?
+    private var rubbedCell: PaperRenderer.Box?
+    /// Areas rubbed out since the last frame.
+    private var rubbedBoxes: [PaperRenderer.Box] = []
+    /// Outline of the rubber under the pen.
+    private let cursor = CAShapeLayer()
 
     init(brush: BrushState) {
         engine = StrokeEngine(brush: brush)
@@ -110,6 +126,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
 
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+
+        let overlay = UIView()
+        overlay.isUserInteractionEnabled = false
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(overlay)
+        cursor.fillColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        cursor.strokeColor = UIColor.black.withAlphaComponent(0.5).cgColor
+        cursor.lineWidth = 1.5
+        cursor.isHidden = true
+        overlay.layer.addSublayer(cursor)
     }
 
     @available(*, unavailable)
@@ -164,6 +190,59 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         renderer?.clear()
         syncController()
         wake()
+    }
+
+    func setRubber(_ rubber: Rubber?) {
+        guard self.rubber != rubber else { return }
+        self.rubber = rubber
+        cursor.isHidden = true
+        renderer?.hover = .zero
+        wake(full: false)
+    }
+
+    // MARK: Rubbing out
+
+    /// Shows the rubber's outline at a view point, or hides it with nil.
+    private func showCursor(at point: CGPoint?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let point, let rubber, let renderer, renderer.width > 0 else {
+            cursor.isHidden = true
+            return
+        }
+        let r = sheetRect
+        let k = r.width / CGFloat(renderer.width)
+        switch rubber {
+        case .free(let diameter):
+            let radius = CGFloat(diameter) / 2 * CGFloat(engine.pxPerCM) * k
+            cursor.path = CGPath(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2), transform: nil)
+            cursor.isHidden = false
+        case .cell:
+            guard let cell = renderer.guideCell(at: sheetPoint(point)) else {
+                cursor.isHidden = true
+                return
+            }
+            cursor.path = CGPath(rect: CGRect(x: r.minX + CGFloat(cell.x0) * k, y: r.minY + CGFloat(cell.y0) * k,
+                                              width: CGFloat(cell.x1 - cell.x0) * k, height: CGFloat(cell.y1 - cell.y0) * k), transform: nil)
+            cursor.isHidden = false
+        }
+    }
+
+    private func rub(_ touch: UITouch) {
+        guard let rubber, let renderer else { return }
+        let p = sheetPoint(touch.preciseLocation(in: self))
+        switch rubber {
+        case .free(let diameter):
+            let radius = Float(diameter) / 2 * engine.pxPerCM
+            if let box = renderer.erase(from: rubbedAt ?? p, to: p, radius: radius) { rubbedBoxes.append(box) }
+            rubbedAt = p
+        case .cell:
+            guard let cell = renderer.guideCell(at: p) else { return }
+            if let last = rubbedCell, last == cell { return }
+            rubbedCell = cell
+            if let box = renderer.erase(box: cell) { rubbedBoxes.append(box) }
+        }
     }
 
     private func syncController() {
@@ -275,6 +354,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
         guard let renderer, renderer.width > 0 else { return }
+        if rubber != nil {
+            // The rubber shows its outline instead of the tip's shadow.
+            let hovering = g.state == .began || g.state == .changed
+            showCursor(at: hovering && drawingTouch == nil ? g.location(in: self) : nil)
+            return
+        }
         switch g.state {
         case .began, .changed:
             let p = sheetPoint(g.location(in: self))
@@ -305,6 +390,15 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if touch.type != .pencil, (event?.allTouches?.count ?? 1) > 1 { return }
         drawingTouch = touch
         renderer.hover.w = 0
+        if rubber != nil {
+            renderer.beginUndoStep()
+            rubbedAt = nil
+            rubbedCell = nil
+            rub(touch)
+            showCursor(at: touch.location(in: self))
+            wake(full: false)
+            return
+        }
         // A dry brush leaves no mark, so there is nothing to undo.
         strokeHasSnapshot = engine.brush.load > 0.003
         if strokeHasSnapshot { renderer.beginUndoStep() }
@@ -317,6 +411,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         let began = CACurrentMediaTime()
         defer { Perf.time("touch", since: began) }
+        if rubber != nil {
+            for t in event?.coalescedTouches(for: touch) ?? [touch] { rub(t) }
+            showCursor(at: touch.location(in: self))
+            wake(full: false)
+            return
+        }
         for t in event?.coalescedTouches(for: touch) ?? [touch] {
             engine.move(sample(t))
         }
@@ -325,6 +425,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
+        if rubber != nil {
+            rub(touch)
+            drawingTouch = nil
+            // A finger takes the outline away with it; a hovering pen brings it back.
+            showCursor(at: nil)
+            syncController()
+            if renderer?.canUndo == true { controller?.onStrokeEnd?() }
+            wake(full: false)
+            return
+        }
         engine.move(sample(touch))
         engine.end()
         drawingTouch = nil
@@ -335,6 +445,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
+        if rubber != nil {
+            drawingTouch = nil
+            showCursor(at: nil)
+            renderer?.abandonStep(now: CACurrentMediaTime())
+            syncController()
+            wake()
+            return
+        }
         // A second finger arrived (pinch) or the palm was rejected: take the stroke back.
         engine.cancel()
         drawingTouch = nil
@@ -412,6 +530,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
                 boxes.append((Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24))
             }
             boxes += renderer.retiredRects
+            boxes += rubbedBoxes
             // Drying is slow to the eye: 15 to 20 times a second is plenty.
             if frameCount % (preferredFramesPerSecond > 60 ? 6 : 2) == 0, !Perf.noDamp { boxes += renderer.wetRects }
             if renderer.hover != drawnHover {
@@ -423,6 +542,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             }
         }
         drawnHover = renderer.hover
+        rubbedBoxes.removeAll(keepingCapacity: true)
         let sx = rect.z / Float(renderer.width), sy = rect.w / Float(renderer.height)
         let scissors: [MTLScissorRect] = boxes.compactMap { b in
             let x0 = max(0, Int((rect.x + Float(b.x0) * sx).rounded(.down)) - 2), y0 = max(0, Int((rect.y + Float(b.y0) * sy).rounded(.down)) - 2)

@@ -215,6 +215,34 @@ fragment float4 copy_frag(FSOut in [[stage_in]], texture2d<float> src [[texture(
     return src.sample(smp, in.uv);
 }
 
+// Rubbing out. The target is blended as `dst * (1 - alpha)`, so the alpha returned here is how
+// much of the ink goes: a stretch of the rubber's path (a capsule), or everything inside the
+// scissor rectangle for a whole cell.
+struct EraseU {
+    float4 seg;   // path a.xy, b.xy in target pixels
+    float4 p;     // radius, feather, 0 path / 1 everything
+};
+
+static float eraseMask(float2 q, EraseU u) {
+    if (u.p.z > 0.5) return 1.0;
+    float2 ab = u.seg.zw - u.seg.xy;
+    float t = saturate(dot(q - u.seg.xy, ab) / max(dot(ab, ab), 1e-6));
+    float d = length(q - (u.seg.xy + ab * t));
+    return 1.0 - smoothstep(u.p.x - u.p.y, u.p.x, d);
+}
+
+fragment StampOut erase_frag(FSOut in [[stage_in]], constant EraseU &u [[buffer(0)]]) {
+    float m = eraseMask(in.pos.xy, u);
+    StampOut o;
+    o.wet = float4(0.0, 0.0, 0.0, m);
+    o.dry = o.wet;
+    return o;
+}
+
+fragment float4 erase_fine_frag(FSOut in [[stage_in]], constant EraseU &u [[buffer(0)]]) {
+    return float4(0.0, 0.0, 0.0, eraseMask(in.pos.xy, u));
+}
+
 // Ink seeping out of a resting brush: adds up over time.
 fragment StampOut stamp_frag(StampV in [[stage_in]],
                              const device Stamp *stamps [[buffer(0)]],

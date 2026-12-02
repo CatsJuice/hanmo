@@ -234,7 +234,8 @@ struct BrushDock: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6 * scale) {
             ForEach(BrushKind.presets) { kind in
-                let selected = kind.id == session.brush.id
+                // With the rubber in the hand, every brush is back on the rest.
+                let selected = kind.id == session.brush.id && !session.erasing
                 let m = BrushHead.metrics(kind, scale: scale)
                 let rgb = session.brushState.inkRGB
                 Button {
@@ -359,14 +360,17 @@ struct DeskButton: View {
     let symbol: String
     let label: String
     var enabled = true
+    /// Shown filled in: the tool this button stands for is the one in use.
+    var active = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary.opacity(enabled ? 0.9 : 0.3))
+                .foregroundStyle(active ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(.primary.opacity(enabled ? 0.9 : 0.3)))
                 .frame(width: 44, height: 44)
+                .background { if active { Circle().fill(Color.primary.opacity(0.86)) } }
                 .contentShape(Circle())
                 .deskGlass(in: Circle(), interactive: enabled)
         }
