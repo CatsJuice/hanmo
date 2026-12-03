@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct HanmoApp: App {
+    @UIApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @StateObject private var store = ArtworkStore()
     @StateObject private var pro = ProStore()
     @Environment(\.scenePhase) private var phase
@@ -98,7 +99,9 @@ struct RootView: View {
             Perf.watchMainThread()
             // Launch argument for UI checks: open (or create) a sheet straight away.
             if ProcessInfo.processInfo.arguments.contains("-openDesk") {
-                open = store.works.first ?? store.create(title: "试笔", paperID: "sheng", size: PaperSize.presets[1], guide: GuideConfig())
+                // `-shotWork <id>` picks the work, for the store screenshots.
+                let wanted = UserDefaults.standard.string(forKey: "shotWork").flatMap(UUID.init(uuidString:))
+                open = store.works.first { $0.id == wanted } ?? store.works.first ?? store.create(title: "试笔", paperID: "sheng", size: PaperSize.presets[1], guide: GuideConfig())
                 deskShown = true
             }
         }

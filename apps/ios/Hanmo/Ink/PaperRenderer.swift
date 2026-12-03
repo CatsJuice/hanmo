@@ -120,8 +120,9 @@ final class PaperRenderer {
     private var tileUntil: [CFTimeInterval] = []
     private var liveCount = 0
     private var simClock: Double = 0
-    private let stepDT: Double = Perf.step120 ? 1.0 / 120.0 : 1.0 / 240.0
-    /// The flow per step is tuned for 240 steps a second; a longer step carries that much more.
+    /// 120 steps a second: half the passes of 240 for ink that looks the same.
+    private let stepDT: Double = Perf.step240 ? 1.0 / 240.0 : 1.0 / 120.0
+    /// The flow per step was tuned at 240 steps a second; a longer step carries that much more.
     private var stepScale: Float { Float(stepDT * 240) }
     /// A slow frame catches up by at most a thirtieth of a second of steps.
     private var maxSteps: Int { Int((8.0 / 240.0 / stepDT).rounded()) }

@@ -134,7 +134,10 @@ struct GalleryView: View {
                     ForEach(shownFolders) { folderCard($0) }
                     ForEach(shownWorks) { card($0) }
                 }
-                .padding(compact ? 16 : 36)
+                // Side margins are the ones the bar's large title stands on (16 narrow, 20 wide),
+                // so the cards line up under it.
+                .padding(.horizontal, compact ? 16 : 20)
+                .padding(.vertical, compact ? 16 : 24)
                 .animation(.spring(duration: ProcessInfo.processInfo.arguments.contains("-slowTransitions") ? 8 : 0.55, bounce: 0.14), value: waterfall)
             }
         }

@@ -59,6 +59,19 @@ struct DeskView: View {
 
     private var compact: Bool { sizeClass == .compact }
 
+    /// The size of the whole desk, bars and all.
+    @State private var deskSize: CGSize = .zero
+    /// The inside of an iPhone Duo held upright: the sheet above, and below it one big dock with
+    /// every button the bar would hold.
+    private var tall: Bool { Device.isPhone && !compact && deskSize.height > deskSize.width }
+    /// The hinge part way open.
+    @State private var hingeBent = false
+    /// The Duo upright and bent at the hinge, which runs across the middle of the screen: the
+    /// sheet keeps to the half above the crease and the dock takes the whole half below it.
+    private var folded: Bool { tall && hingeBent }
+    /// The space kept clear on either side of the crease.
+    private static let creaseGap: CGFloat = 22
+
     var body: some View {
         NavigationStack {
             deskLayout
@@ -102,6 +115,10 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
+        // A panel hangs on a button of one layout: when the desk turns or folds into another, it
+        // closes rather than open again later from somewhere else.
+        .onChanged(of: tall) { _ in panel = nil }
+        .onChanged(of: compact) { _ in panel = nil }
         .onChanged(of: session.ink.drying) { _ in canvas.setEvaporation(session.ink.evaporation) }
         .onChanged(of: scenePhase) { phase in
             if phase != .active { save() }
@@ -133,11 +150,13 @@ struct DeskView: View {
     /// beside the title, the bar would otherwise take the touches meant for the inkstone.
     private var dockLayer: some View {
         GeometryReader { geo in
-            let landscape = !compact && dockDownTheSide(in: geo.size)
+            let landscape = !compact && !tall && dockDownTheSide(in: geo.size)
             ZStack(alignment: landscape ? .trailing : .bottom) {
                 Color.clear.allowsHitTesting(false)
                 Group {
-                    if compact {
+                    if tall {
+                        tallDock(width: geo.size.width, height: folded ? geo.size.height / 2 - Self.creaseGap : nil)
+                    } else if compact {
                         phoneDock(size: geo.size)
                     } else {
                         dock(landscape: landscape, size: CGSize(width: geo.size.width, height: geo.size.height - topClearance))
@@ -147,7 +166,101 @@ struct DeskView: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dockFrame = $0 }
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { deskSize = $0 }
+        .background { HingeReader(partlyOpen: $hingeBent) }
+        .animation(.spring(duration: 0.45, bounce: 0.12), value: folded)
         .ignoresSafeArea(.container, edges: [.top, .bottom])
+    }
+
+    /// The Duo's upright dock: the bar's buttons along its top, then the inkstone and the water
+    /// bowl, large, side by side over the gauge and the paper, and the brushes down the right.
+    /// `height`, when the hinge is bent: the whole of the half below the crease, the bowls and
+    /// the brushes grown into it.
+    private func tallDock(width: CGFloat, height: CGFloat? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
+        let padding: CGFloat = 20
+        let brushWidth: CGFloat = height == nil ? 230 : 200
+        let left = width - 24 - 2 * padding - brushWidth - 16
+        let bowl = min(height == nil ? 210 : 240, (left - 18) / 2)
+        return VStack(spacing: 18) {
+            tallButtons
+            if height != nil { Spacer(minLength: 0) }
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 16) {
+                    HStack(spacing: 18) {
+                        inkstone(side: bowl, rim: 4)
+                        waterBowl(side: bowl, rim: 4)
+                    }
+                    HStack(alignment: .center, spacing: 18) {
+                        LiveLoadGauge(meter: session.meter, color: inkColor)
+                        paperCorner(landscape: true).frame(width: min(130, left * 0.36))
+                    }
+                }
+                .frame(width: left)
+                brushDock
+                    .frame(width: brushWidth, alignment: .leading)
+                    .padding(.trailing, -padding)
+            }
+            if height != nil { Spacer(minLength: 0) }
+        }
+        .padding(padding)
+        .frame(width: width - 24, height: height.map { $0 - 12 })
+        .clipShape(shape)
+        .deskClearGlass(in: shape)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .padding([.horizontal, .bottom], 12)
+    }
+
+    /// The bar's buttons, on the Duo's upright dock: back, undo and redo to the left, the rest to
+    /// the right, each opening its panel from where it stands.
+    private var tallButtons: some View {
+        HStack(spacing: 0) {
+            tallButton("返回作品集", "chevron.left") {
+                save()
+                onClose()
+            }
+            tallButton("撤销", "arrow.uturn.backward", enabled: canvas.canUndo) {
+                canvas.undo()
+                markDirty()
+            }
+            tallButton("重做", "arrow.uturn.forward", enabled: canvas.canRedo) {
+                canvas.redo()
+                markDirty()
+            }
+            Spacer(minLength: 8)
+            if canvas.isZoomed {
+                tallButton("还原缩放", "arrow.down.right.and.arrow.up.left") { canvas.resetZoom() }
+            }
+            tallButton("分享或保存图片", "square.and.arrow.up") { panel = .share }
+                .background { ShareAnchor(anchor: shareAnchor) }
+                .popover(isPresented: panelBinding(.share, shown: tall)) { sharePanel }
+            tallButton("书写回放", "play.circle", enabled: canvas.canReplay) {
+                save()
+                replay = canvas.recording
+            }
+            tallButton("换一张新纸", "doc.badge.plus") { confirmingClear = true }
+                .modifier(clearConfirmation)
+            tallButton("字帖：铺一张图片照着写", "photo") { panel = .copybook }
+                .popover(isPresented: panelBinding(.copybook, shown: tall)) { copybookPanel }
+            tallButton("书桌：桌面材质", "square.stack.3d.down.right") { panel = .desk }
+                .popover(isPresented: panelBinding(.desk, shown: tall)) { DeskPanel().panelBackground() }
+            tallButton("笔：压感灵敏度、防抖", "pencil.tip") { panel = .pen }
+                .popover(isPresented: panelBinding(.pen, shown: tall)) { PenPanel(session: session).panelBackground() }
+        }
+        .padding(.top, -4)
+    }
+
+    private func tallButton(_ label: LocalizedStringKey, _ symbol: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(desk.textColor.opacity(enabled ? 0.9 : 0.28))
+                .frame(width: 46, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     /// Whether the dock goes down the right rather than along the bottom: whichever leaves the
@@ -191,6 +304,8 @@ struct DeskView: View {
         } else {
             insets.bottom = canvas.maxY - dock.minY
         }
+        // Bent at the hinge: the sheet stays above the crease, clear of it.
+        if folded { insets.bottom = max(insets.bottom, canvas.maxY - (canvas.minY + deskSize.height / 2 - Self.creaseGap)) }
         return insets
     }
 
@@ -213,6 +328,14 @@ struct DeskView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        // On the Duo held upright the buttons are on the dock instead; only the title stays.
+        if !tall {
+            barItems
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var barItems: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarLeading) {
             Button {
                 save()
@@ -244,8 +367,8 @@ struct DeskView: View {
             Button { panel = .share } label: {
                 Label("分享或保存图片", systemImage: "square.and.arrow.up")
             }
-            .background { if !compact { ShareAnchor(anchor: shareAnchor) } }
-            .popover(isPresented: panelBinding(.share, shown: !compact)) { sharePanel }
+            .background { if !compact && !tall { ShareAnchor(anchor: shareAnchor) } }
+            .popover(isPresented: panelBinding(.share, shown: !compact && !tall)) { sharePanel }
             Button {
                 save()
                 replay = canvas.recording
@@ -600,7 +723,34 @@ struct DeskView: View {
         canvas.onCopybook = { artwork.copybook = $0 }
         canvas.onStrokeEnd = { markDirty() }
         if ProcessInfo.processInfo.arguments.contains("-demo") { canvas.view?.runDemo() }
+        #if DEBUG
+        showForScreenshot()
+        #endif
     }
+
+    #if DEBUG
+    /// Store screenshots (marketing/appstore): `-shotPanel <name>` opens a panel and
+    /// `-shotReplay YES` starts the replay, once the desk has settled.
+    private func showForScreenshot() {
+        let defaults = UserDefaults.standard
+        let wanted: Panel? = switch defaults.string(forKey: "shotPanel") {
+        case "brush": .brush
+        case "ink": .ink
+        case "paper": .paper
+        case "desk": .desk
+        case "pen": .pen
+        case "share": .share
+        case "copybook": .copybook
+        default: nil
+        }
+        let replaying = defaults.bool(forKey: "shotReplay")
+        guard wanted != nil || replaying else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if let wanted { panel = wanted }
+            if replaying { replay = canvas.recording }
+        }
+    }
+    #endif
 
     private func markDirty() {
         // The demo writes over whichever work is open: that is never to be kept.
