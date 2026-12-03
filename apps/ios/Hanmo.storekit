@@ -1,0 +1,34 @@
+{
+  "identifier" : "7C1D0E52",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "9.90",
+      "familyShareable" : false,
+      "internalID" : "6760000001",
+      "localizations" : [
+        {
+          "description" : "作品不限数量、导出书写回放、iCloud 同步",
+          "displayName" : "翰墨 Pro",
+          "locale" : "zh_Hans"
+        }
+      ],
+      "productID" : "so.oooo.hanmo.pro",
+      "referenceName" : "Hanmo Pro",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_locale" : "zh_Hans",
+    "_storefront" : "CHN"
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

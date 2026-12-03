@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct HanmoApp: App {
     @StateObject private var store = ArtworkStore()
+    @StateObject private var pro = ProStore()
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -15,9 +16,15 @@ struct HanmoApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(pro)
+                // Syncing runs only while it is both paid for and asked for.
+                .onChanged(of: pro.cloudOn) { store.setCloud($0) }
                 // Coming back to the app: see what the other devices have done meanwhile.
                 .onChanged(of: phase) { now in
-                    if now == .active { store.sync() }
+                    if now == .active {
+                        store.sync()
+                        Task { await pro.refresh() }
+                    }
                 }
         }
     }

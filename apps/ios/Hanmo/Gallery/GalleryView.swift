@@ -3,6 +3,7 @@ import SwiftUI
 /// 作品集：每件作品是一张摊在桌上的纸，可以收进文件夹。
 struct GalleryView: View {
     @EnvironmentObject private var store: ArtworkStore
+    @EnvironmentObject private var pro: ProStore
     /// Thumbnails report where they are, as the source of the zoom into the desk.
     @ObservedObject var frames: ThumbnailFrames
     let onOpen: (Artwork) -> Void
@@ -24,7 +25,8 @@ struct GalleryView: View {
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
     @State private var confirmingDelete = false
-    @State private var showingCloud = false
+    @State private var showingSettings = false
+    @State private var paywall: PaywallReason?
     /// A work being played back, with how it was written.
     @State private var replay: (work: Artwork, recording: InkRecording)?
 
@@ -96,6 +98,8 @@ struct GalleryView: View {
                 creating = false
             }
         }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(item: $paywall) { PaywallView(reason: $0) }
         .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("作品名", text: $newTitle)
             Button("好") {
@@ -206,8 +210,7 @@ struct GalleryView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                DeskButton(symbol: cloudSymbol, label: "iCloud 同步") { showingCloud = true }
-                    .popover(isPresented: $showingCloud) { cloudPanel.panelBackground() }
+                DeskButton(symbol: "gearshape", label: "设置") { showingSettings = true }
                 if !(shownWorks.isEmpty && shownFolders.isEmpty) {
                     DeskButton(symbol: waterfall ? "square.grid.2x2" : "rectangle.3.group",
                                label: waterfall ? "切换到网格视图" : "切换到瀑布流视图") {
@@ -233,7 +236,8 @@ struct GalleryView: View {
                     .buttonStyle(.plain)
                 }
                 Button {
-                    creating = true
+                    // The free plan holds only so many works of one's own.
+                    if pro.canAdd(to: store.ownCount) { creating = true } else { paywall = .works }
                 } label: {
                     pill("铺纸", symbol: "plus")
                 }
@@ -241,43 +245,6 @@ struct GalleryView: View {
             }
         }
         .frame(minHeight: 48)
-    }
-
-    private var cloudSymbol: String {
-        switch store.cloudState {
-        case .unavailable: "icloud.slash"
-        case .syncing: "arrow.triangle.2.circlepath.icloud"
-        case .waiting: "icloud.and.arrow.down"
-        case .idle: "checkmark.icloud"
-        }
-    }
-
-    private var cloudPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("iCloud 同步").font(.system(size: 17, weight: .semibold, design: .serif))
-            Group {
-                switch store.cloudState {
-                case .unavailable:
-                    Text("未开启。请在系统设置里登录 iCloud，并为翰墨打开 iCloud 云盘。")
-                case .syncing:
-                    Text("正在同步…")
-                case .waiting:
-                    Text("正在从 iCloud 下载作品…")
-                case .idle(let date):
-                    Text("已同步 · \(date.formatted(date: .omitted, time: .shortened))")
-                }
-            }
-            .font(.system(size: 14))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            if store.cloudState != .unavailable {
-                Button("立即同步") { store.sync() }
-                    .font(.system(size: 15, weight: .medium))
-                    .disabled(store.cloudState == .syncing)
-            }
-        }
-        .padding(18)
-        .frame(width: 260, alignment: .leading)
     }
 
     private func pill(_ title: String, symbol: String) -> some View {
@@ -347,6 +314,9 @@ struct GalleryView: View {
         let selected = selection.contains(work.id)
         return VStack(spacing: waterfall ? 0 : 12) {
             thumbnail(work)
+                .overlay(alignment: .topLeading) {
+                    if store.isSample(work) { SampleMark() }
+                }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.rects[work.id] = $0 }
                 // The sheet itself is in flight to or from the desk.
                 .opacity(frames.flying == work.id ? 0 : 1)
@@ -420,6 +390,10 @@ struct GalleryView: View {
                     }
                 }
                 Button {
+                    guard pro.canAdd(to: store.ownCount) else {
+                        paywall = .works
+                        return
+                    }
                     withAnimation(.spring(duration: 0.4, bounce: 0.15)) { _ = store.duplicate(work) }
                 } label: {
                     Label("复制一份", systemImage: "plus.square.on.square")
@@ -744,6 +718,21 @@ private struct GalleryLayout: Layout {
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
                        proposal: ProposedViewSize(width: frame.width, height: frame.height))
         }
+    }
+}
+
+/// On the corner of a sample work that came with the app: it does not count towards the free
+/// plan's works.
+private struct SampleMark: View {
+    var body: some View {
+        Text("示例")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .background(Capsule().fill(.black.opacity(0.45)))
+            .padding(7)
+            .accessibilityLabel("示例作品")
     }
 }
 

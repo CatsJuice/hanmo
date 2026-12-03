@@ -11,6 +11,8 @@ import Foundation
 /// `Documents/folders.json`, `Documents/deleted.json`.
 final class CloudSync: @unchecked Sendable {
     enum State: Equatable {
+        /// Syncing is switched off in the app (it is a Pro feature, and the user's to turn on).
+        case off
         /// Not signed in to iCloud, or iCloud Drive is off for the app.
         case unavailable
         case syncing
@@ -30,6 +32,8 @@ final class CloudSync: @unchecked Sendable {
     private var resolved = false
     private var pending = false
     private var running = false
+    /// Syncing is switched on. Only touched on `queue`.
+    private var on = false
     private var query: NSMetadataQuery?
     private var observers: [NSObjectProtocol] = []
     /// Works that must not be overwritten from iCloud just now (the one open on the desk).
@@ -44,9 +48,27 @@ final class CloudSync: @unchecked Sendable {
         self.local = local
     }
 
+    /// Stops syncing and watching the container. The works on the device and in iCloud stay as
+    /// they are; `start()` picks up again from there.
+    func stop() {
+        query?.stop()
+        query = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        // After any pass already under way, so its last word is not taken for the state.
+        queue.async {
+            self.on = false
+            self.cloud = nil
+            self.resolved = false
+            self.pending = false
+            DispatchQueue.main.async { self.onState?(.off) }
+        }
+    }
+
     /// Finds the container and starts watching it. Safe to call again when the account changes.
     func start() {
         queue.async {
+            self.on = true
             let args = ProcessInfo.processInfo.arguments
             if let i = args.firstIndex(of: "-fakeCloud"), i + 1 < args.count {
                 // A plain folder standing in for iCloud, to try the merging without an account.
@@ -61,6 +83,8 @@ final class CloudSync: @unchecked Sendable {
             print("CloudSync container:", self.cloud?.path ?? "none")
             #endif
             DispatchQueue.main.async {
+                // Switched off again meanwhile.
+                guard !self.observers.isEmpty else { return }
                 if available { self.watch() } else { self.onState?(.unavailable) }
             }
             if available { self.kickLocked() }
@@ -103,6 +127,7 @@ final class CloudSync: @unchecked Sendable {
             if result.changedLocal { self.onLocalChange?() }
             self.onState?(result.waiting ? .waiting : .idle(Date()))
         }
+        guard on else { return }
         if pending {
             kickLocked()
         } else if result.waiting {

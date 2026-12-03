@@ -7,11 +7,13 @@ struct PlaybackView: View {
     let onClose: () -> Void
 
     @CurrentDesk private var desk
+    @EnvironmentObject private var pro: ProStore
     @StateObject private var canvas = CanvasController()
     /// A brush of its own, so playing back leaves the one on the desk as it was.
     @State private var brush = BrushState()
     @State private var speed: Double = 1
     @State private var exporting = false
+    @State private var paywall = false
     @State private var shareAnchor = ShareAnchor.Box()
 
     private static let speeds: [Double] = [1, 2, 4, 8]
@@ -25,6 +27,7 @@ struct PlaybackView: View {
         .overlay(alignment: .top) { header }
         .overlay(alignment: .bottom) { controls }
         .task { start() }
+        .sheet(isPresented: $paywall) { PaywallView(reason: .export) }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
     }
@@ -43,7 +46,8 @@ struct PlaybackView: View {
             }
             DeskButton(symbol: "square.and.arrow.up", label: "导出视频") {
                 canvas.pause()
-                exporting = true
+                // Watching is free; taking the video away is Pro.
+                if pro.isPro { exporting = true } else { paywall = true }
             }
             .background(ShareAnchor(anchor: shareAnchor))
             .popover(isPresented: $exporting) {
