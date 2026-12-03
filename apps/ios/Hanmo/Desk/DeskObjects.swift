@@ -61,7 +61,7 @@ struct FeltMat: View {
 
 struct DeskLabel: View {
     @CurrentDesk private var desk
-    let text: String
+    let text: LocalizedStringKey
     var body: some View {
         Text(text)
             .font(.system(size: 11, weight: .medium, design: .serif))
@@ -357,7 +357,7 @@ struct BrushDock: View {
                     onPick(kind)
                 } label: {
                     HStack(spacing: 9) {
-                        Text(kind.name)
+                        Text(kind.localizedName)
                             .font(.system(size: 11, weight: selected ? .bold : .regular, design: .serif))
                             .tracking(1)
                             .foregroundStyle(desk.textColor.opacity(selected ? 0.95 : 0.55))
@@ -376,7 +376,7 @@ struct BrushDock: View {
                     .offset(x: selected ? 0 : slide)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("毛笔 \(kind.name)")
+                .accessibilityLabel("毛笔 \(kind.localizedName)")
             }
             rubber
         }
@@ -428,7 +428,7 @@ struct PaperStack: View {
                     .rotationEffect(.degrees([-8, 6, -4, 3, 0][i]))
                     .offset(x: CGFloat([-7, 7, -4, 4, 0][i]), y: CGFloat([6, -5, 5, -3, 0][i]))
             }
-            Text(paper.name)
+            Text(paper.localizedName)
                 .font(.system(size: 13, weight: .medium, design: .serif))
                 .foregroundStyle(paper.flecks > 0 ? Color(red: 0.95, green: 0.8, blue: 0.4) : Color.black.opacity(0.42))
         }
@@ -448,8 +448,8 @@ struct InkStick: View {
             .fill(LinearGradient(colors: [Color(white: 0.2), Color(white: 0.05), Color(white: 0.11)], startPoint: .top, endPoint: .bottom))
             .overlay(
                 HStack(spacing: 4) {
-                    Text("翰").font(.system(size: 13, weight: .bold, design: .serif))
-                    Text("墨").font(.system(size: 13, weight: .bold, design: .serif))
+                    Text(verbatim: "翰").font(.system(size: 13, weight: .bold, design: .serif))
+                    Text(verbatim: "墨").font(.system(size: 13, weight: .bold, design: .serif))
                     Spacer(minLength: 2)
                     RoundedRectangle(cornerRadius: 2)
                         .fill(color)
@@ -486,9 +486,14 @@ struct LoadGauge: View {
 
     private var column: some View {
         VStack(spacing: 6) {
+            // Two characters stand one over the other; a word in another script lies across.
             VStack(spacing: 2) {
-                DeskLabel(text: "含")
-                DeskLabel(text: "墨")
+                let label = String(localized: "含墨")
+                if label.count <= 2, label.unicodeScalars.allSatisfy({ $0.value >= 0x2E80 }) {
+                    ForEach(Array(label.enumerated()), id: \.offset) { DeskLabel(text: LocalizedStringKey(String($0.element))) }
+                } else {
+                    DeskLabel(text: "含墨")
+                }
             }
             .fixedSize()
             GeometryReader { geo in
@@ -511,7 +516,8 @@ struct LoadGauge: View {
 
     private var row: some View {
         HStack(spacing: 8) {
-            DeskLabel(text: "含墨")
+            // On one line however narrow the dock: the bar gives way instead.
+            DeskLabel(text: "含墨").fixedSize()
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(desk.textColor.opacity(0.2))
@@ -534,7 +540,7 @@ struct LoadGauge: View {
 struct DeskButton: View {
     @CurrentDesk private var desk
     let symbol: String
-    let label: String
+    let label: LocalizedStringKey
     var enabled = true
     /// Shown filled in: the tool this button stands for is the one in use.
     var active = false

@@ -4,6 +4,7 @@ import SwiftUI
 struct DeskMaterial: Identifiable, Hashable {
     var id: String
     var name: String
+    var localizedName: String { localized(name) }
     /// 0 timber, 1 bamboo, 2 stone (see `deskSurface` in Surfaces.metal).
     var kind: Float
     var dark: RGB

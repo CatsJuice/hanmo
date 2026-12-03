@@ -1,0 +1,800 @@
+{
+  "zh-Hans": {
+    "hero": [
+      "一张会用墨的书桌",
+      "铺纸、蘸墨、落笔、洗笔，在屏幕上写毛笔字"
+    ],
+    "desk": [
+      "笔锋跟着手走",
+      "压感控制粗细，放倒笔杆出侧锋，转折处笔毛拖在后面"
+    ],
+    "ink": [
+      "墨会洇开，也会风干",
+      "墨色、浓淡和风干速度都能调，笔上的墨写着写着就少了"
+    ],
+    "paper": [
+      "五种纸，手感各不相同",
+      "生宣、半熟宣、熟宣、毛边纸、洒金红宣，还有方格、田字格、米字格"
+    ],
+    "replay": [
+      "一笔一画，原样回放",
+      "按原来的笔顺和节奏重写一遍，还能导出成视频"
+    ],
+    "surface": [
+      "换一张书桌",
+      "十一种桌面材质，从胡桃木到纯白，默认跟随深浅色"
+    ],
+    "brush": [
+      "小楷到斗笔",
+      "四支笔和一块橡皮，粗细、压感灵敏度、防抖都可以调"
+    ],
+    "share": [
+      "写好了，拿去分享",
+      "可以隐藏辅助线，或者连纸一起去掉，只导出透明底的墨迹"
+    ],
+    "duoCover": [
+      "合上也能看",
+      "在外屏翻翻作品集"
+    ],
+    "duoOpen": [
+      "展开就是一张大书桌",
+      "iPhone Duo 展开后，砚台和毛笔放在一旁"
+    ]
+  },
+  "en": {
+    "hero": [
+      "A desk with real ink",
+      "Lay the paper, load the brush, write and rinse: brush calligraphy on screen"
+    ],
+    "desk": [
+      "The brush follows your hand",
+      "Pressure sets the width, a tilted pencil lays the brush on its side, and the hairs trail through each turn"
+    ],
+    "ink": [
+      "Ink bleeds, then dries",
+      "Set the colour, the density and how fast it dries. The brush runs dry as you write"
+    ],
+    "paper": [
+      "Five papers, each its own feel",
+      "Raw, semi-sized and sized xuan, maobian and gold-fleck red, with grids to write in"
+    ],
+    "replay": [
+      "Every stroke, played back",
+      "Rewrite a piece in its own stroke order and rhythm, and export it as a video"
+    ],
+    "surface": [
+      "Pick your desk",
+      "Eleven surfaces from walnut to pure white, or follow light and dark mode"
+    ],
+    "brush": [
+      "From fine to banner brush",
+      "Four brushes and an eraser, with width, pressure and smoothing to tune"
+    ],
+    "share": [
+      "Share what you wrote",
+      "Hide the guides, or leave out the paper and export just the ink on a clear background"
+    ],
+    "duoCover": [
+      "Closed, still at hand",
+      "Browse your works on the outer screen"
+    ],
+    "duoOpen": [
+      "Open it into a full desk",
+      "On iPhone Duo the inkstone and brushes sit beside the sheet"
+    ]
+  },
+  "zh-Hant": {
+    "hero": [
+      "一張會用墨的書桌",
+      "鋪紙、沾墨、落筆、洗筆，在螢幕上寫毛筆字"
+    ],
+    "desk": [
+      "筆鋒跟著手走",
+      "壓力控制粗細，放倒筆桿出側鋒，轉折處筆毛拖在後頭"
+    ],
+    "ink": [
+      "墨會暈開，也會風乾",
+      "墨色、濃淡和乾燥速度都能調，筆上的墨越寫越少"
+    ],
+    "paper": [
+      "五種紙，手感各異",
+      "生宣、半熟宣、熟宣、毛邊紙、灑金紅宣，還有方格、田字格、米字格"
+    ],
+    "replay": [
+      "一筆一畫，原樣重播",
+      "照原本的筆順和節奏重寫一遍，還能匯出成影片"
+    ],
+    "surface": [
+      "換一張書桌",
+      "十一種桌面材質，從胡桃木到純白，預設跟隨淺色／深色模式"
+    ],
+    "brush": [
+      "從小楷到斗筆",
+      "四支筆加一塊橡皮擦，粗細、壓力靈敏度、防手震都能調"
+    ],
+    "share": [
+      "寫好了，拿去分享",
+      "可以隱藏輔助線，或連紙一起拿掉，只匯出透明背景的墨跡"
+    ],
+    "duoCover": [
+      "闔上也能看",
+      "在外螢幕翻翻作品集"
+    ],
+    "duoOpen": [
+      "展開就是大書桌",
+      "iPhone Duo 展開後，硯台和毛筆擺在一旁"
+    ]
+  },
+  "ja": {
+    "hero": [
+      "墨のある書き机",
+      "紙を敷き、墨をつけ、書いて、筆を洗う。画面の上で書道を"
+    ],
+    "desk": [
+      "筆が手についてくる",
+      "筆圧で太さが変わり、ペンを寝かせれば側筆に。転折では穂先があとを追う"
+    ],
+    "ink": [
+      "墨はにじみ、乾く",
+      "墨の色、濃さ、乾く速さを調整。書くほどに筆の墨は減っていく"
+    ],
+    "paper": [
+      "紙で変わる書き味",
+      "生宣紙、半熟宣紙、熟宣紙、毛辺紙、金砂子紅宣紙。マス目や十字マス、米字マスも"
+    ],
+    "replay": [
+      "筆順どおりに再生",
+      "書いたときの筆順とリズムでもう一度。動画にも書き出せます"
+    ],
+    "surface": [
+      "机を替える",
+      "胡桃材から真っ白まで十一種の天板。ライト／ダークに自動で合わせます"
+    ],
+    "brush": [
+      "小筆から特大筆まで",
+      "筆四本と消しゴム。太さ、筆圧の感度、手ぶれ補正を調整できます"
+    ],
+    "share": [
+      "書けたら、共有",
+      "補助線を隠したり、紙ごと外して透明背景の墨だけを書き出したり"
+    ],
+    "duoCover": [
+      "閉じても見られる",
+      "外側の画面で作品をめくって"
+    ],
+    "duoOpen": [
+      "開けば大きな書き机",
+      "iPhone Duoを開くと、硯と筆はかたわらに"
+    ]
+  },
+  "ko": {
+    "hero": [
+      "먹을 쓰는 책상",
+      "종이를 펴고, 먹을 찍고, 쓰고, 붓을 씻어요. 화면 위의 붓글씨"
+    ],
+    "desk": [
+      "붓끝이 손을 따라와요",
+      "필압으로 굵기를, Pencil을 눕혀 측봉을. 꺾이는 곳에선 붓털이 뒤따라와요"
+    ],
+    "ink": [
+      "번지고, 마르는 먹",
+      "먹색, 농담, 마르는 속도까지 조절. 쓸수록 붓의 먹은 줄어들어요"
+    ],
+    "paper": [
+      "종이마다 다른 손맛",
+      "생선지, 반숙선지, 숙선지, 모변지, 금박 홍선지. 모눈·십자·방사 격자도"
+    ],
+    "replay": [
+      "한 획 한 획 그대로",
+      "원래의 획순과 리듬대로 다시 쓰고, 영상으로도 내보내요"
+    ],
+    "surface": [
+      "책상을 바꿔 보세요",
+      "호두나무부터 순백까지 열한 가지 상판. 라이트·다크 모드를 따라가요"
+    ],
+    "brush": [
+      "소필부터 특대필까지",
+      "붓 네 자루와 지우개. 굵기, 필압 감도, 손떨림 보정을 조절해요"
+    ],
+    "share": [
+      "다 썼다면, 공유",
+      "안내선을 숨기거나 종이까지 빼고 투명 배경의 먹 자국만 내보내요"
+    ],
+    "duoCover": [
+      "닫아도 볼 수 있게",
+      "바깥 화면에서 작품을 넘겨 봐요"
+    ],
+    "duoOpen": [
+      "펼치면 넓은 책상",
+      "iPhone Duo를 펼치면 벼루와 붓이 한쪽에 놓여요"
+    ]
+  },
+  "de": {
+    "hero": [
+      "Ein Tisch für Tusche",
+      "Papier auflegen, Pinsel tränken, schreiben, auswaschen: Kalligrafie am Bildschirm"
+    ],
+    "desk": [
+      "Der Pinsel folgt dir",
+      "Druck bestimmt die Breite, Neigen legt den Pinsel flach, in Kurven ziehen die Haare nach"
+    ],
+    "ink": [
+      "Tusche, die verläuft",
+      "Farbe, Dichte und Trockenzeit einstellbar. Beim Schreiben wird der Pinsel leer"
+    ],
+    "paper": [
+      "Fünf Papiere",
+      "Rohes, halbgeleimtes und geleimtes Xuan, Maobian und rotes Gold-Xuan, dazu Raster"
+    ],
+    "replay": [
+      "Strich für Strich",
+      "Ein Werk in seiner Strichfolge und seinem Rhythmus neu geschrieben, auch als Video"
+    ],
+    "surface": [
+      "Wähle deinen Tisch",
+      "Elf Oberflächen von Nussbaum bis Reinweiß, oder passend zu Hell und Dunkel"
+    ],
+    "brush": [
+      "Von fein bis riesig",
+      "Vier Pinsel und ein Radiergummi; Breite, Druck und Glättung lassen sich anpassen"
+    ],
+    "share": [
+      "Teile, was du schreibst",
+      "Hilfslinien ausblenden oder nur die Tusche auf transparentem Grund exportieren"
+    ],
+    "duoCover": [
+      "Zugeklappt griffbereit",
+      "Blättere auf dem Außendisplay durch deine Werke"
+    ],
+    "duoOpen": [
+      "Offen ein ganzer Tisch",
+      "Auf dem iPhone Duo liegen Tuschestein und Pinsel neben dem Blatt"
+    ]
+  },
+  "fr": {
+    "hero": [
+      "Un bureau à l’encre",
+      "Posez le papier, chargez le pinceau, écrivez, rincez : la calligraphie sur écran"
+    ],
+    "desk": [
+      "Le pinceau suit la main",
+      "La pression règle l’épaisseur, le Pencil incliné couche le pinceau, les poils suivent"
+    ],
+    "ink": [
+      "L’encre diffuse et sèche",
+      "Couleur, densité et séchage réglables. Le pinceau s’épuise au fil de l’écriture"
+    ],
+    "paper": [
+      "Cinq papiers",
+      "Xuan brut, mi-encollé et encollé, maobian et xuan rouge doré, avec des grilles"
+    ],
+    "replay": [
+      "Trait après trait",
+      "Réécrivez une œuvre dans son ordre et son rythme d’origine, puis exportez-la en vidéo"
+    ],
+    "surface": [
+      "Choisissez votre bureau",
+      "Onze surfaces, du noyer au blanc pur, ou en suivant le mode clair et sombre"
+    ],
+    "brush": [
+      "Du fin au géant",
+      "Quatre pinceaux et une gomme, avec épaisseur, pression et lissage à régler"
+    ],
+    "share": [
+      "Partagez vos écrits",
+      "Masquez les repères, ou retirez le papier pour n’exporter que l’encre sur fond transparent"
+    ],
+    "duoCover": [
+      "Fermé, toujours là",
+      "Parcourez vos œuvres sur l’écran extérieur"
+    ],
+    "duoOpen": [
+      "Ouvert, un vrai bureau",
+      "Sur iPhone Duo, la pierre à encre et les pinceaux se rangent à côté de la feuille"
+    ]
+  },
+  "es": {
+    "hero": [
+      "Un escritorio con tinta",
+      "Extiende el papel, carga el pincel, escribe y enjuaga: caligrafía en pantalla"
+    ],
+    "desk": [
+      "El pincel sigue tu mano",
+      "La presión marca el grosor, inclinar el Pencil tumba el pincel y las cerdas te siguen"
+    ],
+    "ink": [
+      "La tinta se corre y seca",
+      "Ajusta color, densidad y secado. El pincel se queda sin tinta mientras escribes"
+    ],
+    "paper": [
+      "Cinco papeles",
+      "Xuan crudo, semiencolado y encolado, maobian y xuan rojo dorado, con cuadrículas"
+    ],
+    "replay": [
+      "Trazo a trazo",
+      "Vuelve a escribir una obra con su orden y ritmo originales, y expórtala en vídeo"
+    ],
+    "surface": [
+      "Elige tu escritorio",
+      "Once superficies, del nogal al blanco puro, o según el modo claro y oscuro"
+    ],
+    "brush": [
+      "De fino a gigante",
+      "Cuatro pinceles y una goma, con grosor, presión y suavizado ajustables"
+    ],
+    "share": [
+      "Comparte lo que escribes",
+      "Oculta las guías o quita el papel y exporta solo la tinta sobre fondo transparente"
+    ],
+    "duoCover": [
+      "Cerrado, a mano",
+      "Repasa tus obras en la pantalla exterior"
+    ],
+    "duoOpen": [
+      "Todo un escritorio",
+      "En el iPhone Duo, la piedra de tinta y los pinceles quedan junto al papel"
+    ]
+  },
+  "it": {
+    "hero": [
+      "Scrittoio con inchiostro",
+      "Stendi la carta, intingi il pennello, scrivi e sciacqua: calligrafia sullo schermo"
+    ],
+    "desk": [
+      "Il pennello ti segue",
+      "La pressione dà lo spessore, il Pencil inclinato corica il pennello, i peli seguono"
+    ],
+    "ink": [
+      "L’inchiostro si spande",
+      "Regola colore, densità e asciugatura. Scrivendo, il pennello si scarica"
+    ],
+    "paper": [
+      "Cinque carte",
+      "Xuan grezzo, semicollato e collato, maobian e xuan rosso dorato, con griglie"
+    ],
+    "replay": [
+      "Tratto dopo tratto",
+      "Riscrivi un’opera con il suo ordine e il suo ritmo, ed esportala come video"
+    ],
+    "surface": [
+      "Scegli il tuo scrittoio",
+      "Undici superfici, dal noce al bianco puro, o in base al tema chiaro e scuro"
+    ],
+    "brush": [
+      "Dal fine al gigante",
+      "Quattro pennelli e una gomma, con spessore, pressione e stabilizzazione regolabili"
+    ],
+    "share": [
+      "Condividi ciò che scrivi",
+      "Nascondi le guide, o togli la carta ed esporta solo l’inchiostro su fondo trasparente"
+    ],
+    "duoCover": [
+      "Chiuso, sempre a portata",
+      "Sfoglia le tue opere sullo schermo esterno"
+    ],
+    "duoOpen": [
+      "Uno scrittoio intero",
+      "Su iPhone Duo pietra per inchiostro e pennelli stanno accanto al foglio"
+    ]
+  },
+  "nl": {
+    "hero": [
+      "Echte inkt op je bureau",
+      "Papier neerleggen, penseel vullen, schrijven en spoelen: kalligrafie op je scherm"
+    ],
+    "desk": [
+      "Penseel volgt je hand",
+      "Druk bepaalt de dikte, een gekantelde Pencil legt het penseel plat, de haren slepen mee"
+    ],
+    "ink": [
+      "Inkt vloeit en droogt",
+      "Stel kleur, dichtheid en droogtijd in. Al schrijvend raakt het penseel leeg"
+    ],
+    "paper": [
+      "Vijf soorten papier",
+      "Ruw, halfgelijmd en gelijmd xuan, maobian en rood goudvlok-xuan, met rasters"
+    ],
+    "replay": [
+      "Streek voor streek",
+      "Schrijf een werk opnieuw in eigen streekvolgorde en ritme, en exporteer het als video"
+    ],
+    "surface": [
+      "Kies je bureau",
+      "Elf oppervlakken, van walnoot tot puur wit, of volgens licht en donker"
+    ],
+    "brush": [
+      "Van fijn tot jumbo",
+      "Vier penselen en een gum, met dikte, druk en afvlakking om af te stellen"
+    ],
+    "share": [
+      "Deel wat je schrijft",
+      "Verberg de hulplijnen, of laat het papier weg en exporteer alleen de inkt, transparant"
+    ],
+    "duoCover": [
+      "Dicht, toch bij de hand",
+      "Blader door je werken op het buitenscherm"
+    ],
+    "duoOpen": [
+      "Open, een heel bureau",
+      "Op iPhone Duo liggen inktsteen en penselen naast het vel"
+    ]
+  },
+  "pl": {
+    "hero": [
+      "Prawdziwy tusz na biurku",
+      "Rozłóż papier, nabierz tuszu, pisz i płucz pędzel: kaligrafia na ekranie"
+    ],
+    "desk": [
+      "Pędzel idzie za ręką",
+      "Nacisk daje grubość, pochylony Pencil kładzie pędzel, a włosie wlecze się w zakrętach"
+    ],
+    "ink": [
+      "Tusz płynie i schnie",
+      "Ustaw kolor, gęstość i schnięcie. Pędzel wysycha w trakcie pisania"
+    ],
+    "paper": [
+      "Pięć rodzajów papieru",
+      "Surowy, półklejony i klejony Xuan, maobian i czerwony Xuan ze złotem, z kratkami"
+    ],
+    "replay": [
+      "Kreska po kresce",
+      "Odtwórz pracę w jej kolejności kresek i rytmie, a potem wyeksportuj jako wideo"
+    ],
+    "surface": [
+      "Wybierz biurko",
+      "Jedenaście blatów, od orzecha po czystą biel, albo zgodnie z trybem jasnym i ciemnym"
+    ],
+    "brush": [
+      "Od cienkiego po wielki",
+      "Cztery pędzle i gumka, z regulacją grubości, nacisku i wygładzania"
+    ],
+    "share": [
+      "Pokaż, co napiszesz",
+      "Ukryj linie pomocnicze albo usuń papier i eksportuj sam tusz na przezroczystym tle"
+    ],
+    "duoCover": [
+      "Zamknięty, pod ręką",
+      "Przeglądaj prace na ekranie zewnętrznym"
+    ],
+    "duoOpen": [
+      "Otwarty, całe biurko",
+      "Na iPhone Duo kamień do tuszu i pędzle leżą obok arkusza"
+    ]
+  },
+  "pt-BR": {
+    "hero": [
+      "Tinta de verdade na mesa",
+      "Estenda o papel, carregue o pincel, escreva e lave: caligrafia na tela"
+    ],
+    "desk": [
+      "O pincel segue sua mão",
+      "A pressão define a espessura, o Pencil inclinado deita o pincel e as cerdas acompanham"
+    ],
+    "ink": [
+      "A tinta espalha e seca",
+      "Ajuste cor, densidade e secagem. O pincel vai secando enquanto você escreve"
+    ],
+    "paper": [
+      "Cinco papéis",
+      "Xuan cru, semiencolado e encolado, maobian e xuan vermelho e ouro, com grades"
+    ],
+    "replay": [
+      "Traço a traço",
+      "Reescreva uma obra na ordem e no ritmo originais e exporte como vídeo"
+    ],
+    "surface": [
+      "Escolha sua mesa",
+      "Onze superfícies, da nogueira ao branco puro, ou seguindo o modo claro e escuro"
+    ],
+    "brush": [
+      "Do fino ao gigante",
+      "Quatro pincéis e uma borracha, com espessura, pressão e suavização ajustáveis"
+    ],
+    "share": [
+      "Mostre o que escreveu",
+      "Oculte as guias ou tire o papel e exporte só a tinta com fundo transparente"
+    ],
+    "duoCover": [
+      "Fechado, sempre à mão",
+      "Folheie suas obras na tela externa"
+    ],
+    "duoOpen": [
+      "Aberto, uma mesa inteira",
+      "No iPhone Duo, a pedra de tinta e os pincéis ficam ao lado da folha"
+    ]
+  },
+  "ru": {
+    "hero": [
+      "Стол с настоящей тушью",
+      "Положите бумагу, наберите тушь, пишите и промывайте кисть — каллиграфия на экране"
+    ],
+    "desk": [
+      "Кисть идёт за рукой",
+      "Нажим задаёт толщину, наклон Pencil кладёт кисть набок, ворс тянется на поворотах"
+    ],
+    "ink": [
+      "Тушь течёт и сохнет",
+      "Цвет, плотность и скорость высыхания настраиваются. Кисть пустеет по ходу письма"
+    ],
+    "paper": [
+      "Пять видов бумаги",
+      "Сырая, полусырая и клеёная сюань, маобянь и красная с золотом, а ещё сетки"
+    ],
+    "replay": [
+      "Штрих за штрихом",
+      "Работа пишется заново в своём порядке черт и ритме, и её можно сохранить как видео"
+    ],
+    "surface": [
+      "Выберите стол",
+      "Одиннадцать поверхностей, от ореха до чистого белого, или по светлой и тёмной теме"
+    ],
+    "brush": [
+      "От тонкой до гиганта",
+      "Четыре кисти и ластик; толщина, нажим и сглаживание настраиваются"
+    ],
+    "share": [
+      "Поделитесь написанным",
+      "Скройте линии разметки или уберите бумагу и экспортируйте только тушь на прозрачном фоне"
+    ],
+    "duoCover": [
+      "Закрыт, но под рукой",
+      "Листайте работы на внешнем экране"
+    ],
+    "duoOpen": [
+      "Открыт — целый стол",
+      "На iPhone Duo тушечница и кисти лежат рядом с листом"
+    ]
+  },
+  "uk": {
+    "hero": [
+      "Стіл зі справжньою тушшю",
+      "Покладіть папір, наберіть туш, пишіть і промивайте пензель — каліграфія на екрані"
+    ],
+    "desk": [
+      "Пензель іде за рукою",
+      "Натиск задає товщину, нахил Pencil кладе пензель набік, ворс тягнеться на поворотах"
+    ],
+    "ink": [
+      "Туш розтікається й сохне",
+      "Колір, густина й швидкість висихання налаштовуються. Пензель порожніє під час письма"
+    ],
+    "paper": [
+      "П’ять видів паперу",
+      "Сира, напівсира й клеєна сюань, маобянь і червона із золотом, а ще сітки"
+    ],
+    "replay": [
+      "Штрих за штрихом",
+      "Робота пишеться знову у своєму порядку рисок і ритмі, і її можна зберегти як відео"
+    ],
+    "surface": [
+      "Оберіть стіл",
+      "Одинадцять поверхонь, від горіха до чистого білого, або за світлою й темною темою"
+    ],
+    "brush": [
+      "Від тонкого до гіганта",
+      "Чотири пензлі й гумка; товщину, натиск і згладжування можна налаштувати"
+    ],
+    "share": [
+      "Поділіться написаним",
+      "Сховайте лінії розмітки або приберіть папір і експортуйте лише туш на прозорому тлі"
+    ],
+    "duoCover": [
+      "Закритий, та під рукою",
+      "Гортайте роботи на зовнішньому екрані"
+    ],
+    "duoOpen": [
+      "Відкритий — цілий стіл",
+      "На iPhone Duo тушечниця й пензлі лежать поруч з аркушем"
+    ]
+  },
+  "tr": {
+    "hero": [
+      "Gerçek mürekkepli masa",
+      "Kâğıdı ser, fırçayı doldur, yaz ve çalkala: ekranda fırçayla hat"
+    ],
+    "desk": [
+      "Fırça elini izler",
+      "Baskı kalınlığı belirler, eğik Pencil fırçayı yatırır, kıllar dönüşlerde arkadan gelir"
+    ],
+    "ink": [
+      "Mürekkep yayılır, kurur",
+      "Rengi, yoğunluğu ve kuruma hızını ayarla. Yazdıkça fırçanın mürekkebi azalır"
+    ],
+    "paper": [
+      "Beş çeşit kâğıt",
+      "Ham, yarı âharlı ve âharlı Xuan, maobian ve altınlı kırmızı, ızgaralarla birlikte"
+    ],
+    "replay": [
+      "Çizgi çizgi tekrar",
+      "Bir eseri kendi çizgi sırası ve ritmiyle yeniden yaz, video olarak dışa aktar"
+    ],
+    "surface": [
+      "Masanı seç",
+      "Cevizden saf beyaza on bir yüzey ya da açık ve koyu moda uyum"
+    ],
+    "brush": [
+      "İnceden deve",
+      "Dört fırça ve bir silgi; kalınlık, baskı ve yumuşatma ayarlanabilir"
+    ],
+    "share": [
+      "Yazdığını paylaş",
+      "Kılavuzları gizle ya da kâğıdı çıkarıp yalnızca mürekkebi şeffaf arka planla aktar"
+    ],
+    "duoCover": [
+      "Kapalıyken de elinde",
+      "Eserlerine dış ekrandan göz at"
+    ],
+    "duoOpen": [
+      "Açınca koca bir masa",
+      "iPhone Duo’da mürekkep taşı ve fırçalar kâğıdın yanında durur"
+    ]
+  },
+  "th": {
+    "hero": [
+      "โต๊ะเขียนที่มีหมึกจริง",
+      "ปูกระดาษ จุ่มหมึก ลงพู่กัน แล้วล้าง คัดอักษรพู่กันบนหน้าจอ"
+    ],
+    "desk": [
+      "พู่กันไปตามมือ",
+      "แรงกดกำหนดความหนา เอียง Pencil ได้เส้นข้างพู่กัน ขนพู่กันลากตามตรงหัวเลี้ยว"
+    ],
+    "ink": [
+      "หมึกซึม แล้วก็แห้ง",
+      "ปรับสี ความเข้ม และความเร็วในการแห้งได้ เขียนไปหมึกบนพู่กันก็ค่อยๆ หมด"
+    ],
+    "paper": [
+      "กระดาษห้าแบบ",
+      "เซวียนดิบ กึ่งสุก สุก กระดาษเหมาเปียน และเซวียนแดงโปรยทอง พร้อมตาราง"
+    ],
+    "replay": [
+      "เล่นซ้ำทีละเส้น",
+      "เขียนผลงานใหม่ตามลำดับเส้นและจังหวะเดิม แล้วส่งออกเป็นวิดีโอได้"
+    ],
+    "surface": [
+      "เปลี่ยนโต๊ะได้",
+      "พื้นโต๊ะสิบเอ็ดแบบ ตั้งแต่ไม้วอลนัตถึงขาวล้วน หรือตามโหมดสว่างและมืด"
+    ],
+    "brush": [
+      "ตั้งแต่เล็กถึงใหญ่พิเศษ",
+      "พู่กันสี่ด้ามกับยางลบ ปรับความหนา แรงกด และการลดสั่นได้"
+    ],
+    "share": [
+      "เขียนเสร็จ ก็แชร์เลย",
+      "ซ่อนเส้นช่วย หรือเอากระดาษออกแล้วส่งออกเฉพาะหมึกบนพื้นโปร่งใส"
+    ],
+    "duoCover": [
+      "ปิดเครื่องก็ยังดูได้",
+      "เปิดดูผลงานบนหน้าจอด้านนอก"
+    ],
+    "duoOpen": [
+      "กางออกเป็นโต๊ะใหญ่",
+      "บน iPhone Duo แท่นฝนหมึกและพู่กันวางอยู่ข้างแผ่นกระดาษ"
+    ]
+  },
+  "vi": {
+    "hero": [
+      "Bàn viết có mực thật",
+      "Trải giấy, chấm mực, hạ bút, rửa bút: viết thư pháp ngay trên màn hình"
+    ],
+    "desk": [
+      "Ngòi bút theo tay",
+      "Lực nhấn quyết định độ đậm, nghiêng Pencil để viết nét ngả, lông bút kéo theo khi ngoặt"
+    ],
+    "ink": [
+      "Mực loang, rồi khô",
+      "Chỉnh màu, độ đậm và tốc độ khô. Viết đến đâu, mực trên bút vơi đến đó"
+    ],
+    "paper": [
+      "Năm loại giấy",
+      "Sinh tuyên, bán thục tuyên, thục tuyên, giấy mao biên và tuyên đỏ rắc vàng, kèm ô kẻ"
+    ],
+    "replay": [
+      "Từng nét, phát lại",
+      "Viết lại tác phẩm đúng thứ tự nét và nhịp điệu ban đầu, rồi xuất thành video"
+    ],
+    "surface": [
+      "Đổi mặt bàn",
+      "Mười một mặt bàn, từ gỗ óc chó đến trắng tinh, hoặc theo chế độ sáng và tối"
+    ],
+    "brush": [
+      "Từ nhỏ đến cực lớn",
+      "Bốn cây bút và một cục tẩy; chỉnh được độ lớn, lực nhấn và chống rung"
+    ],
+    "share": [
+      "Viết xong, chia sẻ",
+      "Ẩn đường kẻ, hoặc bỏ luôn giấy để chỉ xuất nét mực trên nền trong suốt"
+    ],
+    "duoCover": [
+      "Gập lại vẫn xem được",
+      "Lật xem tác phẩm trên màn hình ngoài"
+    ],
+    "duoOpen": [
+      "Mở ra là bàn lớn",
+      "Trên iPhone Duo, nghiên mực và bút đặt ngay bên tờ giấy"
+    ]
+  },
+  "id": {
+    "hero": [
+      "Meja dengan tinta asli",
+      "Bentangkan kertas, celup kuas, tulis, lalu bilas: kaligrafi kuas di layar"
+    ],
+    "desk": [
+      "Kuas mengikuti tangan",
+      "Tekanan mengatur tebal, Pencil dimiringkan merebahkan kuas, bulu kuas ikut di tikungan"
+    ],
+    "ink": [
+      "Merembes, lalu mengering",
+      "Atur warna, kepekatan, dan kecepatan kering. Tinta di kuas berkurang saat menulis"
+    ],
+    "paper": [
+      "Lima jenis kertas",
+      "Xuan mentah, semi-olah, dan olahan, maobian, serta xuan merah emas, lengkap dengan kisi"
+    ],
+    "replay": [
+      "Goresan demi goresan",
+      "Tulis ulang karya sesuai urutan goresan dan iramanya, lalu ekspor jadi video"
+    ],
+    "surface": [
+      "Pilih mejamu",
+      "Sebelas permukaan, dari kayu walnut hingga putih bersih, atau ikuti mode terang dan gelap"
+    ],
+    "brush": [
+      "Dari kecil hingga jumbo",
+      "Empat kuas dan penghapus, dengan tebal, tekanan, dan penghalusan yang bisa diatur"
+    ],
+    "share": [
+      "Bagikan tulisanmu",
+      "Sembunyikan garis bantu, atau lepas kertasnya dan ekspor tintanya saja berlatar transparan"
+    ],
+    "duoCover": [
+      "Ditutup pun bisa dilihat",
+      "Lihat karyamu di layar luar"
+    ],
+    "duoOpen": [
+      "Dibuka, jadi meja besar",
+      "Di iPhone Duo, batu tinta dan kuas ada di samping kertas"
+    ]
+  },
+  "hi": {
+    "hero": [
+      "असली स्याही वाली मेज़",
+      "कागज़ बिछाएँ, ब्रश डुबोएँ, लिखें और धोएँ: स्क्रीन पर ब्रश कैलिग्राफ़ी"
+    ],
+    "desk": [
+      "ब्रश हाथ के साथ चले",
+      "दबाव से मोटाई, Pencil झुकाने पर ब्रश का किनारा, और मोड़ों पर बाल पीछे खिंचते हैं"
+    ],
+    "ink": [
+      "स्याही फैले, फिर सूखे",
+      "रंग, गाढ़ापन और सूखने की गति बदलें। लिखते-लिखते ब्रश की स्याही घटती है"
+    ],
+    "paper": [
+      "पाँच तरह के कागज़",
+      "कच्चा, अध-पक्का और पक्का शुआन, माओबियन और स्वर्ण-छींट लाल, ग्रिड के साथ"
+    ],
+    "replay": [
+      "स्ट्रोक दर स्ट्रोक",
+      "कृति को उसी स्ट्रोक क्रम और लय में दोबारा लिखें, और वीडियो में एक्सपोर्ट करें"
+    ],
+    "surface": [
+      "अपनी मेज़ चुनें",
+      "अखरोट से शुद्ध सफ़ेद तक ग्यारह सतहें, या लाइट और डार्क मोड के अनुसार"
+    ],
+    "brush": [
+      "छोटे से विशाल तक",
+      "चार ब्रश और एक रबर; मोटाई, दबाव और स्मूदिंग बदल सकते हैं"
+    ],
+    "share": [
+      "जो लिखा, शेयर करें",
+      "गाइड छिपाएँ, या कागज़ हटाकर सिर्फ़ स्याही को पारदर्शी बैकग्राउंड पर एक्सपोर्ट करें"
+    ],
+    "duoCover": [
+      "बंद होकर भी पास",
+      "बाहरी स्क्रीन पर अपनी कृतियाँ देखें"
+    ],
+    "duoOpen": [
+      "खोलें, पूरी मेज़",
+      "iPhone Duo पर इंकस्टोन और ब्रश कागज़ के बगल में रहते हैं"
+    ]
+  }
+}

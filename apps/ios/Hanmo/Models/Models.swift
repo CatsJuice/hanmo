@@ -1,6 +1,12 @@
 import SwiftUI
 import simd
 
+/// The name as the user's language has it. Names of papers, brushes, inks and the like are kept
+/// in Chinese in the model (they go into saved files and settings) and looked up when shown.
+func localized(_ name: String) -> String {
+    String(localized: String.LocalizationValue(name))
+}
+
 // MARK: - Colour
 
 struct RGB: Codable, Hashable {
@@ -34,6 +40,8 @@ struct InkColor: Identifiable, Codable, Hashable {
     var id: String
     var name: String
     var rgb: RGB
+
+    var localizedName: String { localized(name) }
 
     static let presets: [InkColor] = [
         InkColor(id: "xuan", name: "玄墨", rgb: RGB(0.07, 0.065, 0.06)),
@@ -81,6 +89,9 @@ struct PaperKind: Identifiable, Codable, Hashable {
     /// 洒金
     var flecks: Double
 
+    var localizedName: String { localized(name) }
+    var localizedDetail: String { localized(detail) }
+
     static let presets: [PaperKind] = [
         PaperKind(id: "sheng", name: "生宣", detail: "吸水极强，墨分五色，易洇", tint: RGB(0.955, 0.945, 0.915),
                   guide: RGB(0.72, 0.2, 0.15), absorbency: 1.0, grain: 0.55, friction: 0.62, fiber: 0.7, flecks: 0),
@@ -102,6 +113,8 @@ struct PaperSize: Identifiable, Hashable {
     var name: String
     var widthCM: Double
     var heightCM: Double
+
+    var localizedName: String { localized(name) }
 
     static let presets: [PaperSize] = [
         PaperSize(name: "小品", widthCM: 33, heightCM: 33),
@@ -126,6 +139,7 @@ enum GuideStyle: String, Codable, CaseIterable, Identifiable {
         case .jiugong: "九宫格"
         }
     }
+    var localizedName: String { localized(name) }
     var shaderIndex: Float {
         switch self {
         case .none: 0
@@ -161,6 +175,9 @@ struct BrushKind: Identifiable, Codable, Hashable {
     var capacity: Double
     var hair: RGB
     var handle: RGB
+
+    var localizedName: String { localized(name) }
+    var localizedDetail: String { localized(detail) }
 
     static let presets: [BrushKind] = [
         BrushKind(id: "xiaokai", name: "小楷", detail: "狼毫 · 劲挺，宜小字", widthCM: 0.5, tuftCM: 2.4,

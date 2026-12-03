@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct HanmoApp: App {
+    @UIApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @StateObject private var store = ArtworkStore()
+    @StateObject private var pro = ProStore()
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -15,9 +17,15 @@ struct HanmoApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(pro)
+                // Syncing runs only while it is both paid for and asked for.
+                .onChanged(of: pro.cloudOn) { store.setCloud($0) }
                 // Coming back to the app: see what the other devices have done meanwhile.
                 .onChanged(of: phase) { now in
-                    if now == .active { store.sync() }
+                    if now == .active {
+                        store.sync()
+                        Task { await pro.refresh() }
+                    }
                 }
         }
     }
@@ -46,19 +54,21 @@ struct RootView: View {
     @State private var heroOpacity = 1.0
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                GalleryView(frames: frames) { present($0) }
-                if let work = open {
-                    // The desk and its tools only fade; the sheet is what moves.
-                    DeskView(artwork: work, onCanvasFrame: { frames.canvas = $0 }) { dismiss(work.id) }
-                        .id(work.id)
-                        // Nothing inside the desk takes part in the flight's animation.
-                        .transaction { $0.animation = nil }
-                        .opacity(deskShown ? 1 : 0)
-                        .allowsHitTesting(deskShown)
-                        .zIndex(1)
-                }
+        ZStack {
+            GalleryView(frames: frames) { present($0) }
+            if let work = open {
+                // The desk and its tools only fade; the sheet is what moves.
+                DeskView(artwork: work, onCanvasFrame: { frames.canvas = $0 }) { dismiss(work.id) }
+                    .id(work.id)
+                    // Nothing inside the desk takes part in the flight's animation.
+                    .transaction { $0.animation = nil }
+                    .opacity(deskShown ? 1 : 0)
+                    .allowsHitTesting(deskShown)
+                    .zIndex(1)
+            }
+            // Thumbnails and the canvas say where they are on the screen, so the flight is
+            // drawn over the whole of it.
+            GeometryReader { geo in
                 if let work = hero {
                     // Laid out once at its size on the desk and only ever transformed, so the
                     // flight is a plain scale and move.
@@ -78,18 +88,20 @@ struct RootView: View {
                     .scaleEffect(k)
                     .position(x: rect.midX, y: rect.midY)
                     .opacity(heroOpacity)
-                    .allowsHitTesting(false)
-                    .zIndex(2)
                 }
             }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .zIndex(2)
         }
-        .ignoresSafeArea()
         .onChanged(of: open?.id) { store.editing = $0 }
         .onAppear {
             Perf.watchMainThread()
             // Launch argument for UI checks: open (or create) a sheet straight away.
             if ProcessInfo.processInfo.arguments.contains("-openDesk") {
-                open = store.works.first ?? store.create(title: "试笔", paperID: "sheng", size: PaperSize.presets[1], guide: GuideConfig())
+                // `-shotWork <id>` picks the work, for the store screenshots.
+                let wanted = UserDefaults.standard.string(forKey: "shotWork").flatMap(UUID.init(uuidString:))
+                open = store.works.first { $0.id == wanted } ?? store.works.first ?? store.create(title: "试笔", paperID: "sheng", size: PaperSize.presets[1], guide: GuideConfig())
                 deskShown = true
             }
         }

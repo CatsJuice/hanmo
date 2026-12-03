@@ -7,11 +7,13 @@ struct PlaybackView: View {
     let onClose: () -> Void
 
     @CurrentDesk private var desk
+    @EnvironmentObject private var pro: ProStore
     @StateObject private var canvas = CanvasController()
     /// A brush of its own, so playing back leaves the one on the desk as it was.
     @State private var brush = BrushState()
     @State private var speed: Double = 1
     @State private var exporting = false
+    @State private var paywall = false
     @State private var shareAnchor = ShareAnchor.Box()
 
     private static let speeds: [Double] = [1, 2, 4, 8]
@@ -25,6 +27,7 @@ struct PlaybackView: View {
         .overlay(alignment: .top) { header }
         .overlay(alignment: .bottom) { controls }
         .task { start() }
+        .sheet(isPresented: $paywall) { PaywallView(reason: .export) }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
     }
@@ -43,7 +46,8 @@ struct PlaybackView: View {
             }
             DeskButton(symbol: "square.and.arrow.up", label: "导出视频") {
                 canvas.pause()
-                exporting = true
+                // Watching is free; taking the video away is Pro.
+                if pro.isPro { exporting = true } else { paywall = true }
             }
             .background(ShareAnchor(anchor: shareAnchor))
             .popover(isPresented: $exporting) {
@@ -58,7 +62,7 @@ struct PlaybackView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: Device.isPhone ? 8 : 14) {
             Button {
                 canvas.restart()
             } label: {
@@ -77,11 +81,13 @@ struct PlaybackView: View {
 
             ProgressView(value: min(canvas.playhead, canvas.playLength), total: max(canvas.playLength, 0.01))
                 .tint(.primary)
-                .frame(width: 260)
+                // On an iPhone the bar takes what the buttons leave.
+                .frame(minWidth: 60, maxWidth: 260)
 
             Text("\(Self.clock(canvas.playhead)) / \(Self.clock(canvas.playLength))")
                 .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(.secondary)
+                .fixedSize()
 
             Menu {
                 Picker("速度", selection: $speed) {
@@ -97,11 +103,12 @@ struct PlaybackView: View {
         .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(.primary)
         .buttonStyle(.plain)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Device.isPhone ? 12 : 18)
         .padding(.vertical, 8)
         .deskGlass(in: Capsule(), interactive: false)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
-        .padding(.bottom, 24)
+        .padding(.horizontal, 12)
+        .padding(.bottom, Device.isPhone ? 8 : 24)
         .onChanged(of: speed) { canvas.setSpeed($0) }
     }
 
@@ -202,7 +209,7 @@ struct VideoExportPanel: View {
         let name = artwork.title.replacingOccurrences(of: "/", with: "-")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + " 书写.mp4")
+        let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + " " + String(localized: "书写") + ".mp4")
         Task {
             let result: Bool? = await Task.detached(priority: .userInitiated) {
                 try? video.render(to: url) { value in
@@ -221,6 +228,6 @@ struct VideoExportPanel: View {
 
     private static func clock(_ seconds: Double) -> String {
         let s = max(0, Int(seconds.rounded()))
-        return s < 60 ? "\(s) 秒" : String(format: "%d 分 %02d 秒", s / 60, s % 60)
+        return s < 60 ? String(localized: "\(s) 秒") : String(localized: "\(s / 60) 分 \(String(format: "%02d", s % 60)) 秒")
     }
 }

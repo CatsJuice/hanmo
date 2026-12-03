@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private struct PanelSection<Content: View>: View {
-    let title: String
+    let title: LocalizedStringKey
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -17,7 +17,7 @@ private struct PanelSection<Content: View>: View {
 }
 
 private struct ChoiceChip: View {
-    let title: String
+    let title: LocalizedStringKey
     let selected: Bool
     let action: () -> Void
 
@@ -72,7 +72,7 @@ struct EraserPanel: View {
                         }
                         .frame(width: 62, height: 62)
                     }
-                    Text(String(format: "%.1f 厘米", session.eraserSize))
+                    Text("\(String(format: "%.1f", session.eraserSize)) 厘米")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -156,7 +156,7 @@ struct CopybookPanel: View {
         }
     }
 
-    private func wideButton(_ title: String, primary: Bool, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+    private func wideButton(_ title: LocalizedStringKey, primary: Bool, destructive: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 15, weight: .semibold))
@@ -302,8 +302,9 @@ struct BrushPanel: View {
                                 .frame(width: 104, height: 38)
                                 .shadow(color: .black.opacity(0.3), radius: 2, x: 1, y: 2)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(kind.name).font(.system(size: 16, weight: .semibold, design: .serif))
-                                Text(kind.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                                Text(kind.localizedName).font(.system(size: 16, weight: .semibold, design: .serif))
+                                Text(kind.localizedDetail).font(.system(size: 12)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer()
                             if selected { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)) }
@@ -359,7 +360,7 @@ struct InkPanel: View {
                                     .fill(ink.rgb.color)
                                     .frame(width: 38, height: 38)
                                     .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.12), lineWidth: selected ? 2.5 : 1).padding(-4))
-                                Text(ink.name).font(.system(size: 12, design: .serif))
+                                Text(ink.localizedName).font(.system(size: 12, design: .serif))
                             }
                             .frame(maxWidth: .infinity, minHeight: 64)
                             .contentShape(Rectangle())
@@ -418,8 +419,8 @@ struct PaperOptions: View {
                             .frame(width: 34, height: 34)
                             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(0.15)))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(kind.name).font(.system(size: 15, weight: .semibold, design: .serif))
-                            Text(kind.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text(kind.localizedName).font(.system(size: 15, weight: .semibold, design: .serif))
+                            Text(kind.localizedDetail).font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if selected { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)) }
@@ -436,7 +437,7 @@ struct PaperOptions: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(GuideStyle.allCases) { style in
-                        ChoiceChip(title: style.name, selected: guide.style == style) { guide.style = style }
+                        ChoiceChip(title: LocalizedStringKey(style.name), selected: guide.style == style) { guide.style = style }
                     }
                 }
             }
@@ -459,7 +460,7 @@ struct PaperSizeOptions: View {
         PanelSection(title: "尺寸　\(Int(widthCM)) × \(Int(heightCM)) 厘米") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(PaperSize.presets) { size in
-                    ChoiceChip(title: size.name, selected: size.widthCM == widthCM && size.heightCM == heightCM) {
+                    ChoiceChip(title: LocalizedStringKey(size.name), selected: size.widthCM == widthCM && size.heightCM == heightCM) {
                         widthCM = size.widthCM
                         heightCM = size.heightCM
                     }
@@ -537,7 +538,7 @@ struct DeskPanel: View {
                                     .frame(height: 62)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.12), lineWidth: selected ? 2.5 : 1))
-                                Text(material.name).font(.system(size: 12, weight: selected ? .semibold : .regular, design: .serif))
+                                Text(material.localizedName).font(.system(size: 12, weight: selected ? .semibold : .regular, design: .serif))
                             }
                             .contentShape(Rectangle())
                         }

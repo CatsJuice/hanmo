@@ -92,21 +92,34 @@ enum Rubber: Equatable {
 struct PaperCanvas: UIViewRepresentable {
     let controller: CanvasController
     let brush: BrushState
+    /// What lies over the edges of the canvas (the bar, the dock): the sheet rests clear of
+    /// it, and only goes under it when zoomed or slid.
+    var insets = EdgeInsets()
 
     func makeUIView(context: Context) -> PaperCanvasView {
         let view = PaperCanvasView(brush: brush)
         view.controller = controller
         controller.view = view
+        view.restInsets = insets
         return view
     }
 
-    func updateUIView(_ view: PaperCanvasView, context: Context) {}
+    func updateUIView(_ view: PaperCanvasView, context: Context) { view.restInsets = insets }
 }
 
 final class PaperCanvasView: MTKView, MTKViewDelegate {
     private(set) var renderer: PaperRenderer?
     private let engine: StrokeEngine
     weak var controller: CanvasController?
+    /// The part of the view the sheet is fitted into when not zoomed; the rest is covered.
+    var restInsets = EdgeInsets() {
+        didSet {
+            guard restInsets != oldValue else { return }
+            clampPan()
+            syncController()
+            wake()
+        }
+    }
     /// Keeps step with the undo history, so the writing can be played back.
     let recorder = InkRecorder()
     private var strokeTag = 0
@@ -162,9 +175,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if let device { renderer = PaperRenderer(device: device) }
         delegate = self
         colorPixelFormat = .bgra8Unorm
-        clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        isOpaque = false
-        backgroundColor = .clear
+        clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: Perf.opaque ? 1 : 0)
+        isOpaque = Perf.opaque
+        backgroundColor = Perf.opaque ? .black : .clear
         // The cached picture is copied straight into the drawable.
         framebufferOnly = false
         preferredFramesPerSecond = 120
@@ -527,10 +540,19 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         guard let renderer, renderer.width > 0 else { return .zero }
         let pad: CGFloat = 16
         let pw = CGFloat(renderer.width), ph = CGFloat(renderer.height)
-        let fit = min((bounds.width - 2 * pad) / pw, (bounds.height - 2 * pad) / ph)
+        let rest = restRect
+        let fit = max(0.0001, min((rest.width - 2 * pad) / pw, (rest.height - 2 * pad) / ph))
         let size = CGSize(width: pw * fit * zoom, height: ph * fit * zoom)
-        return CGRect(x: bounds.midX - size.width / 2 + pan.x, y: bounds.midY - size.height / 2 + pan.y,
+        return CGRect(x: rest.midX - size.width / 2 + pan.x, y: rest.midY - size.height / 2 + pan.y,
                       width: size.width, height: size.height)
+    }
+
+    /// The uncovered part of the view, where the sheet lies at rest.
+    var restRect: CGRect {
+        let i = restInsets
+        return CGRect(x: i.leading, y: i.top,
+                      width: max(1, bounds.width - i.leading - i.trailing),
+                      height: max(1, bounds.height - i.top - i.bottom))
     }
 
     private func sheetPoint(_ p: CGPoint) -> SIMD2<Float> {

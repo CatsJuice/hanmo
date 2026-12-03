@@ -12,7 +12,7 @@ final class ArtworkStore: ObservableObject {
     @Published private(set) var preparing: [UUID: Double] = [:]
 
     /// Where syncing with iCloud stands, for the gallery to show.
-    @Published private(set) var cloudState = CloudSync.State.unavailable
+    @Published private(set) var cloudState = CloudSync.State.off
     /// The work open on the desk: syncing leaves it alone until it is closed.
     var editing: UUID? {
         didSet { if editing != oldValue { sync() } }
@@ -31,8 +31,35 @@ final class ArtworkStore: ObservableObject {
         prepareInk()
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
-        cloud.start()
+        setCloud(ProStore.cloudWanted)
     }
+
+    private var cloudOn = false
+
+    /// Turns syncing with iCloud on or off. It is off unless a Pro user has asked for it.
+    func setCloud(_ on: Bool) {
+        guard on != cloudOn else { return }
+        cloudOn = on
+        if on { cloud.start() } else { cloud.stop() }
+    }
+
+    // MARK: Samples and the free plan
+
+    /// The ids of the sample works that come with the app. They stay samples however they are
+    /// edited, and do not count towards the free plan's works; a copy of one is a work like any other.
+    static let sampleIDs: Set<UUID> = {
+        guard let samples = Bundle.main.url(forResource: "SampleWorks", withExtension: nil) else { return [] }
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: samples, includingPropertiesForKeys: nil)) ?? []
+        return Set(dirs.compactMap { dir in
+            (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+                .flatMap { try? JSONDecoder().decode(Artwork.self, from: $0) }?.id
+        })
+    }()
+
+    func isSample(_ work: Artwork) -> Bool { Self.sampleIDs.contains(work.id) }
+
+    /// How many works count towards the free plan's limit: all but the samples.
+    var ownCount: Int { works.reduce(0) { $0 + (isSample($1) ? 0 : 1) } }
 
     /// The first time the app opens, the sample works that come with it are put in the library,
     /// ink, recording and all. They keep the ids they were baked with, so a second device does
@@ -179,7 +206,7 @@ final class ArtworkStore: ObservableObject {
     func duplicate(_ work: Artwork) -> Artwork {
         var copy = work
         copy.id = UUID()
-        copy.title = work.title + " 副本"
+        copy.title = work.title + " " + String(localized: "副本")
         copy.createdAt = Date()
         copy.updatedAt = Date()
         // Everything the work has on disk goes along; the record is then written over.

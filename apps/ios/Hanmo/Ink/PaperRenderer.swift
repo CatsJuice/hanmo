@@ -120,7 +120,12 @@ final class PaperRenderer {
     private var tileUntil: [CFTimeInterval] = []
     private var liveCount = 0
     private var simClock: Double = 0
-    private let stepDT: Double = 1.0 / 240.0
+    /// 120 steps a second: half the passes of 240 for ink that looks the same.
+    private let stepDT: Double = Perf.step240 ? 1.0 / 240.0 : 1.0 / 120.0
+    /// The flow per step was tuned at 240 steps a second; a longer step carries that much more.
+    private var stepScale: Float { Float(stepDT * 240) }
+    /// A slow frame catches up by at most a thirtieth of a second of steps.
+    private var maxSteps: Int { Int((8.0 / 240.0 / stepDT).rounded()) }
 
     var paper = PaperKind.presets[0]
     var guide = GuideConfig()
@@ -721,7 +726,7 @@ final class PaperRenderer {
         let absorb = Float(paper.absorbency)
         let dt = Float(stepDT)
         return StepUniforms(
-            a: SIMD4(0.085 * pow(absorb, 1.15), 0.8, 0.28, evaporation * dt),
+            a: SIMD4(0.085 * pow(absorb, 1.15) * stepScale, 0.8, 0.28, evaporation * dt),
             b: SIMD4((0.2 + 1.4 * evaporation) * dt, settle ? 1 : 0, 3.0, 0))
     }
 
@@ -782,13 +787,13 @@ final class PaperRenderer {
         let rects = liveRects()
         simClock += min(dt, 0.05)
         var steps = 0
-        while simClock >= stepDT, steps < 8 {
+        while simClock >= stepDT, steps < maxSteps {
             simClock -= stepDT
             steps += 1
             encodeStep(cb, settle: false, rects: rects)
             cur = 1 - cur
         }
-        if steps == 8 { simClock = 0 }
+        if steps == maxSteps { simClock = 0 }
     }
 
     func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,
