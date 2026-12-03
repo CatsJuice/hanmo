@@ -67,6 +67,8 @@ export class DeskScreen {
   error: string | null = null;
   private disposed = false;
   private lastSession = this.session.get();
+  /** When the pen last wrote with a dry brush, for the "dip the brush" notice. */
+  private dryAt = -Infinity;
 
   constructor(
     private gfx: Compositor,
@@ -79,6 +81,10 @@ export class DeskScreen {
       onHistory: () => hooks.invalidate(),
       onStrokeEnd: () => this.markDirty(),
       onWake: () => hooks.invalidate(),
+      onDry: () => {
+        this.dryAt = now();
+        hooks.invalidate();
+      },
     });
     this.paper.dpr = gfx.dpr;
     this.paper.setPaper(findPaper(artwork.paperID));
@@ -295,6 +301,7 @@ export class DeskScreen {
 
     this.buildDock(ui, L, desk, s);
     this.buildHeader(ui, L, desk);
+    this.dryNotice(ui, L, look);
     this.buildPanels(ui, desk);
   }
 
@@ -473,6 +480,23 @@ export class DeskScreen {
       rim('rim.water', waterX, by, 'refresh', '换一盂清水', () => this.session.changeWater());
     }
     ui.popClip();
+  }
+
+  /** Shown for a while after the pen tries to write with no ink on the brush. */
+  private dryNotice(ui: UI, L: DeskLayout, look: Desk['look']) {
+    const shown = now() - this.dryAt < 2.4;
+    if (shown) ui.wantsFrame = true;
+    const a = ui.spring('dry.fade', shown ? 1 : 0, { stiffness: 260, damping: 26 });
+    if (a < 0.01) return;
+    const label = '笔上已经没有墨了，先去蘸墨吧';
+    const style = SERIF(15, 600, 1);
+    const w = ui.sprites.measure(label, style).width + 36;
+    const h = 40;
+    const x = L.area.x + (L.area.w - w) / 2;
+    const y = L.area.y + 68 - (1 - a) * 10;
+    const bg: [number, number, number, number] = look.night ? [0.12, 0.12, 0.13, 0.92] : [1, 1, 1, 0.95];
+    ui.rect('dry.bg', { x, y, w, h }, h / 2, { fill: [bg[0], bg[1], bg[2], bg[3] * a], shadow: { dx: 0, dy: 3, blur: 10, color: [0, 0, 0, 0.2 * a] } });
+    ui.text('dry.tx', label, style, x + 18, y + (h - 15) / 2 - 2, look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82], { opacity: a });
   }
 
   /** How much ink the brush is carrying. Above the mark the brush is over-full and will blot. */

@@ -28,6 +28,8 @@ export interface PaperEvents {
   onStrokeEnd?: () => void;
   /** The sheet wants frames. */
   onWake?: () => void;
+  /** The pen is writing with a brush that has no ink left on it. */
+  onDry?: () => void;
 }
 
 /** What the pen rubs out with: a round rubber of a given size on the paper, or whole guide cells. */
@@ -450,6 +452,7 @@ export class PaperScene implements Drawable {
     }
     // A dry brush leaves no mark, so there is nothing to undo.
     this.strokeHasSnapshot = this.engine.brush.load > 0.003;
+    if (!this.strokeHasSnapshot) this.events.onDry?.();
     const first = this.sample(e);
     const seed = Math.random();
     if (this.strokeHasSnapshot) r.beginUndoStep(false, this.recorder.beginStroke(this.engine.brush, this.engine.paper, r.evaporation, seed, first));
@@ -497,6 +500,8 @@ export class PaperScene implements Drawable {
           this.engine.move(s);
           if (this.strokeHasSnapshot) this.recorder.add(s);
         }
+        // Ran dry partway through and still writing.
+        if (this.engine.brush.load <= 0.003) this.events.onDry?.();
       }
       this.wake(false);
     }
