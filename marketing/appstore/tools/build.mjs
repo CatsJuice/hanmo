@@ -73,10 +73,38 @@ async function measureBezels() {
       while (inset < 400 && clear(left + inset, top + inset)) inset++
       while (inset < 400 && !clear(left + inset, top + inset)) inset++
       const radius = inset / (1 - Math.SQRT1_2)
-      return { w, h, screen: { x: left, y: top, w: right - left + 1, h: bottom - top + 1, radius } }
+      // The hole's own shape, as a mask: every pixel not fully covered that connects to the
+      // middle, grown a few pixels to run under the bezel's soft inner edge. Corners need not
+      // match each other (the iPhone Duo's outer display is rounder on one side).
+      const open = new Uint8Array(w * h), stack = [(row * w) + (w >> 1)]
+      while (stack.length) {
+        const i = stack.pop()
+        if (open[i] || alpha[i * 4 + 3] > 250) continue
+        open[i] = 1
+        const x = i % w, y = (i - x) / w
+        if (x > 0) stack.push(i - 1); if (x < w - 1) stack.push(i + 1)
+        if (y > 0) stack.push(i - w); if (y < h - 1) stack.push(i + w)
+      }
+      const mask = context.createImageData(w, h)
+      const grow = 6
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!open[y * w + x]) continue
+        for (let dy = -grow; dy <= grow; dy += grow) for (let dx = -grow; dx <= grow; dx += grow) {
+          const xx = x + dx, yy = y + dy
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue
+          mask.data[(yy * w + xx) * 4 + 3] = 255
+        }
+      }
+      context.clearRect(0, 0, w, h); context.putImageData(mask, 0, 0)
+      return { w, h, mask: canvas.toDataURL('image/png'), screen: { x: left, y: top, w: right - left + 1, h: bottom - top + 1, radius } }
     }, url(bezelFile(bezel)))
   }
   await page.close()
+  for (const [name, bezel] of Object.entries(measured)) {
+    const file = path.join(build, 'bezels', `${name}-mask.png`)
+    writeFileSync(file, Buffer.from(bezel.mask.split(',')[1], 'base64'))
+    bezel.mask = file
+  }
   return measured
 }
 
@@ -106,10 +134,11 @@ function poster(lang, slide, [W, H], bezels) {
     // The screen runs a little under the bezel, so the hole's soft edge never shows white.
     const bleed = 4 / scale, s = bezel.screen
     const pct = (v, of) => `${(v / of) * 100}%`
+    // The capture is cut to the hole's own shape (measureBezels), so no corner shows past the bezel.
     return `<div class="device" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px">
+      <div class="hole" style="-webkit-mask-image:url('${url(bezel.mask)}');mask-image:url('${url(bezel.mask)}')">
       <img class="screen" src="${url(raw(lang, device.from, device.scene))}" style="left:${pct(s.x - bleed, bezel.w)};top:${pct(s.y - bleed, bezel.h)};
-        width:${pct(s.w + 2 * bleed, bezel.w)};height:${pct(s.h + 2 * bleed, bezel.h)};
-        border-radius:${pct(s.radius + bleed, s.w + 2 * bleed)} / ${pct(s.radius + bleed, s.h + 2 * bleed)}">
+        width:${pct(s.w + 2 * bleed, bezel.w)};height:${pct(s.h + 2 * bleed, bezel.h)}"></div>
       <img class="bezel" src="${url(bezelFile(device.bezel))}"></div>`
   }).join('')
   const icon = slide.icon
@@ -130,6 +159,7 @@ function poster(lang, slide, [W, H], bezels) {
     .device img{position:absolute;display:block}
     .screen{object-fit:cover;object-position:top}
     .bezel{left:0;top:0;width:100%;height:100%}
+    .hole{position:absolute;inset:0;-webkit-mask-size:100% 100%;mask-size:100% 100%}
   </style></head><body><section class="page">
     <header>${icon}<h1>${title}</h1><p>${sub}</p></header>${devices}</section><script>
     // A long headline moves the devices down, so they never run into the text, and shrinks

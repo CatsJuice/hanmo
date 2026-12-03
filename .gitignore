@@ -12,5 +12,3 @@ dist/
 !.claude/launch.json
 _site/
 
-# Store screenshots and device frames: large, and made by the marketing tools
-marketing/**/*.png
