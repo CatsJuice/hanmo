@@ -20,7 +20,8 @@ export interface PEvent {
 export interface Region extends Rect {
   id: string;
   clip?: Rect | null;
-  cursor?: string;
+  /** A CSS cursor, or one picked for the pointer (a pen may want none). */
+  cursor?: string | ((e: PointerEvent) => string);
   circle?: boolean;
   /** Takes a press; return false to let regions below have it. */
   onDown?: (p: PEvent) => boolean | void;
@@ -479,7 +480,8 @@ export class UI {
         r.onHover(this.pev(e));
         this.onInvalidate();
       }
-      this.gfx.canvas.style.cursor = r?.cursor ?? 'default';
+      const cursor = r?.cursor;
+      this.gfx.canvas.style.cursor = (typeof cursor === 'function' ? cursor(e) : cursor) ?? 'default';
       return;
     }
     const region = this.find(c.region);

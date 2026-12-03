@@ -142,6 +142,16 @@ export class StrokeEngine {
   // MARK: Stroke lifecycle
 
   /** Random phase of the bristle pattern for the current stroke. */
+  /**
+   * How the brush lies on the paper, for drawing it: the pressure (0–1), the root (where the
+   * hairs come down onto the paper, the head of the line), the tip trailing behind it, and the
+   * width of the footprint at the root, in sheet px. Null while the brush is off the paper.
+   */
+  get pose(): { press: number; root: Vec2; tip: Vec2; width: number } | null {
+    if (!this.isActive) return null;
+    return { press: this.press, root: [...this.root], tip: [...this.tip], width: this.width };
+  }
+
   get seed() {
     return this._seed;
   }
