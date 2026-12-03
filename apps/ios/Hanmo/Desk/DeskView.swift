@@ -126,14 +126,6 @@ struct DeskView: View {
                 .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
             DeskButton(symbol: "pencil.tip", label: "笔：压感灵敏度、防抖") { panel = .pen }
                 .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
-            DeskButton(symbol: "eraser", label: session.erasing ? "橡皮：擦除方式、大小" : "橡皮", active: session.erasing) {
-                // The first touch picks the rubber up; a touch while it is in the hand opens
-                // its settings. Taking a brush from the rest puts it down.
-                if session.erasing { panel = .eraser } else { session.erasing = true }
-            }
-            .popover(isPresented: panelBinding(.eraser)) {
-                EraserPanel(session: session, hasGuides: artwork.guide.style != .none).panelBackground()
-            }
             title.padding(.leading, 6)
             Spacer(minLength: 12)
             if canvas.isZoomed {
@@ -234,14 +226,17 @@ struct DeskView: View {
                 brushDock
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, -14)
+                Spacer(minLength: 0)
+                paperCorner(landscape: true).frame(width: bowl)
             } else {
-                // Only the heads, as in landscape; the handles are cut off at the frame.
+                // The paper before the brushes, which lie against the right end as they do in
+                // landscape: only the heads, the handles running off the dock's edge.
+                paperCorner(landscape: false).frame(height: bowl + 30)
+                Spacer(minLength: 0)
                 brushDock
                     .frame(width: brushWidth, alignment: .leading)
-                    .clipped()
+                    .padding(.trailing, -14)
             }
-            Spacer(minLength: 0)
-            paperCorner(landscape: landscape).frame(width: landscape ? bowl : nil, height: landscape ? nil : bowl + 30)
         }
         .padding(14)
         // Along the bottom the dock is as tall as its tallest piece (the brushes can stand taller
@@ -268,8 +263,18 @@ struct DeskView: View {
             } else {
                 session.brush = kind
             }
+        } onRubber: {
+            // The first touch picks the rubber up; a touch while it is in the hand opens its
+            // settings. Taking a brush from the rest puts it down.
+            if session.erasing { panel = .eraser } else { session.erasing = true }
         }
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
+        // On a view of its own: two popovers on one view do not both present.
+        .background {
+            Color.clear.popover(isPresented: panelBinding(.eraser), arrowEdge: .trailing) {
+                EraserPanel(session: session, hasGuides: artwork.guide.style != .none).panelBackground()
+            }
+        }
     }
 
     private func paperCorner(landscape: Bool) -> some View {

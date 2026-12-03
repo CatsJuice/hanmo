@@ -220,14 +220,108 @@ struct BrushHead: View {
     }
 }
 
-/// The brushes, laid so that only their heads reach in from the edge of the screen. The one in
-/// use is drawn further out.
+/// A block rubber lying among the brushes, its rubbing end to the left; the paper sleeve runs off
+/// the right edge.
+struct RubberBlock: View {
+    var scale: CGFloat = 1
+
+    /// Drawn size of the bare end and the block's thickness, in points.
+    static func metrics(scale: CGFloat = 1) -> (bare: CGFloat, thickness: CGFloat) { (24 * scale, 21 * scale) }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let m = Self.metrics(scale: scale)
+            let R = m.thickness / 2
+            let cy = size.height / 2
+            let x0: CGFloat = 1.5, xs = x0 + m.bare
+            let right = size.width + 6
+
+            // The block: its working end rubbed round, more at the corner that meets the paper.
+            var block = Path()
+            block.move(to: CGPoint(x: right, y: cy - R))
+            block.addLine(to: CGPoint(x: x0 + R * 0.8, y: cy - R))
+            block.addCurve(to: CGPoint(x: x0, y: cy - R * 0.2), control1: CGPoint(x: x0 + R * 0.25, y: cy - R), control2: CGPoint(x: x0, y: cy - R * 0.7))
+            block.addLine(to: CGPoint(x: x0 + R * 0.06, y: cy + R * 0.5))
+            block.addCurve(to: CGPoint(x: x0 + R * 0.62, y: cy + R), control1: CGPoint(x: x0 + R * 0.1, y: cy + R * 0.86), control2: CGPoint(x: x0 + R * 0.3, y: cy + R))
+            block.addLine(to: CGPoint(x: right, y: cy + R))
+            block.closeSubpath()
+
+            func grey(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
+            ctx.drawLayer { g in
+                g.clip(to: block)
+                g.fill(block, with: .linearGradient(
+                    Gradient(stops: [.init(color: grey(240, 237, 228), location: 0), .init(color: grey(252, 250, 244), location: 0.22),
+                                     .init(color: grey(236, 232, 221), location: 0.6), .init(color: grey(182, 176, 162), location: 1)]),
+                    startPoint: CGPoint(x: 0, y: cy - R), endPoint: CGPoint(x: 0, y: cy + R)))
+                // What it has taken off the paper stays on the end, in smears along the way it
+                // was rubbed.
+                let soot = grey(40, 38, 36)
+                g.fill(block, with: .linearGradient(
+                    Gradient(stops: [.init(color: soot.opacity(0.5), location: 0), .init(color: soot.opacity(0.2), location: 0.35),
+                                     .init(color: soot.opacity(0), location: 1)]),
+                    startPoint: CGPoint(x: x0, y: cy), endPoint: CGPoint(x: x0 + m.bare * 0.62, y: cy)))
+                let vs: [CGFloat] = [-0.62, -0.3, 0.02, 0.36, 0.68], lens: [CGFloat] = [0.3, 0.46, 0.36, 0.5, 0.28]
+                for i in 0..<5 {
+                    var smear = Path()
+                    smear.move(to: CGPoint(x: x0 + 1.5, y: cy + vs[i] * R))
+                    smear.addLine(to: CGPoint(x: x0 + m.bare * lens[i], y: cy + (vs[i] + 0.1) * R))
+                    g.stroke(smear, with: .color(grey(30, 28, 27).opacity(i % 2 == 0 ? 0.16 : 0.1)),
+                             style: StrokeStyle(lineWidth: max(0.8, R * 0.12), lineCap: .round))
+                }
+                // Rounded over at the end.
+                g.fill(block, with: .linearGradient(Gradient(colors: [.black.opacity(0.2), .clear]),
+                                                    startPoint: CGPoint(x: x0, y: cy), endPoint: CGPoint(x: x0 + R * 0.7, y: cy)))
+                // The sleeve's shadow on the rubber.
+                g.fill(Path(CGRect(x: xs - 5 * scale, y: cy - R, width: 5 * scale, height: R * 2)),
+                       with: .linearGradient(Gradient(colors: [.clear, .black.opacity(0.26)]),
+                                             startPoint: CGPoint(x: xs - 5 * scale, y: cy), endPoint: CGPoint(x: xs, y: cy)))
+                g.drawLayer { h in
+                    h.addFilter(.blur(radius: 0.6))
+                    var spec = Path()
+                    spec.move(to: CGPoint(x: x0 + R * 0.7, y: cy - R * 0.62))
+                    spec.addLine(to: CGPoint(x: xs - 2, y: cy - R * 0.62))
+                    h.stroke(spec, with: .color(.white.opacity(0.7)), style: StrokeStyle(lineWidth: max(0.8, R * 0.14), lineCap: .round))
+                }
+            }
+
+            // The sleeve: indigo paper wrapped a hair proud of the block.
+            let sr = R + 0.7
+            let sleeve = CGRect(x: xs, y: cy - sr, width: right - xs, height: sr * 2)
+            ctx.fill(Path(roundedRect: sleeve, cornerRadius: 1), with: .linearGradient(
+                Gradient(stops: [.init(color: grey(40, 60, 104), location: 0), .init(color: grey(58, 84, 138), location: 0.2),
+                                 .init(color: grey(38, 58, 102), location: 0.55), .init(color: grey(17, 27, 54), location: 1)]),
+                startPoint: CGPoint(x: 0, y: sleeve.minY), endPoint: CGPoint(x: 0, y: sleeve.maxY)))
+            // The cut edge of the paper catches the light.
+            ctx.fill(Path(CGRect(x: xs, y: sleeve.minY + 0.6, width: 0.8, height: sleeve.height - 1.2)), with: .color(.white.opacity(0.3)))
+            // Two gold rules, and the maker's name between them and the edge of the screen.
+            let gold = Gradient(stops: [.init(color: grey(158, 122, 56), location: 0), .init(color: grey(246, 220, 146), location: 0.3),
+                                        .init(color: grey(190, 148, 70), location: 0.66), .init(color: grey(84, 62, 30), location: 1)])
+            for (x, w) in [(xs + 4 * scale, 1.6), (xs + 4 * scale + 3.4, 0.8)] {
+                ctx.fill(Path(CGRect(x: x, y: sleeve.minY, width: w, height: sleeve.height)),
+                         with: .linearGradient(gold, startPoint: CGPoint(x: 0, y: sleeve.minY), endPoint: CGPoint(x: 0, y: sleeve.maxY)))
+            }
+            let glyphs = Array("翰墨")
+            let fontSize = max(7, R * 0.92)
+            for (i, glyph) in glyphs.enumerated() {
+                var g = ctx
+                g.translateBy(x: xs + 15 * scale + CGFloat(glyphs.count - 1 - i) * fontSize * 1.25, y: cy)
+                g.rotate(by: .degrees(90))
+                g.draw(Text(String(glyph)).font(.system(size: fontSize, weight: .semibold, design: .serif))
+                    .foregroundColor(grey(232, 198, 118).opacity(0.9)), at: .zero)
+            }
+        }
+    }
+}
+
+/// The brushes, laid so that only their heads reach in from the edge of the screen, and the rubber
+/// after them. The one in use is drawn further out.
 struct BrushDock: View {
     @CurrentDesk private var desk
     @ObservedObject var session: DeskSession
     @ObservedObject var meter: LoadMeter
     var scale: CGFloat = 1.4
     let onPick: (BrushKind) -> Void
+    let onRubber: () -> Void
 
     private var slide: CGFloat { 46 * scale }
 
@@ -263,8 +357,37 @@ struct BrushDock: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("毛笔 \(kind.name)")
             }
+            rubber
         }
         .animation(.spring(duration: 0.35, bounce: 0.25), value: session.brush.id)
+        .animation(.spring(duration: 0.35, bounce: 0.25), value: session.erasing)
+    }
+}
+
+private extension BrushDock {
+    var rubber: some View {
+        let selected = session.erasing
+        let m = RubberBlock.metrics(scale: scale)
+        return Button(action: onRubber) {
+            HStack(spacing: 9) {
+                Text("橡皮")
+                    .font(.system(size: 11, weight: selected ? .bold : .regular, design: .serif))
+                    .tracking(1)
+                    .foregroundStyle(desk.textColor.opacity(selected ? 0.95 : 0.55))
+                    .shadow(color: desk.textShadow, radius: 1, y: 1)
+                    .fixedSize()
+                RubberBlock(scale: scale)
+                    .frame(width: m.bare + 66 * scale + slide, height: m.thickness + 8)
+                    .shadow(color: .black.opacity(selected ? 0.5 : 0.6), radius: selected ? 7 : 2.5, x: selected ? 5 : 2, y: selected ? 10 : 3)
+            }
+            .frame(height: max(30, m.thickness + 10))
+            .padding(.leading, 10)
+            .fixedSize()
+            .contentShape(Rectangle())
+            .offset(x: selected ? 0 : slide)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(selected ? "橡皮：擦除方式、大小" : "橡皮")
     }
 }
 

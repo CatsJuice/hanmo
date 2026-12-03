@@ -20,6 +20,7 @@ import { alpha, button, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF
 import { setDeskMaterial, type Desk } from '../prefs';
 import type { DeskSession } from '../session';
 import { drawBrushHead } from './brushHead';
+import { drawRubber } from './rubber';
 
 export type Content = (x: number, y: number, w: number) => number;
 
@@ -39,6 +40,33 @@ export function brushSprite(ui: UI, kind: BrushKind, w: number, h: number, opts:
       const cx = c.getContext('2d')!;
       cx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawBrushHead(cx, kind, w, h, { ink: opts.ink, load, scale: opts.scale });
+      if (sh) {
+        ctx.shadowOffsetX = sh[0];
+        ctx.shadowOffsetY = sh[1];
+        ctx.shadowBlur = sh[2] * 2;
+        ctx.shadowColor = `rgb(0 0 0 / ${sh[3]})`;
+      }
+      ctx.drawImage(c, 0, 0, w, h);
+    },
+    sh ? 14 : 0,
+  );
+}
+
+/** The rubber as it lies among the brushes. */
+export function rubberSprite(ui: UI, w: number, h: number, opts: { scale?: number; shadow?: [number, number, number, number] } = {}) {
+  const sh = opts.shadow;
+  return ui.sprites.get(
+    `rubber|${w.toFixed(1)}x${h.toFixed(1)}|${opts.scale ?? 1}|${sh?.join(',') ?? ''}`,
+    w,
+    h,
+    (ctx) => {
+      const dpr = ui.sprites.dpr;
+      const c = document.createElement('canvas');
+      c.width = Math.ceil(w * dpr);
+      c.height = Math.ceil(h * dpr);
+      const cx = c.getContext('2d')!;
+      cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawRubber(cx, w, h, { scale: opts.scale });
       if (sh) {
         ctx.shadowOffsetX = sh[0];
         ctx.shadowOffsetY = sh[1];

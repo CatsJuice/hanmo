@@ -10,9 +10,10 @@ import { DeskSession } from '../session';
 import { store } from '../store';
 import { BRUSH_LEAN, BrushCursor } from './brushCursor';
 import { brushMetrics } from './brushHead';
+import { rubberMetrics } from './rubber';
 import { PaperScene } from './paper';
 import { playPaperSwap, reducedMotion } from './paperSwap';
-import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, sharePanel, type Content } from './panels';
+import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, rubberSprite, sharePanel, type Content } from './panels';
 
 type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser';
 
@@ -24,6 +25,15 @@ export interface DeskLayout {
   scale: number;
 }
 
+/** How tall each thing on the brush rest lies (the brushes, then the rubber), the gap between them and the height of them all. */
+function brushRest(scale: number) {
+  const metrics = BRUSHES.map((k) => brushMetrics(k, scale));
+  const itemH = metrics.map((m) => Math.max(30, m.diameter + 10));
+  itemH.push(Math.max(30, rubberMetrics(scale).thickness + 10));
+  const gap = 6 * scale;
+  return { metrics, itemH, gap, height: itemH.reduce((a, b) => a + b, 0) + gap * (itemH.length - 1) };
+}
+
 export function deskLayout(w: number, h: number): DeskLayout {
   const landscape = w >= h;
   const bowl = landscape ? Math.min(176, h * 0.165) : Math.min(170, w * 0.17);
@@ -32,13 +42,15 @@ export function deskLayout(w: number, h: number): DeskLayout {
     const dw = bowl + 52;
     return { landscape, bowl, scale, dock: { x: w - 12 - dw, y: 12, w: dw, h: h - 24 }, area: { x: 0, y: 0, w: w - dw - 12, h } };
   }
-  const dh = bowl + 64;
+  // Along the bottom the dock is as tall as its tallest piece: the brush rest can stand taller
+  // than a small bowl.
+  const dh = Math.max(bowl + 64, brushRest(scale).height + 28);
   return { landscape, bowl, scale, dock: { x: 12, y: h - 12 - dh, w: w - 24, h: dh }, area: { x: 0, y: 0, w, h: h - dh - 12 } };
 }
 
 const now = () => performance.now() / 1000;
 /** How many round buttons the header row holds before the title. */
-const HEADER_BUTTONS = 9;
+const HEADER_BUTTONS = 8;
 
 /** A bowl drawn into the shared canvas. */
 class BowlDrawable {
@@ -455,11 +467,10 @@ export class DeskScreen {
       cursor: 'default',
       onDown: (p) => p.e.pointerType === 'mouse',
     });
-    const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel; filled?: boolean } = {}) => {
+    const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel } = {}) => {
       const bx = x;
       resetTip(ui, key);
-      const panel = opts.panel ?? (key === 'h.eraser' ? 'eraser' : undefined);
-      if (panel) this.panelFrom.set(panel, { key, icon, rect: { x: bx, y, w: 44, h: 44 } });
+      if (opts.panel) this.panelFrom.set(opts.panel, { key, icon, rect: { x: bx, y, w: 44, h: 44 } });
       glassButton(ui, key, {
         x: bx,
         y,
@@ -469,7 +480,6 @@ export class DeskScreen {
         hidden: this.turnedIntoPanel(key),
         disabled: opts.disabled,
         active: !!opts.panel && this.panel === opts.panel,
-        filled: opts.filled,
         onClick: () => {
           this.anchor = { x: bx, y, w: 44, h: 44 };
           if (opts.panel) {
@@ -489,20 +499,6 @@ export class DeskScreen {
     btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
-    // The first touch picks the rubber up; a touch while it is in the hand opens its settings.
-    // Taking a brush from the rest puts it down.
-    const erasing = this.session.get().erasing;
-    btn(
-      'h.eraser',
-      'eraser',
-      erasing ? '橡皮：擦除方式、大小' : '橡皮',
-      () => {
-        // Asked at the moment of the click: two clicks may land before the next frame.
-        if (this.session.get().erasing) this.panel = this.panel === 'eraser' ? null : 'eraser';
-        else this.session.setErasing(true);
-      },
-      { filled: erasing },
-    );
     textField(ui, 'title', {
       x: x + 6,
       y,
@@ -583,10 +579,7 @@ export class DeskScreen {
     };
 
     const pad = 14;
-    const metrics = BRUSHES.map((k) => brushMetrics(k, L.scale));
-    const itemH = metrics.map((m) => Math.max(30, m.diameter + 10));
-    const brushGap = 6 * L.scale;
-    const brushesH = itemH.reduce((a, b) => a + b, 0) + brushGap * (BRUSHES.length - 1);
+    const { metrics, itemH, gap: brushGap, height: brushesH } = brushRest(L.scale);
     const slide = 46 * L.scale;
 
     if (L.landscape) {
@@ -623,16 +616,16 @@ export class DeskScreen {
       const cornerH = bowl + 30;
       const stackH = cornerH - 52, stackW = stackH / Math.SQRT2;
       const cornerW = Math.max(stackW + 32, 70);
-      const rest = d.x + d.w - pad - cornerW - 16 - x;
-      const gaugeW = Math.max(90, Math.min(170, rest * 0.4));
-      this.gauge(ui, x, cy - 10, gaugeW, look, s);
+      // Standing up beside the bowls, so the brushes get the width.
+      const gaugeW = 24;
+      this.gaugeColumn(ui, x, by, gaugeW, bowl, look, s);
       x += gaugeW + 16;
-      const brushW = Math.max(110, Math.min(260, rest - gaugeW - 32));
-      const spare = Math.max(0, rest - gaugeW - 16 - brushW);
-      ui.pushClip({ x: x + spare / 2, y: d.y, w: brushW, h: d.h });
-      this.brushes(ui, x + spare / 2, cy - brushesH / 2, false, L, look, s, metrics, itemH, brushGap, slide);
-      ui.popClip();
-      this.paperCorner(ui, d.x + d.w - pad - cornerW / 2, cy - cornerH / 2, cornerH, stackW, stackH, false, look);
+      // The brushes lie against the right end as they do in landscape, their handles running off
+      // the dock's edge; the paper sits between the gauge and their tips.
+      this.brushes(ui, d.x + d.w - pad + 28, cy - brushesH / 2, true, L, look, s, metrics, itemH, brushGap, slide);
+      const longest = Math.max(...metrics.map((m) => m.length + m.ferrule + 26 * L.scale)) + slide + 19 + 34;
+      const tips = d.x + d.w + 14 - longest;
+      this.paperCorner(ui, Math.max(x + cornerW / 2, (x + tips) / 2), cy - cornerH / 2, cornerH, stackW, stackH, false, look);
       rim('rim.ink', inkX, by, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
       rim('rim.water', waterX, by, 'refresh', '换一盂清水', () => this.session.changeWater());
     }
@@ -667,7 +660,23 @@ export class DeskScreen {
     ui.rect('gauge.mark', { x: tx + tw * 0.8, y: y + 4, w: 1, h: 12 }, 0, { fill: [1, 1, 1, 0.45] });
   }
 
-  /** The brushes, laid so that only their heads reach in from the edge. The one in use sits further out. */
+  /** The same standing up, filling from the bottom, with the label written down above it. */
+  private gaugeColumn(ui: UI, x: number, y: number, w: number, h: number, look: Desk['look'], s: ReturnType<DeskSession['get']>) {
+    const cx = x + w / 2;
+    const style = SERIF(11, 500);
+    const opacity = look.night ? 0.62 : 0.7;
+    deskText(ui, 'gauge.label', '含', style, cx, y, look, { align: 'center', opacity });
+    deskText(ui, 'gauge.label2', '墨', style, cx, y + 15, look, { align: 'center', opacity });
+    const ty = y + 36, th = Math.max(10, h - 36);
+    ui.rect('gauge.track', { x: cx - 6, y: ty, w: 12, h: th }, 6, { fill: alpha(look.deskInk, 0.2) });
+    const load = ui.spring('gauge.load', s.load, { stiffness: 200, damping: 28 });
+    const c = s.ink.color.rgb;
+    const fh = Math.max(12, th * Math.min(1, load));
+    if (load > 0.005) ui.rect('gauge.fill', { x: cx - 6, y: ty + th - fh, w: 12, h: fh }, 6, { fill: [c.r, c.g, c.b, 1], stroke: [1, 1, 1, 0.25], strokeWidth: 0.5 });
+    ui.rect('gauge.mark', { x: cx - 6, y: ty + th * 0.2, w: 12, h: 1 }, 0, { fill: [1, 1, 1, 0.45] });
+  }
+
+  /** The brushes, laid so that only their heads reach in from the edge, and the rubber after them. The one in use sits further out. */
   private brushes(
     ui: UI,
     edge: number,
@@ -723,6 +732,39 @@ export class DeskScreen {
       });
       y += h + gap;
     });
+
+    // The rubber: the first touch picks it up; a touch while it is in the hand opens its settings.
+    // Taking a brush from the rest puts it down.
+    {
+      const rm = rubberMetrics(L.scale);
+      const selected = s.erasing;
+      const key = 'brush.rubber';
+      const out = ui.spring(`${key}.slide`, selected ? 0 : slide, { stiffness: 260, damping: 20 });
+      const nameStyle = SERIF(11, selected ? 700 : 400, 1);
+      const nameW = ui.sprites.measure('橡皮', nameStyle).width;
+      const headW = rm.bare + 66 * L.scale + slide;
+      const headH = rm.thickness + 8;
+      const w = 10 + nameW + 9 + headW;
+      const h = itemH[BRUSHES.length];
+      const x0 = (fromRight ? Math.max(edge - w, L.dock.x + 4) : edge) + out;
+      const cy = y + h / 2;
+      deskText(ui, `${key}.name`, '橡皮', nameStyle, x0 + 10, cy - 8, look, { opacity: selected ? 0.95 : 0.55 });
+      const sprite = rubberSprite(ui, headW, headH, { scale: L.scale, shadow: selected ? [5, 10, 7, 0.45] : [2, 3, 2.5, 0.5] });
+      ui.sprite(`${key}.head`, sprite, x0 + 10 + nameW + 9, cy - headH / 2);
+      const rect = { x: x0, y, w, h };
+      ui.region({
+        id: key,
+        ...rect,
+        cursor: 'pointer',
+        onClick: () => {
+          // Asked at the moment of the click: two clicks may land before the next frame.
+          if (this.session.get().erasing) {
+            this.anchor = rect;
+            this.panel = this.panel === 'eraser' ? null : 'eraser';
+          } else this.session.setErasing(true);
+        },
+      });
+    }
   }
 
   private paperCorner(ui: UI, cx: number, top: number, size: number, stackW: number, stackH: number, landscape: boolean, look: Desk['look']) {
@@ -765,7 +807,7 @@ export class DeskScreen {
     const close = () => (this.panel = null);
     // Panels opened from a glass button grow out of it (and go back into it); the rest pop up by
     // what opened them.
-    const morphs: Panel[] = ['share', 'desk', 'pen', 'eraser', 'ink'];
+    const morphs: Panel[] = ['share', 'desk', 'pen', 'ink'];
     const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) => {
       const from = morphs.includes(p) ? this.panelFrom.get(p) : undefined;
       const anchor = from?.rect ?? this.anchor;
@@ -799,7 +841,7 @@ export class DeskScreen {
         this.hooks.invalidate,
       ),
     );
-    pop('eraser', 340, eraserPanel(ui, 'eraserpanel', this.session, hasGuides, look));
+    pop('eraser', 340, eraserPanel(ui, 'eraserpanel', this.session, hasGuides, look), 'left');
     pop('desk', 380, deskPanel(ui, 'deskpanel', desk));
     pop('pen', 340, penPanel(ui, 'penpanel', this.session, look));
     pop('ink', 340, inkPanel(ui, 'inkpanel', this.session, look));
