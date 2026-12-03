@@ -285,6 +285,30 @@ export class PaperScene implements Drawable {
   get playLength() {
     return this.player?.duration ?? 0;
   }
+  /**
+   * How the brush lies on the paper while it writes (see StrokeEngine.pose), in the page, CSS
+   * px. Null while it is off the paper.
+   */
+  get brushPose(): { press: number; root: { x: number; y: number }; tip: { x: number; y: number }; width: number } | null {
+    const pose = this.rubber || this.player ? null : this.engine.pose;
+    const r = this.renderer;
+    if (!pose || r.width === 0) return null;
+    const sr = this.sheetRect;
+    const k = sr.w / r.width;
+    const page = (p: [number, number]) => ({ x: sr.x + p[0] * k, y: sr.y + p[1] * k });
+    return { press: pose.press, root: page(pose.root), tip: page(pose.tip), width: pose.width * k };
+  }
+
+  /** How many CSS px a centimetre of the sheet takes on screen, as it lies now. */
+  get screenPxPerCM() {
+    const r = this.renderer;
+    return r.width === 0 ? 0 : (this.engine.pxPerCM * this.sheetRect.w) / r.width;
+  }
+
+  /** The sheet is showing a recording rather than taking the pen. */
+  get replaying() {
+    return !!this.player;
+  }
   get isPlaying() {
     const p = this.player;
     return !!p && !this.playbackPaused && p.clock < p.duration;
@@ -391,11 +415,13 @@ export class PaperScene implements Drawable {
 
   private setHover(e: PointerEvent | null) {
     const r = this.renderer;
-    if (!e || r.width === 0) {
+    // Only a hovering pen casts its shadow on the sheet: a mouse has the drawn brush, which
+    // throws its own.
+    if (!e || r.width === 0 || e.pointerType !== 'pen') {
       r.hover = [0, 0, 0, 0];
     } else {
       const p = this.sheetPoint({ x: e.clientX, y: e.clientY });
-      r.hover = [p[0] / r.width, p[1] / r.height, e.pointerType === 'pen' ? 0.15 : 0.35, this.drawingPointer === null ? 1 : 0];
+      r.hover = [p[0] / r.width, p[1] / r.height, 0.15, this.drawingPointer === null ? 1 : 0];
     }
     this.wake(false);
   }
