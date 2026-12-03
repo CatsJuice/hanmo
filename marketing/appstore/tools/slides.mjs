@@ -8,6 +8,7 @@ const iphone = (scene, box) => device('iphone-18-pro-max-silver', scene, box, { 
 const ipad = (scene, box) => device('ipad-pro-13-silver', scene, box, { from: 'ipad' })
 const folded = (scene, box) => device('iphone-duo-star-white-closed', scene, box, { from: 'duo-outer' })
 // The open iPhone Duo on its side: Apple's upright bezel turned a quarter counter-clockwise.
+const open = (scene, box) => device('iphone-duo-star-white-open', scene, box, { from: 'duo-upright' })
 const openWide = (scene, box) => device('iphone-duo-star-white-open-landscape', scene, box, { from: 'duo-inner' })
 
 const PHONE = { x: 6, y: 25, w: 88, h: 71 }
@@ -17,6 +18,8 @@ const WIDE = { x: 7, y: 28, w: 86, h: 67 }
 // The iPhone Duo's sizes: the outer display upright and the inner one on its side.
 const OUTER = [1398, 2034]
 const INNER_WIDE = [2853, 2007]
+const INNER = [2007, 2853]
+const UPRIGHT = { x: 7, y: 25, w: 86, h: 71 }
 
 const portraitSlides = (dev, box) => [
   { id: 'gallery', copy: 'hero', icon: true, devices: [dev('gallery', box)] },
@@ -39,10 +42,11 @@ export const targets = {
     slides: [
       { id: 'open-gallery', copy: 'hero', icon: true, size: INNER_WIDE, devices: [openWide('gallery', WIDE)] },
       { id: 'open-desk', copy: 'duoOpen', size: INNER_WIDE, devices: [openWide('desk', WIDE)] },
+      { id: 'upright-desk', copy: 'desk', size: INNER, devices: [open('desk', UPRIGHT)] },
       { id: 'cover-gallery', copy: 'duoCover', size: OUTER, devices: [folded('gallery', COVER)] },
       { id: 'open-replay', copy: 'replay', size: INNER_WIDE, devices: [openWide('replay', WIDE)] },
       { id: 'open-paper', copy: 'paper', size: INNER_WIDE, devices: [openWide('paper', WIDE)] },
-      { id: 'cover-desk', copy: 'desk', size: OUTER, devices: [folded('desk', COVER)] },
+      { id: 'upright-ink', copy: 'ink', size: INNER, devices: [open('ink', UPRIGHT)] },
       { id: 'cover-brush', copy: 'brush', size: OUTER, devices: [folded('brush', COVER)] },
       { id: 'open-surface', copy: 'surface', size: INNER_WIDE, devices: [openWide('surface', WIDE)] },
     ],
