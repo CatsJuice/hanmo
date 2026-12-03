@@ -20,6 +20,7 @@
 		3E588B7CB39FCB8580485076 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F084301ECD06A473EA951A51 /* Panels.swift */; };
 		3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */; };
 		51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E7100B3E836BB080BB13B0 /* DeskObjects.swift */; };
+		55F9D92F82AAF3C93B3F1989 /* Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDEF695C7C1FDD84ECB1B270 /* Device.swift */; };
 		6192D4801B54A91B71D0D733 /* Glass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */; };
 		626FD03F1BD263A04769B394 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BB19C27D27F685BBE90BA20 /* Models.swift */; };
 		64A3D05E90B971357B3AFF66 /* PlaybackVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */; };
@@ -79,6 +80,7 @@
 		ADF4F7EA2F35F508EF286530 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B93708C4BE94A5C24F75E217 /* InkRebuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkRebuild.swift; sourceTree = "<group>"; };
+		BDEF695C7C1FDD84ECB1B270 /* Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Device.swift; sourceTree = "<group>"; };
 		CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSession.swift; sourceTree = "<group>"; };
 		CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperRenderer.swift; sourceTree = "<group>"; };
 		DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkStore.swift; sourceTree = "<group>"; };
@@ -203,6 +205,7 @@
 			isa = PBXGroup;
 			children = (
 				EF42493A12CEF16F9E647804 /* Compat.swift */,
+				BDEF695C7C1FDD84ECB1B270 /* Device.swift */,
 				420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */,
 				349BC33F903093B6D9B3CB37 /* Perf.swift */,
 			);
@@ -328,6 +331,7 @@
 				51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */,
 				8D6260270A5A53FE07D43C5E /* DeskSession.swift in Sources */,
 				C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */,
+				55F9D92F82AAF3C93B3F1989 /* Device.swift in Sources */,
 				A05B49466645D914671D0D2F /* GalleryView.swift in Sources */,
 				6192D4801B54A91B71D0D733 /* Glass.swift in Sources */,
 				F9FD2164B497EC2F7E2ACDAB /* HanmoApp.swift in Sources */,
@@ -492,9 +496,8 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UIRequiresFullScreen = YES;
-				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -505,7 +508,7 @@
 				PRODUCT_NAME = Hanmo;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -523,9 +526,8 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UIRequiresFullScreen = YES;
-				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -536,7 +538,7 @@
 				PRODUCT_NAME = Hanmo;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

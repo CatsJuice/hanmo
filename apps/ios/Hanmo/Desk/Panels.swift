@@ -304,6 +304,7 @@ struct BrushPanel: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(kind.localizedName).font(.system(size: 16, weight: .semibold, design: .serif))
                                 Text(kind.localizedDetail).font(.system(size: 12)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer()
                             if selected { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)) }

@@ -53,19 +53,21 @@ struct RootView: View {
     @State private var heroOpacity = 1.0
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                GalleryView(frames: frames) { present($0) }
-                if let work = open {
-                    // The desk and its tools only fade; the sheet is what moves.
-                    DeskView(artwork: work, onCanvasFrame: { frames.canvas = $0 }) { dismiss(work.id) }
-                        .id(work.id)
-                        // Nothing inside the desk takes part in the flight's animation.
-                        .transaction { $0.animation = nil }
-                        .opacity(deskShown ? 1 : 0)
-                        .allowsHitTesting(deskShown)
-                        .zIndex(1)
-                }
+        ZStack {
+            GalleryView(frames: frames) { present($0) }
+            if let work = open {
+                // The desk and its tools only fade; the sheet is what moves.
+                DeskView(artwork: work, onCanvasFrame: { frames.canvas = $0 }) { dismiss(work.id) }
+                    .id(work.id)
+                    // Nothing inside the desk takes part in the flight's animation.
+                    .transaction { $0.animation = nil }
+                    .opacity(deskShown ? 1 : 0)
+                    .allowsHitTesting(deskShown)
+                    .zIndex(1)
+            }
+            // Thumbnails and the canvas say where they are on the screen, so the flight is
+            // drawn over the whole of it.
+            GeometryReader { geo in
                 if let work = hero {
                     // Laid out once at its size on the desk and only ever transformed, so the
                     // flight is a plain scale and move.
@@ -85,12 +87,12 @@ struct RootView: View {
                     .scaleEffect(k)
                     .position(x: rect.midX, y: rect.midY)
                     .opacity(heroOpacity)
-                    .allowsHitTesting(false)
-                    .zIndex(2)
                 }
             }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .zIndex(2)
         }
-        .ignoresSafeArea()
         .onChanged(of: open?.id) { store.editing = $0 }
         .onAppear {
             Perf.watchMainThread()

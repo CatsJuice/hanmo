@@ -20,7 +20,6 @@ struct GalleryView: View {
     @State private var renamingFolder: WorkFolder?
     @State private var folderName = ""
     @State private var dropTarget: UUID?
-    @State private var dropOnBack = false
 
     @State private var selecting = false
     @State private var selection: Set<UUID> = []
@@ -34,6 +33,7 @@ struct GalleryView: View {
     /// captioned grid.
     @AppStorage("galleryWaterfall") private var waterfall = true
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @CurrentDesk private var desk
     private var cream: Color { desk.textColor }
     private var scheme: ColorScheme { desk.isLight ? .light : .dark }
@@ -43,41 +43,18 @@ struct GalleryView: View {
     private var shownFolders: [WorkFolder] { folder == nil ? store.folders : [] }
 
     var body: some View {
-        ZStack {
-            WoodSurface().ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.horizontal, 36)
-                    .padding(.top, 34)
-                    .padding(.bottom, 12)
-
-                if shownWorks.isEmpty && shownFolders.isEmpty {
-                    VStack(spacing: 14) {
-                        Spacer()
-                        Text(folder == nil ? "案上无纸" : "文件夹是空的")
-                            .font(.system(size: 26, weight: .semibold, design: .serif))
-                            .foregroundStyle(cream.opacity(0.85))
-                        Text(folder == nil ? "点右上角「铺纸」，开始第一幅字。" : "把作品拖到文件夹上，或在这里铺一张新纸。")
-                            .font(.system(size: 15, design: .serif))
-                            .foregroundStyle(cream.opacity(0.55))
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    ScrollView {
-                        // One layout for both views, so every card keeps its identity and
-                        // slides to its new place when the view is switched.
-                        GalleryLayout(waterfall: waterfall) {
-                            ForEach(shownFolders) { folderCard($0) }
-                            ForEach(shownWorks) { card($0) }
-                        }
-                        .padding(36)
-                        .animation(.spring(duration: ProcessInfo.processInfo.arguments.contains("-slowTransitions") ? 8 : 0.55, bounce: 0.14), value: waterfall)
-                    }
-                }
-            }
+        NavigationStack {
+            content
+                .background { WoodSurface().ignoresSafeArea() }
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .navigationTitle(navTitle)
+                .toolbarTitleDisplayMode(.inlineLarge)
+                .modifier(Subtitle(text: selecting ? nil : Text("\(shownWorks.count) 件作品")))
+                .toolbar { toolbar }
+                .tint(cream)
         }
-        .statusBarHidden()
+        // The bar takes its tone from the desk: light on a dark desk. Not the sheets below.
+        .environment(\.colorScheme, scheme)
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
             if let replay {
                 PlaybackView(artwork: replay.work, recording: replay.recording) { self.replay = nil }
@@ -135,35 +112,57 @@ struct GalleryView: View {
         }
     }
 
-    // MARK: Header
+    @ViewBuilder
+    private var content: some View {
+        if shownWorks.isEmpty && shownFolders.isEmpty {
+            VStack(spacing: 14) {
+                Text(folder == nil ? "案上无纸" : "文件夹是空的")
+                    .font(.system(size: 26, weight: .semibold, design: .serif))
+                    .foregroundStyle(cream.opacity(0.85))
+                Text(folder == nil ? "点右上角「铺纸」，开始第一幅字。" : "把作品拖到文件夹上，或在这里铺一张新纸。")
+                    .font(.system(size: 15, design: .serif))
+                    .foregroundStyle(cream.opacity(0.55))
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                // One layout for both views, so every card keeps its identity and
+                // slides to its new place when the view is switched.
+                GalleryLayout(waterfall: waterfall, phone: compact) {
+                    ForEach(shownFolders) { folderCard($0) }
+                    ForEach(shownWorks) { card($0) }
+                }
+                .padding(compact ? 16 : 36)
+                .animation(.spring(duration: ProcessInfo.processInfo.arguments.contains("-slowTransitions") ? 8 : 0.55, bounce: 0.14), value: waterfall)
+            }
+        }
+    }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if let folder {
+    // MARK: Toolbar
+
+    private var compact: Bool { sizeClass == .compact }
+
+    private var navTitle: Text {
+        if selecting { return Text("已选 \(selection.count) 件") }
+        if let folder { return Text(verbatim: folder.name) }
+        return Text(verbatim: "翰墨")
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if folder != nil {
+            ToolbarItem(placement: .topBarLeading) {
                 // Also a drop target: dragging a work here takes it out of the folder.
-                DeskButton(symbol: "chevron.left", label: "返回作品集") { leaveFolder() }
-                    .scaleEffect(dropOnBack ? 1.25 : 1)
-                    .animation(.spring(duration: 0.25), value: dropOnBack)
+                Button { leaveFolder() } label: { Label("返回作品集", systemImage: "chevron.left") }
                     .dropDestination(for: String.self) { ids, _ in
                         move(ids, to: nil)
-                    } isTargeted: { dropOnBack = $0 }
-                Text(folder.name)
-                    .font(.system(size: 34, weight: .bold, design: .serif))
-                    .foregroundStyle(cream)
-                    .lineLimit(1)
-            } else {
-                Text(verbatim: "翰墨")
-                    .font(.system(size: 40, weight: .bold, design: .serif))
-                    .foregroundStyle(cream)
-                    .fixedSize()
+                    }
             }
-            Text(selecting ? "已选 \(selection.count) 件" : "\(shownWorks.count) 件作品")
-                .font(.system(size: 14, design: .serif))
-                .foregroundStyle(cream.opacity(0.55))
-                .lineLimit(1)
-                .padding(.leading, 8)
-            Spacer(minLength: 0)
-            if selecting {
+        }
+        if selecting {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
                     if folder != nil {
                         Button {
@@ -186,19 +185,15 @@ struct GalleryView: View {
                         Label("新建文件夹并移入", systemImage: "folder.badge.plus")
                     }
                 } label: {
-                    pill("移动", symbol: "folder")
+                    Label("移动", systemImage: "folder")
                 }
-                .buttonStyle(.plain)
                 .disabled(selection.isEmpty)
-                .opacity(selection.isEmpty ? 0.45 : 1)
                 Button {
                     confirmingDelete = true
                 } label: {
-                    pill("删除", symbol: "trash")
+                    Label("删除", systemImage: "trash")
                 }
-                .buttonStyle(.plain)
                 .disabled(selection.isEmpty)
-                .opacity(selection.isEmpty ? 0.45 : 1)
                 .confirmationDialog("删除选中的 \(selection.count) 件作品？此操作无法撤销", isPresented: $confirmingDelete, titleVisibility: .visible) {
                     Button("删除", role: .destructive) { finish { store.delete(selection) } }
                     Button("取消", role: .cancel) {}
@@ -206,60 +201,76 @@ struct GalleryView: View {
                 Button {
                     finish {}
                 } label: {
-                    pill("完成", symbol: "checkmark")
+                    Label("完成", systemImage: "checkmark")
                 }
-                .buttonStyle(.plain)
-            } else {
-                DeskButton(symbol: "gearshape", label: "设置") { showingSettings = true }
-                if !(shownWorks.isEmpty && shownFolders.isEmpty) {
-                    DeskButton(symbol: waterfall ? "square.grid.2x2" : "rectangle.3.group",
-                               label: waterfall ? "切换到网格视图" : "切换到瀑布流视图") {
-                        waterfall.toggle()
+            }
+        } else {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if foldsIntoMenu {
+                    // Before iOS 27 a narrow bar does not overflow by itself: the rest go under one button.
+                    Menu {
+                        settingsButton
+                        layoutButton
+                        folderButton
+                    } label: {
+                        Label("更多", systemImage: "ellipsis")
                     }
+                } else {
+                    settingsButton
+                    layoutButton
+                    folderButton
                 }
                 if !shownWorks.isEmpty {
                     Button {
                         selecting = true
                     } label: {
-                        pill("选择", symbol: "checkmark.circle")
+                        Label("选择", systemImage: "checkmark.circle")
                     }
-                    .buttonStyle(.plain)
-                }
-                if folder == nil {
-                    Button {
-                        renamingFolder = nil
-                        folderName = ""
-                        namingFolder = true
-                    } label: {
-                        pill("文件夹", symbol: "folder.badge.plus")
-                    }
-                    .buttonStyle(.plain)
                 }
                 Button {
                     // The free plan holds only so many works of one's own.
                     if pro.canAdd(to: store.ownCount) { creating = true } else { paywall = .works }
                 } label: {
-                    pill("铺纸", symbol: "plus")
+                    Label("铺纸", systemImage: "plus")
                 }
-                .buttonStyle(.plain)
             }
         }
-        .frame(minHeight: 48)
     }
 
-    private func pill(_ title: LocalizedStringKey, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.system(size: 16, weight: .semibold, design: .serif))
-            // Never squeezed onto two lines: on a narrow screen the count beside the title gives
-            // way instead.
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 18)
-            .frame(height: 44)
-            .foregroundStyle(.primary)
-            .contentShape(Capsule())
-            .deskGlass(in: Capsule())
-            .environment(\.colorScheme, scheme)
+    /// Whether the narrow bar's extra buttons go under a menu of our own; from iOS 27 the
+    /// system overflows the bar by itself, all in one list.
+    private var foldsIntoMenu: Bool {
+        if #available(iOS 27, *) { return false }
+        return compact
+    }
+
+    private var settingsButton: some View {
+        Button { showingSettings = true } label: { Label("设置", systemImage: "gearshape") }
+    }
+
+    @ViewBuilder
+    private var layoutButton: some View {
+        if !(shownWorks.isEmpty && shownFolders.isEmpty) {
+            Button {
+                waterfall.toggle()
+            } label: {
+                Label(waterfall ? "切换到网格视图" : "切换到瀑布流视图",
+                      systemImage: waterfall ? "square.grid.2x2" : "rectangle.3.group")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var folderButton: some View {
+        if folder == nil {
+            Button {
+                renamingFolder = nil
+                folderName = ""
+                namingFolder = true
+            } label: {
+                Label("新建文件夹", systemImage: "folder.badge.plus")
+            }
+        }
     }
 
     private func finish(_ action: () -> Void) {
@@ -671,11 +682,13 @@ private struct FolderBack: Shape {
 /// with a different rule, so switching between them moves each card rather than replacing it.
 private struct GalleryLayout: Layout {
     var waterfall: Bool
+    /// Two columns on an iPhone, however narrow that makes them.
+    var phone = false
 
     private func frames(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {
-        let gap: CGFloat = waterfall ? 12 : 34
-        let rowGap: CGFloat = waterfall ? 12 : 38
-        let count = max(1, Int((width + gap) / (230 + gap)))
+        let gap: CGFloat = waterfall ? 12 : (phone ? 16 : 34)
+        let rowGap: CGFloat = waterfall ? 12 : (phone ? 22 : 38)
+        let count = phone ? 2 : max(1, Int((width + gap) / (230 + gap)))
         let column = (width - CGFloat(count - 1) * gap) / CGFloat(count)
         // A card never grows past this, however wide the column.
         let card = min(column, 320)

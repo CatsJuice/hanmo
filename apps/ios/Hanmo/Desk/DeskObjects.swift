@@ -516,7 +516,8 @@ struct LoadGauge: View {
 
     private var row: some View {
         HStack(spacing: 8) {
-            DeskLabel(text: "含墨")
+            // On one line however narrow the dock: the bar gives way instead.
+            DeskLabel(text: "含墨").fixedSize()
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(desk.textColor.opacity(0.2))

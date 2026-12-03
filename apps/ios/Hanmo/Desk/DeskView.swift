@@ -12,6 +12,7 @@ struct DeskView: View {
 
     @StateObject private var session = DeskSession()
     @CurrentDesk private var desk
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
@@ -30,6 +31,23 @@ struct DeskView: View {
     @State private var sheetHidden = false
     /// Where the dock lies on screen, for the basket to stand on in portrait.
     @State private var dockFrame: CGRect = .zero
+    @State private var canvasFrame: CGRect = .zero
+    /// How tall the brushes stand, which can set the height of the dock along the bottom.
+    @State private var brushHeight: CGFloat = 0
+    /// Where the sheet lies at rest, on screen: the canvas less what covers it.
+    private var restFrame: CGRect {
+        let i = sheetInsets
+        return CGRect(x: canvasFrame.minX + i.leading, y: canvasFrame.minY + i.top,
+                      width: max(1, canvasFrame.width - i.leading - i.trailing),
+                      height: max(1, canvasFrame.height - i.top - i.bottom))
+    }
+    /// What the bars cover of the desk: the top bar, and on an iPhone Duo the column down the
+    /// right that holds the status bar and the buttons.
+    @State private var bars = EdgeInsets()
+    /// How much of the top the sheet and the dock keep clear of at rest: all the bar where it has
+    /// buttons, none where they stand in a column of their own down the side and only the title
+    /// is left up there. The dock is laid over the bar, so the bar does not take its touches.
+    private var topClearance: CGFloat { bars.trailing > 0 ? 0 : bars.top }
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -39,28 +57,36 @@ struct DeskView: View {
         return session.eraserMode == .cell && artwork.guide.style != .none ? .cell : .free(diameterCM: session.eraserSize)
     }
 
+    private var compact: Bool { sizeClass == .compact }
+
     var body: some View {
-        GeometryReader { geo in
-            let landscape = geo.size.width >= geo.size.height
-            let pad: CGFloat = 12
-            // One layout for both orientations, so turning the iPad moves the sheet instead of
-            // building a new, blank one.
-            let stack = landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-            ZStack {
-                WoodSurface()
-                // The sheet runs edge to edge; the header floats over it rather than taking
-                // room from it.
-                stack {
-                    sheet
-                    dock(landscape: landscape, size: geo.size)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dockFrame = $0 }
+        NavigationStack {
+            deskLayout
+                .background { WoodSurface().ignoresSafeArea() }
+                // Where the bars are, which the layout itself runs under.
+                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { bars = $0 }
+                .background {
+                    if compact {
+                        // The share sheet needs a view on screen to come from; the button may be
+                        // in the overflow menu.
+                        ShareAnchor(anchor: shareAnchor)
+                            .popover(isPresented: panelBinding(.share)) { sharePanel }
+                        Color.clear.popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+                        Color.clear.popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
+                        Color.clear.popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+                        Color.clear.modifier(clearConfirmation)
+                    }
                 }
-                if let swap {
-                    PaperSwapOverlay(swap: swap).id(swap.id)
-                }
-            }
+                // The desk runs on under the bar.
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .navigationTitle($artwork.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarRole(.editor)
+                .toolbar { toolbar }
+                .tint(desk.textColor)
+                .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
-        .ignoresSafeArea()
+        .overlay { dockLayer }
         .task { open() }
         .onChanged(of: artwork.paperID) { _ in
             canvas.setPaper(artwork.paper)
@@ -86,107 +112,211 @@ struct DeskView: View {
             }
         }
         .persistentSystemOverlays(.hidden)
-        .statusBarHidden()
     }
 
     // MARK: Pieces
 
-    /// Back, history, export, new sheet and desk, top left, over a blur that fades out into the sheet.
-    private var header: some View {
-        HStack(spacing: 8) {
-            DeskButton(symbol: "chevron.left", label: "返回作品集") {
+    /// The canvas over the whole screen. At rest the sheet lies clear of the bar and the dock;
+    /// zoomed, it runs on under both.
+    private var deskLayout: some View {
+        ZStack {
+            sheet
+            if let swap {
+                PaperSwapOverlay(swap: swap).id(swap.id)
+            }
+        }
+        // The desk runs on under the bar and over the home indicator.
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+    }
+
+    /// The dock, floating over the canvas and over the navigation bar too: where it runs up
+    /// beside the title, the bar would otherwise take the touches meant for the inkstone.
+    private var dockLayer: some View {
+        GeometryReader { geo in
+            let landscape = !compact && dockDownTheSide(in: geo.size)
+            ZStack(alignment: landscape ? .trailing : .bottom) {
+                Color.clear.allowsHitTesting(false)
+                Group {
+                    if compact {
+                        phoneDock(size: geo.size)
+                    } else {
+                        dock(landscape: landscape, size: CGSize(width: geo.size.width, height: geo.size.height - topClearance))
+                            .padding(.top, landscape ? topClearance : 0)
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dockFrame = $0 }
+            }
+        }
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+    }
+
+    /// Whether the dock goes down the right rather than along the bottom: whichever leaves the
+    /// sheet, fitted as it is when not zoomed, the larger on screen.
+    private func dockDownTheSide(in size: CGSize) -> Bool {
+        let aspect = CGFloat(artwork.widthCM / max(artwork.heightCM, 0.01))
+        let height = size.height - topClearance
+        // How much each dock takes, as dock(landscape:size:) lays it out, margins included.
+        let sideBowl = sideBowl(height: size.height - topClearance)
+        // Too short a screen for the dock down the side: along the bottom it goes.
+        guard sideBowl >= 64 else { return false }
+        let side = sideBowl + 52 + 12
+        let across = size.width - 24 - 28 - 250 - 24 - 6 * 12 - 10
+        let bottomBowl = max(72, min(170, across / 2.7))
+        let bottom = max(bottomBowl + 64, bottomBowl + 30 + 28, brushHeight + 28) + 12
+        /// The sheet's area fitted into a free space, 16 clear of its edges as the canvas does.
+        func shown(_ w: CGFloat, _ h: CGFloat) -> CGFloat {
+            let fw = max(0, min(w - 32, (h - 32) * aspect))
+            return fw * fw / aspect
+        }
+        return shown(size.width - side, height) > shown(size.width, height - bottom)
+    }
+
+    /// The bowls' size down the side, in a space `height` tall: a sixth of it, or less where the
+    /// two bowls, the gauge, the brushes, the paper (about 0.7 of a bowl, and its label) and the
+    /// gaps, padding and margins would not fit otherwise.
+    private func sideBowl(height: CGFloat) -> CGFloat {
+        let fixed: CGFloat = 24 + 28 + 22 + 6 * 10 + 20
+        return min(176, height * 0.165, (height - fixed - brushHeight) / 2.71)
+    }
+
+    /// What covers the canvas's edges, in screen terms (leading is the left edge): the bar
+    /// where it takes the top, and the dock along the bottom or down one side.
+    private var sheetInsets: EdgeInsets {
+        var insets = EdgeInsets(top: topClearance, leading: 0, bottom: 0, trailing: 0)
+        let canvas = canvasFrame, dock = dockFrame
+        guard canvas.width > 1, dock.width > 1 else { return insets }
+        if dock.width < canvas.width * 0.6 {
+            // Down one side.
+            if dock.midX > canvas.midX { insets.trailing = canvas.maxX - dock.minX } else { insets.leading = dock.maxX - canvas.minX }
+        } else {
+            insets.bottom = canvas.maxY - dock.minY
+        }
+        return insets
+    }
+
+    /// Whether the narrow bar's extra buttons go under a menu of our own; from iOS 27 the
+    /// system overflows the bar by itself.
+    private var foldsIntoMenu: Bool {
+        if #available(iOS 27, *) { return false }
+        return compact
+    }
+
+    /// The narrow bar's extra buttons. Their panels, which come up from the bottom here, and the
+    /// question before a new sheet are hung on the desk, as the buttons may sit in a menu.
+    @ViewBuilder
+    private var narrowButtons: some View {
+        Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
+        Button { panel = .copybook } label: { Label("字帖", systemImage: "photo") }
+        Button { panel = .desk } label: { Label("桌面", systemImage: "square.stack.3d.down.right") }
+        Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Button {
                 save()
                 onClose()
+            } label: {
+                Label("返回作品集", systemImage: "chevron.left")
             }
-            DeskButton(symbol: "arrow.uturn.backward", label: "撤销", enabled: canvas.canUndo) {
+            Button {
                 canvas.undo()
                 markDirty()
+            } label: {
+                Label("撤销", systemImage: "arrow.uturn.backward")
             }
-            DeskButton(symbol: "arrow.uturn.forward", label: "重做", enabled: canvas.canRedo) {
+            .disabled(!canvas.canUndo)
+            Button {
                 canvas.redo()
                 markDirty()
+            } label: {
+                Label("重做", systemImage: "arrow.uturn.forward")
             }
-            DeskButton(symbol: "square.and.arrow.up", label: "分享或保存图片") { panel = .share }
-                .background(ShareAnchor(anchor: shareAnchor))
-                .popover(isPresented: panelBinding(.share)) {
-                    SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none,
-                               hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage) { url in
-                        panel = nil
-                        shareAnchor.present(url)
-                    }
-                    .panelBackground()
+            .disabled(!canvas.canRedo)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if canvas.isZoomed {
+                Button { canvas.resetZoom() } label: {
+                    Label("还原缩放", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
-            DeskButton(symbol: "play.circle", label: "书写回放", enabled: canvas.canReplay) {
+            }
+            Button { panel = .share } label: {
+                Label("分享或保存图片", systemImage: "square.and.arrow.up")
+            }
+            .background { if !compact { ShareAnchor(anchor: shareAnchor) } }
+            .popover(isPresented: panelBinding(.share, shown: !compact)) { sharePanel }
+            Button {
                 save()
                 replay = canvas.recording
+            } label: {
+                Label("书写回放", systemImage: "play.circle")
             }
-            DeskButton(symbol: "doc.badge.plus", label: "换一张新纸") { confirmingClear = true }
-                .confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $confirmingClear, titleVisibility: .visible) {
-                    Button("换新纸", role: .destructive) {
-                        changeSheet { canvas.clear() }
-                    }
-                    Button("取消", role: .cancel) {}
+            .disabled(!canvas.canReplay)
+            if foldsIntoMenu {
+                // Before iOS 27 a narrow bar does not overflow by itself: the rest go under one button.
+                Menu {
+                    narrowButtons
+                } label: {
+                    Label("更多", systemImage: "ellipsis")
                 }
-            DeskButton(symbol: "photo", label: "字帖：铺一张图片照着写") { panel = .copybook }
-                .popover(isPresented: panelBinding(.copybook)) {
-                    CopybookPanel(copybook: $artwork.copybook,
-                                  fittingWidth: { Copybook.fittingWidth(aspect: $0.aspect, sheetWidthCM: artwork.widthCM, sheetHeightCM: artwork.heightCM) },
-                                  onPick: takeCopybook,
-                                  onPlace: {
-                                      artwork.copybook?.hidden = nil
-                                      canvas.setCopybook(artwork.copybook)
-                                      panel = nil
-                                      canvas.setPlacingCopybook(true)
-                                  },
-                                  onRemove: {
-                                      canvas.setPlacingCopybook(false)
-                                      canvas.setCopybookImage(nil)
-                                      store.saveCopybook(nil, for: artwork)
-                                      artwork.copybook = nil
-                                  })
-                    .panelBackground()
-                }
-            DeskButton(symbol: "square.stack.3d.down.right", label: "书桌：桌面材质") { panel = .desk }
-                .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
-            DeskButton(symbol: "pencil.tip", label: "笔：压感灵敏度、防抖") { panel = .pen }
-                .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
-            title.padding(.leading, 6)
-            Spacer(minLength: 12)
-            if canvas.isZoomed {
-                DeskButton(symbol: "arrow.down.right.and.arrow.up.left", label: "还原缩放") { canvas.resetZoom() }
+            } else if compact {
+                // The system moves what does not fit into its own overflow menu, all in one list.
+                narrowButtons
+            } else {
+                Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
+                    .modifier(clearConfirmation)
+                Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
+                    .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+                Button { panel = .desk } label: { Label("书桌：桌面材质", systemImage: "square.stack.3d.down.right") }
+                    .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
+                Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
+                    .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .background(alignment: .top) {
-            // Progressive blur: full strength under the buttons, gone by the bottom edge.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.35),
-                                             .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                .frame(height: 104)
-                .allowsHitTesting(false)
-                .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
     }
 
-    private var title: some View {
-        TextField("作品名", text: $artwork.title)
-            .font(.system(size: 18, weight: .semibold, design: .serif))
-            .foregroundStyle(desk.textColor)
-            .tint(desk.textColor)
-            .shadow(color: desk.textShadow, radius: 1, y: 1)
-            .frame(maxWidth: 320, alignment: .leading)
-            .frame(height: 44)
+    private var sharePanel: some View {
+        SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none,
+                   hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage) { url in
+            panel = nil
+            shareAnchor.present(url)
+        }
+        .panelBackground()
     }
+
+    private var copybookPanel: some View {
+        CopybookPanel(copybook: $artwork.copybook,
+                      fittingWidth: { Copybook.fittingWidth(aspect: $0.aspect, sheetWidthCM: artwork.widthCM, sheetHeightCM: artwork.heightCM) },
+                      onPick: takeCopybook,
+                      onPlace: {
+                          artwork.copybook?.hidden = nil
+                          canvas.setCopybook(artwork.copybook)
+                          panel = nil
+                          canvas.setPlacingCopybook(true)
+                      },
+                      onRemove: {
+                          canvas.setPlacingCopybook(false)
+                          canvas.setCopybookImage(nil)
+                          store.saveCopybook(nil, for: artwork)
+                          artwork.copybook = nil
+                      })
+        .panelBackground()
+    }
+
+    /// Asks before the sheet is thrown away for a fresh one.
+    private var clearConfirmation: some ViewModifier { ClearConfirmation(shown: $confirmingClear) { changeSheet { canvas.clear() } } }
 
     private var sheet: some View {
-        PaperCanvas(controller: canvas, brush: session.brushState)
+        let insets = sheetInsets
+        return PaperCanvas(controller: canvas, brush: session.brushState, insets: insets)
             .opacity(sheetHidden ? 0 : 1)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onCanvasFrame($0) }
-            .overlay(alignment: .top) { header }
-            .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar } }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                canvasFrame = $0
+                onCanvasFrame(restFrame)
+            }
+            .onChanged(of: restFrame) { onCanvasFrame($0) }
+            .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar.padding(.bottom, insets.bottom) } }
     }
 
     /// While the copybook is being placed: what the hand can do, and the way out.
@@ -293,7 +423,7 @@ struct DeskView: View {
         let brushWidth: CGFloat = 250
         let gaugeWidth: CGFloat = 24
         let across = size.width - 24 - 28 - brushWidth - gaugeWidth - 6 * spacing - 10
-        let bowl: CGFloat = landscape ? min(176, size.height * 0.165) : max(72, min(170, across / 2.7))
+        let bowl: CGFloat = landscape ? sideBowl(height: size.height) : max(72, min(170, across / 2.7))
         return stack {
             // In landscape the dock is wider than a bowl by 12 a side, and the gauge below fills
             // it: the rim buttons reach out to the gauge's right end.
@@ -332,9 +462,38 @@ struct DeskView: View {
         .padding(landscape ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 12) : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
     }
 
+    /// The iPhone's dock, along the bottom: the two bowls side by side, the gauge and the paper
+    /// under them, and the brushes down the right.
+    private func phoneDock(size: CGSize) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let brushWidth: CGFloat = 178
+        let left = max(120, size.width - 24 - 24 - brushWidth - 10)
+        let bowl = (left - 10) / 2
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    inkstone(side: bowl, rim: 2)
+                    waterBowl(side: bowl, rim: 2)
+                }
+                LiveLoadGauge(meter: session.meter, color: inkColor)
+                paperCorner(landscape: true).frame(width: left * 0.66)
+            }
+            .frame(width: left)
+            brushDock
+                .frame(width: brushWidth, alignment: .leading)
+                .padding(.trailing, -12)
+        }
+        .padding(12)
+        .frame(width: size.width - 24)
+        .clipShape(shape)
+        .deskClearGlass(in: shape)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .padding([.horizontal, .bottom], 12)
+    }
+
     private var brushDock: some View {
         // Bigger brushes where the screen has the room.
-        let dockScale: CGFloat = UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
+        let dockScale: CGFloat = compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
         return BrushDock(session: session, meter: session.meter, scale: dockScale) { kind in
             if session.erasing {
                 session.erasing = false
@@ -349,6 +508,7 @@ struct DeskView: View {
             // settings. Taking a brush from the rest puts it down.
             if session.erasing { panel = .eraser } else { session.erasing = true }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !compact { brushHeight = $0 } }
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
         // On a view of its own: two popovers on one view do not both present.
         .background {
@@ -382,7 +542,7 @@ struct DeskView: View {
                     canvas.layOut(widthCM: width, heightCM: height, ink: nil)
                 }
             }
-            .panelBackground()
+            .panelBackground(scrolls: true)
         }
     }
 
@@ -422,8 +582,9 @@ struct DeskView: View {
         }
     }
 
-    private func panelBinding(_ which: Panel) -> Binding<Bool> {
-        Binding(get: { panel == which }, set: { if !$0, panel == which { panel = nil } })
+    /// Whether `which` is open, for the popover hung on one view; `shown` false leaves it to another.
+    private func panelBinding(_ which: Panel, shown: Bool = true) -> Binding<Bool> {
+        Binding(get: { shown && panel == which }, set: { if !$0, panel == which { panel = nil } })
     }
 
     // MARK: Loading & saving
@@ -442,6 +603,8 @@ struct DeskView: View {
     }
 
     private func markDirty() {
+        // The demo writes over whichever work is open: that is never to be kept.
+        if ProcessInfo.processInfo.arguments.contains("-demo") { return }
         dirty = true
         saveTask?.cancel()
         saveTask = Task {
@@ -461,5 +624,18 @@ struct DeskView: View {
         artwork.inkHeight = export.height
         store.saveInk(export.ink, fine: export.fine, recording: export.recording, thumbnail: export.thumbnail, for: artwork)
         artwork.replayable = export.recording?.isReplayable ?? false
+    }
+}
+
+/// "Lay a new sheet? The writing will be lost."
+private struct ClearConfirmation: ViewModifier {
+    @Binding var shown: Bool
+    let clear: () -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $shown, titleVisibility: .visible) {
+            Button("换新纸", role: .destructive, action: clear)
+            Button("取消", role: .cancel) {}
+        }
     }
 }

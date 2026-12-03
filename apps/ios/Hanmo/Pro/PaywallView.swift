@@ -149,6 +149,7 @@ struct PaywallView: View {
                 }
                 Text("一次性购买，不是订阅，不会自动续费。")
                     .font(.system(size: 12))
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(.tertiary)
             }
             .padding(.top, 16)

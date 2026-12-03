@@ -62,7 +62,7 @@ struct PlaybackView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: Device.isPhone ? 8 : 14) {
             Button {
                 canvas.restart()
             } label: {
@@ -81,11 +81,13 @@ struct PlaybackView: View {
 
             ProgressView(value: min(canvas.playhead, canvas.playLength), total: max(canvas.playLength, 0.01))
                 .tint(.primary)
-                .frame(width: 260)
+                // On an iPhone the bar takes what the buttons leave.
+                .frame(minWidth: 60, maxWidth: 260)
 
             Text("\(Self.clock(canvas.playhead)) / \(Self.clock(canvas.playLength))")
                 .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(.secondary)
+                .fixedSize()
 
             Menu {
                 Picker("速度", selection: $speed) {
@@ -101,11 +103,12 @@ struct PlaybackView: View {
         .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(.primary)
         .buttonStyle(.plain)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Device.isPhone ? 12 : 18)
         .padding(.vertical, 8)
         .deskGlass(in: Capsule(), interactive: false)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
-        .padding(.bottom, 24)
+        .padding(.horizontal, 12)
+        .padding(.bottom, Device.isPhone ? 8 : 24)
         .onChanged(of: speed) { canvas.setSpeed($0) }
     }
 
