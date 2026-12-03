@@ -62,18 +62,18 @@ struct DeskView: View {
         }
         .ignoresSafeArea()
         .task { open() }
-        .onChange(of: artwork.paperID) { _, _ in
+        .onChanged(of: artwork.paperID) { _ in
             canvas.setPaper(artwork.paper)
             markDirty()
         }
-        .onChange(of: artwork.guide) { _, guide in
+        .onChanged(of: artwork.guide) { guide in
             canvas.setGuide(guide)
             markDirty()
         }
-        .onChange(of: artwork.title) { _, _ in markDirty() }
-        .onChange(of: rubber) { _, rubber in canvas.setRubber(rubber) }
-        .onChange(of: session.ink.drying) { _, _ in canvas.setEvaporation(session.ink.evaporation) }
-        .onChange(of: scenePhase) { _, phase in
+        .onChanged(of: artwork.title) { _ in markDirty() }
+        .onChanged(of: rubber) { canvas.setRubber($0) }
+        .onChanged(of: session.ink.drying) { _ in canvas.setEvaporation(session.ink.evaporation) }
+        .onChanged(of: scenePhase) { phase in
             if phase != .active { save() }
         }
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {

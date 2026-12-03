@@ -52,7 +52,7 @@
 
 ### iPad
 
-需要 Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)，iPad 系统 iPadOS 18 及以上。
+需要 Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)，iPad 系统 iPadOS 17 及以上。
 
 ```bash
 cd apps/ios && xcodegen generate

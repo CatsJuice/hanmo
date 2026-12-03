@@ -76,15 +76,63 @@ struct PaperSwapOverlay: View {
         let fadeIn = min(1, max(0, (t - SwapTiming.unroll.lowerBound) / 0.1))
         let fadeOut = 1 - SwapTiming.progress(t, SwapTiming.reveal...SwapTiming.reveal + 0.15)
         if let fresh = swap.fresh, t >= SwapTiming.unroll.lowerBound, fadeOut > 0 {
-            Image(uiImage: fresh)
-                .resizable()
-                .frame(width: to.width, height: to.height)
-                .padding(.vertical, pad)
-                .layerEffect(ShaderLibrary.paperUnroll(.float2(to.width, to.height), .float(pad), .float(eased), .float(r0)),
-                             maxSampleOffset: CGSize(width: 0, height: to.height + 2 * pad))
+            unrolling(fresh, to: to, pad: pad, eased: eased, r0: r0)
                 .shadow(color: .black.opacity(0.28), radius: 7, y: 4)
                 .opacity(min(fadeIn, fadeOut))
                 .position(x: to.midX, y: to.midY)
+        }
+    }
+
+    /// The new sheet `eased` of the way unrolled, in a view `pad` taller than it above and below.
+    @ViewBuilder
+    private func unrolling(_ fresh: UIImage, to: CGRect, pad: CGFloat, eased: Double, r0: CGFloat) -> some View {
+        let sheet = Image(uiImage: fresh).resizable().frame(width: to.width, height: to.height)
+        if #available(iOS 17, *), Compat.shaderEffects {
+            sheet
+                .padding(.vertical, pad)
+                .layerEffect(ShaderLibrary.paperUnroll(.float2(to.width, to.height), .float(pad), .float(eased), .float(r0)),
+                             maxSampleOffset: CGSize(width: 0, height: to.height + 2 * pad))
+        } else {
+            // Without a shader to wind the paper round the roll: the sheet is uncovered from the
+            // top, and a shaded band stands for the roll at its edge, thinning as it gives out.
+            let down = to.height * eased
+            let rest = to.height - down
+            let r = rest > 0.5 ? max(2.5, r0 * (rest / max(to.height, 1)).squareRoot()) : 0
+            let top = max(0, down - r)
+            let shown = min(to.height, down + r)
+            sheet
+                .overlay(alignment: .top) {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.3), location: 0), .init(color: .white.opacity(0.12), location: 0.3),
+                        .init(color: .black.opacity(0.1), location: 0.6), .init(color: .black.opacity(0.42), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                        .frame(height: max(0, shown - top))
+                        .offset(y: top)
+                        .opacity(r > 0 ? 1 : 0)
+                }
+                .mask(alignment: .top) { Rectangle().frame(height: shown) }
+                .padding(.vertical, pad)
+        }
+    }
+
+    /// The old sheet crumpled `c` (0 flat … 1 a ball) of the way, about its centre.
+    @ViewBuilder
+    private func crumpling(_ old: UIImage, from: CGRect, c: Double) -> some View {
+        let sheet = Image(uiImage: old).resizable().frame(width: from.width, height: from.height)
+        if #available(iOS 17, *), Compat.shaderEffects {
+            sheet.layerEffect(ShaderLibrary.paperCrumple(.float2(from.width, from.height), .float(c), .float(swap.seed)),
+                              maxSampleOffset: from.size)
+        } else {
+            // Without a shader to crease it: the sheet draws in to a rounded lump the size of
+            // the ball, lit from the top left.
+            let e = c * c * (3 - 2 * c)
+            let m = min(from.width, from.height)
+            let ball = m * 0.84
+            sheet
+                .overlay(RadialGradient(colors: [.white.opacity(0.1 * e), .black.opacity(0.45 * e)],
+                                        center: UnitPoint(x: 0.34, y: 0.3), startRadius: 0, endRadius: max(from.width, from.height) * 0.75))
+                .clipShape(RoundedRectangle(cornerRadius: e * m / 2, style: .continuous))
+                .scaleEffect(x: 1 + (ball / max(from.width, 1) - 1) * e, y: 1 + (ball / max(from.height, 1) - 1) * e)
         }
     }
 
@@ -104,11 +152,7 @@ struct PaperSwapOverlay: View {
             let ballRadius = min(from.width, from.height) / 2 * 0.42
             let endScale = basket.size.width * 0.2 / max(ballRadius, 1)
             let scale = 1 + (endScale - 1) * (1 - pow(1 - u, 2))
-            Image(uiImage: swap.old)
-                .resizable()
-                .frame(width: from.width, height: from.height)
-                .layerEffect(ShaderLibrary.paperCrumple(.float2(from.width, from.height), .float(c), .float(swap.seed)),
-                             maxSampleOffset: from.size)
+            crumpling(swap.old, from: from, c: c)
                 .shadow(color: .black.opacity(0.22 + 0.1 * c), radius: 6, y: 4)
                 .scaleEffect(scale)
                 .rotationEffect(.degrees(c * 20 + u * 540))

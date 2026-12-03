@@ -2,7 +2,7 @@ name: Hanmo
 options:
   bundleIdPrefix: so.oooo
   deploymentTarget:
-    iOS: "18.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 targets:
   Hanmo:

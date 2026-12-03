@@ -26,8 +26,11 @@ extension View {
     func panelBackground() -> some View {
         if #available(iOS 26, *) {
             self
-        } else {
+        } else if #available(iOS 16.4, *) {
             presentationBackground(.thickMaterial)
+        } else {
+            // The system's own opaque popover.
+            self
         }
     }
 }

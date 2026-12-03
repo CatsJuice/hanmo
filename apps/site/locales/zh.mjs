@@ -13,7 +13,7 @@ export default {
     lede: '一张拟真的书桌。铺纸、蘸墨、逼墨、落笔、洗笔，<br class="br">用 Apple Pencil 写毛笔字。',
     write: '在浏览器里写',
     source: '源代码',
-    note: 'iPad 版需 iPadOS 18 及以上 · 网页版需支持 WebGL2 的浏览器',
+    note: 'iPad 版需 iPadOS 17 及以上 · 网页版需支持 WebGL2 的浏览器',
     galleryAlt: '翰墨的作品页：静夜思、墨竹、福字、永字八法、梅花、古池等作品',
     date: '12月3日 周四',
     points: [

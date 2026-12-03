@@ -11,6 +11,7 @@
 		156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */ = {isa = PBXBuildFile; fileRef = A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */; };
 		16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */; };
 		189970F98EC58FAE94E1F844 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */; };
+		1BF2F4105FFE1F13D14A742A /* Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF42493A12CEF16F9E647804 /* Compat.swift */; };
 		1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */ = {isa = PBXBuildFile; fileRef = 9691B170D4136DF3423ACA32 /* Inkstone.metal */; };
 		20704C7B7F9765D492F56F81 /* SampleWorks in Resources */ = {isa = PBXBuildFile; fileRef = EAD01487B1196E4506BEDCA4 /* SampleWorks */; };
 		25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E666C46B69E38D26576DE28 /* SharePanel.swift */; };
@@ -31,6 +32,7 @@
 		A05B49466645D914671D0D2F /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03567323D168088A2502C0 /* GalleryView.swift */; };
 		A8EC182BE8D4B6390D0B1EDF /* InkRebuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93708C4BE94A5C24F75E217 /* InkRebuild.swift */; };
 		A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 363AB205774D602DDBA85F8F /* StrokeEngine.swift */; };
+		A9D779B0CE25D4641BF06A46 /* SurfacePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B2FD12936AADA3643C20511 /* SurfacePicture.swift */; };
 		C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB045AE0E8E3C311F852523 /* DeskView.swift */; };
 		E665D810E9E76E0462E5BD1D /* InkRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C1B452EE3F81EEE2E67A7CA /* InkRecording.swift */; };
 		F045BCE30E334C1BFA27CB6D /* PaperSwap.metal in Sources */ = {isa = PBXBuildFile; fileRef = 1E333D4CCB3BE0A9311C141C /* PaperSwap.metal */; };
@@ -55,6 +57,7 @@
 		46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
 		4BB045AE0E8E3C311F852523 /* DeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskView.swift; sourceTree = "<group>"; };
 		60CC0AAA6C8A1EB26AF03168 /* Paper.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Paper.metal; sourceTree = "<group>"; };
+		6B2FD12936AADA3643C20511 /* SurfacePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfacePicture.swift; sourceTree = "<group>"; };
 		6BB19C27D27F685BBE90BA20 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 		73E7100B3E836BB080BB13B0 /* DeskObjects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskObjects.swift; sourceTree = "<group>"; };
@@ -72,6 +75,7 @@
 		DF03567323D168088A2502C0 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
 		E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackVideo.swift; sourceTree = "<group>"; };
 		EAD01487B1196E4506BEDCA4 /* SampleWorks */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SampleWorks; path = Hanmo/Samples/SampleWorks; sourceTree = SOURCE_ROOT; };
+		EF42493A12CEF16F9E647804 /* Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compat.swift; sourceTree = "<group>"; };
 		F084301ECD06A473EA951A51 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
 		F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -88,6 +92,7 @@
 				9193A86ACE0FD2F679211920 /* PaperSwap.swift */,
 				430C13A157AEFCFAC153AECC /* PlaybackView.swift */,
 				2E666C46B69E38D26576DE28 /* SharePanel.swift */,
+				6B2FD12936AADA3643C20511 /* SurfacePicture.swift */,
 			);
 			path = Desk;
 			sourceTree = "<group>";
@@ -182,6 +187,7 @@
 		D5F8D31F077AAE178C104769 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				EF42493A12CEF16F9E647804 /* Compat.swift */,
 				420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */,
 				349BC33F903093B6D9B3CB37 /* Perf.swift */,
 			);
@@ -271,6 +277,7 @@
 			files = (
 				2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */,
 				3878ACB44C4FBDC3E16DD828 /* CloudSync.swift in Sources */,
+				1BF2F4105FFE1F13D14A742A /* Compat.swift in Sources */,
 				9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */,
 				3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */,
 				51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */,
@@ -296,6 +303,7 @@
 				8F6F120B0E826326121D2831 /* SampleBaker.swift in Sources */,
 				25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */,
 				A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */,
+				A9D779B0CE25D4641BF06A46 /* SurfacePicture.swift in Sources */,
 				156130C4558D8869517D7DA5 /* Surfaces.metal in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -348,7 +356,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -410,7 +418,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

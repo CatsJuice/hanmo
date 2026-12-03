@@ -240,11 +240,19 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         case .began, .changed:
             let p = g.location(in: self)
             tipUV = SIMD2(Float(p.x / max(bounds.width, 1)), Float(p.y / max(bounds.height, 1)))
-            height = max(0.12, Float(g.zOffset))
-            let az = g.azimuthUnitVector(in: self)
-            if abs(az.dx) + abs(az.dy) > 0.1, g.altitudeAngle < .pi / 2 - 0.02 {
-                direction = SIMD2(Float(az.dx), Float(az.dy))
-                foreshorten = max(0.45, cos(Float(g.altitudeAngle)))
+            // A pencil's height above the glass and its lean are reported from iOS 16.1 and
+            // 16.4 on; before that only a pointer hovers, flat on the stone.
+            if #available(iOS 16.1, *) {
+                height = max(0.12, Float(g.zOffset))
+            } else {
+                height = 0.12
+            }
+            if #available(iOS 16.4, *) {
+                let az = g.azimuthUnitVector(in: self)
+                if abs(az.dx) + abs(az.dy) > 0.1, g.altitudeAngle < .pi / 2 - 0.02 {
+                    direction = SIMD2(Float(az.dx), Float(az.dy))
+                    foreshorten = max(0.45, cos(Float(g.altitudeAngle)))
+                }
             }
             tuftVisible = true
             hovering = true

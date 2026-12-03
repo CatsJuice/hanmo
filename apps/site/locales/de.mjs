@@ -13,7 +13,7 @@ export default {
     lede: 'Ein täuschend echter Schreibtisch. Papier auslegen, Pinsel tränken, überschüssige Tusche abstreifen, schreiben, auswaschen —<br class="br"> chinesische Pinselkalligrafie mit dem Apple Pencil.',
     write: 'Im Browser schreiben',
     source: 'Quellcode',
-    note: 'Die iPad-App erfordert iPadOS 18 oder neuer · Die Webversion benötigt einen Browser mit WebGL2',
+    note: 'Die iPad-App erfordert iPadOS 17 oder neuer · Die Webversion benötigt einen Browser mit WebGL2',
     galleryAlt: 'Hanmos Galerie: „Gedanken in einer stillen Nacht“, Tuschebambus, das Zeichen 福, die acht Striche von 永, Pflaumenblüten, ein alter Teich und mehr',
     date: 'Do. 3. Dez.',
     points: [

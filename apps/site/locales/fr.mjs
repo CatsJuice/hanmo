@@ -13,7 +13,7 @@ export default {
     lede: 'Un bureau d’écriture plus vrai que nature. Posez le papier, chargez le pinceau, essorez l’excès d’encre, écrivez, rincez —<br class="br"> la calligraphie chinoise au pinceau avec l’Apple Pencil.',
     write: 'Écrire dans le navigateur',
     source: 'Code source',
-    note: 'L’app iPad nécessite iPadOS 18 ou ultérieur · La version web nécessite un navigateur compatible WebGL2',
+    note: 'L’app iPad nécessite iPadOS 17 ou ultérieur · La version web nécessite un navigateur compatible WebGL2',
     galleryAlt: 'La galerie de Hanmo : Pensée d’une nuit calme, bambous à l’encre, le caractère 福, les huit traits de 永, fleurs de prunier, un vieil étang et d’autres œuvres',
     date: 'Jeu. 3 déc.',
     points: [

@@ -15,10 +15,10 @@ struct HanmoApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-        }
-        // Coming back to the app: see what the other devices have done meanwhile.
-        .onChange(of: phase) { _, now in
-            if now == .active { store.sync() }
+                // Coming back to the app: see what the other devices have done meanwhile.
+                .onChanged(of: phase) { now in
+                    if now == .active { store.sync() }
+                }
         }
     }
 }
@@ -84,7 +84,7 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
-        .onChange(of: open?.id) { _, id in store.editing = id }
+        .onChanged(of: open?.id) { store.editing = $0 }
         .onAppear {
             Perf.watchMainThread()
             // Launch argument for UI checks: open (or create) a sheet straight away.
@@ -127,10 +127,10 @@ struct RootView: View {
         // Wait until the desk has been laid out and drawn once: it has to say where its canvas
         // is, and none of that first layout may be caught up in the animation.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            withAnimation(.spring(duration: 0.5 * slow, bounce: 0.14)) {
+            withAnimation(.spring(duration: 0.5 * slow, bounce: 0.14), lasting: 0.5 * slow) {
                 expanded = true
             } completion: {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(.easeOut(duration: 0.18), lasting: 0.18) {
                     heroOpacity = 0
                 } completion: {
                     hero = nil
@@ -156,7 +156,7 @@ struct RootView: View {
         frames.flying = id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
             withAnimation(.easeOut(duration: 0.16)) { deskShown = false }
-            withAnimation(.spring(duration: 0.5, bounce: 0.1)) {
+            withAnimation(.spring(duration: 0.5, bounce: 0.1), lasting: 0.5) {
                 expanded = false
             } completion: {
                 open = nil

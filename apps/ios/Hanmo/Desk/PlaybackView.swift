@@ -102,7 +102,7 @@ struct PlaybackView: View {
         .deskGlass(in: Capsule(), interactive: false)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding(.bottom, 24)
-        .onChange(of: speed) { _, speed in canvas.setSpeed(speed) }
+        .onChanged(of: speed) { canvas.setSpeed($0) }
     }
 
     private func start() {

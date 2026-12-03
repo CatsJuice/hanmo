@@ -67,8 +67,8 @@ struct SharePanel: View {
         .padding(20)
         .frame(width: 340)
         .onAppear(perform: refresh)
-        .onChange(of: hideGuides) { refresh() }
-        .onChange(of: hidePaper) { refresh() }
+        .onChanged(of: hideGuides) { _ in refresh() }
+        .onChanged(of: hidePaper) { _ in refresh() }
     }
 
     private func refresh() {

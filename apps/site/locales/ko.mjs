@@ -13,7 +13,7 @@ export default {
     lede: '실물 같은 서예 책상. 종이를 깔고, 먹을 묻히고, 남은 먹을 훑어내고, 쓰고, 붓을 씻으며<br class="br"> Apple Pencil로 붓글씨를 씁니다.',
     write: '브라우저에서 쓰기',
     source: '소스 코드',
-    note: 'iPad 버전은 iPadOS 18 이상 · 웹 버전은 WebGL2를 지원하는 브라우저 필요',
+    note: 'iPad 버전은 iPadOS 17 이상 · 웹 버전은 WebGL2를 지원하는 브라우저 필요',
     galleryAlt: 'Hanmo의 작품 페이지: 정야사, 묵죽, 복(福) 자, 영자팔법, 매화, 옛 연못 등의 작품',
     date: '12월 3일 (목)',
     points: [

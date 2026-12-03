@@ -445,7 +445,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         switch g.state {
         case .began, .changed:
             let p = sheetPoint(g.location(in: self))
-            renderer.hover = SIMD4(p.x / Float(renderer.width), p.y / Float(renderer.height), Float(g.zOffset), drawingTouch == nil ? 1 : 0)
+            // A pencil's height above the glass is reported from iOS 16.1 on.
+            var height: Float = 0
+            if #available(iOS 16.1, *) { height = Float(g.zOffset) }
+            renderer.hover = SIMD4(p.x / Float(renderer.width), p.y / Float(renderer.height), height, drawingTouch == nil ? 1 : 0)
         default:
             renderer.hover = .zero
         }

@@ -13,7 +13,7 @@ export default {
     lede: 'A lifelike writing desk. Lay the paper, load the brush, press off the excess, write, and rinse —<br class="br"> Chinese brush calligraphy with Apple Pencil.',
     write: 'Write in your browser',
     source: 'Source code',
-    note: 'iPad app requires iPadOS 18 or later · Web version needs a browser with WebGL2',
+    note: 'iPad app requires iPadOS 17 or later · Web version needs a browser with WebGL2',
     galleryAlt: 'Hanmo’s gallery: Quiet Night Thoughts, ink bamboo, the character 福, the eight strokes of 永, plum blossoms, an old pond and more',
     date: 'Thu Dec 3',
     points: [

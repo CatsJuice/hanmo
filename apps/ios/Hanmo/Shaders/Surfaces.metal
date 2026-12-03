@@ -136,7 +136,9 @@ static float3 concrete(float2 pos, float3 dark, float3 light) {
 }
 
 // kind: 0 timber, 1 bamboo, 2 stone, 3 flat colour, 4 concrete. p = board height, ring frequency, sheen, knots.
-[[ stitchable ]] half4 deskSurface(float2 pos, half4 color, float2 size, float kind, half4 darkC, half4 lightC, float4 p) {
+// A plain function, so the fragment shader at the end of this file can call it too: one made
+// stitchable for SwiftUI is not linked into an ordinary pipeline.
+static half4 deskTop(float2 pos, half4 color, float2 size, float kind, half4 darkC, half4 lightC, float4 p) {
     float3 dark = float3(darkC.rgb), light = float3(lightC.rgb);
     float3 c;
     if (kind < 0.5) {
@@ -163,7 +165,11 @@ static float3 concrete(float2 pos, float3 dark, float3 light) {
     return half4(half3(c), 1.0h) * color.a;
 }
 
-[[ stitchable ]] half4 feltWool(float2 pos, half4 color, float2 size, half4 felt) {
+[[ stitchable ]] half4 deskSurface(float2 pos, half4 color, float2 size, float kind, half4 darkC, half4 lightC, float4 p) {
+    return deskTop(pos, color, size, kind, darkC, lightC, p);
+}
+
+static half4 wool(float2 pos, half4 color, float2 size, half4 felt) {
     float fine = shash(floor(pos * 2.0));
     float fibre = snoise(float2(pos.x * 0.9, pos.y * 0.22) + 5.0) * snoise(float2(pos.x * 0.2, pos.y * 0.8) + 11.0);
     float mottle = sfbm(pos * 0.012);
@@ -178,4 +184,39 @@ static float3 concrete(float2 pos, float3 dark, float3 light) {
     float2 v = pos / size - 0.5;
     c *= 1.0 - 0.3 * dot(v, v);
     return half4(half3(c), 1.0h) * color.a;
+}
+
+[[ stitchable ]] half4 feltWool(float2 pos, half4 color, float2 size, half4 felt) {
+    return wool(pos, color, size, felt);
+}
+
+// The same two surfaces drawn once into a picture, for systems without SwiftUI shader effects
+// (before iOS 17). See SurfacePicture.swift.
+
+struct SurfaceVertex {
+    float4 position [[position]];
+};
+
+struct SurfaceUniforms {
+    float2 size;
+    float scale;
+    float kind;
+    float4 dark;
+    float4 light;
+    float4 p;
+};
+
+vertex SurfaceVertex surfaceVertex(uint vid [[vertex_id]]) {
+    float2 p = float2((vid << 1) & 2, vid & 2);
+    SurfaceVertex out;
+    out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+fragment half4 deskSurfaceFragment(SurfaceVertex in [[stage_in]], constant SurfaceUniforms &u [[buffer(0)]]) {
+    return deskTop(in.position.xy / u.scale, half4(1.0h), u.size, u.kind, half4(u.dark), half4(u.light), u.p);
+}
+
+fragment half4 feltWoolFragment(SurfaceVertex in [[stage_in]], constant SurfaceUniforms &u [[buffer(0)]]) {
+    return wool(in.position.xy / u.scale, half4(1.0h), u.size, half4(u.light));
 }

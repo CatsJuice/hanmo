@@ -5,15 +5,22 @@ import SwiftUI
 /// The desk top, in whichever material is chosen (or a given one, for swatches).
 struct WoodSurface: View {
     @CurrentDesk private var current
+    @Environment(\.displayScale) private var displayScale
     var material: DeskMaterial?
 
     var body: some View {
         let m = material ?? current
         GeometryReader { geo in
-            Rectangle()
-                .fill(m.dark.color)
-                .colorEffect(ShaderLibrary.deskSurface(.float2(geo.size), .float(m.kind), .color(m.dark.color), .color(m.light.color),
-                                                       .float4(m.plank, m.rings, m.sheen, m.knots)))
+            if #available(iOS 17, *), Compat.shaderEffects {
+                Rectangle()
+                    .fill(m.dark.color)
+                    .colorEffect(ShaderLibrary.deskSurface(.float2(geo.size), .float(m.kind), .color(m.dark.color), .color(m.light.color),
+                                                           .float4(m.plank, m.rings, m.sheen, m.knots)))
+            } else if let picture = SurfacePicture.desk(m, size: geo.size, scale: displayScale) {
+                Image(uiImage: picture).resizable()
+            } else {
+                Rectangle().fill(m.light.color)
+            }
         }
     }
 }
@@ -21,19 +28,33 @@ struct WoodSurface: View {
 /// 毛毡
 struct FeltMat: View {
     @AppStorage("feltColor") private var feltID = "slate"
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geo in
-            RoundedRectangle(cornerRadius: 5)
-                .fill(FeltColor.find(feltID).rgb.color)
-                // The colour goes in as an argument: a shader whose arguments have not changed
-                // is not run again, so changing only the fill would leave the old felt showing.
-                .colorEffect(ShaderLibrary.feltWool(.float2(geo.size), .color(FeltColor.find(feltID).rgb.color)))
+            wool(size: geo.size)
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
                         .strokeBorder(Color.black.opacity(0.25), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.55), radius: 9, x: 3, y: 6)
+        }
+    }
+
+    @ViewBuilder
+    private func wool(size: CGSize) -> some View {
+        let felt = FeltColor.find(feltID).rgb
+        let shape = RoundedRectangle(cornerRadius: 5)
+        if #available(iOS 17, *), Compat.shaderEffects {
+            shape
+                .fill(felt.color)
+                // The colour goes in as an argument: a shader whose arguments have not changed
+                // is not run again, so changing only the fill would leave the old felt showing.
+                .colorEffect(ShaderLibrary.feltWool(.float2(size), .color(felt.color)))
+        } else if let picture = SurfacePicture.felt(felt, size: size, scale: displayScale) {
+            Image(uiImage: picture).resizable().clipShape(shape)
+        } else {
+            shape.fill(felt.color)
         }
     }
 }
