@@ -37,6 +37,8 @@ export function deskLayout(w: number, h: number): DeskLayout {
 }
 
 const now = () => performance.now() / 1000;
+/** How many round buttons the header row holds before the title. */
+const HEADER_BUTTONS = 9;
 
 /** A bowl drawn into the shared canvas. */
 class BowlDrawable {
@@ -427,6 +429,21 @@ export class DeskScreen {
     const look = desk.look;
     const y = 12;
     let x = L.area.x + 12;
+    // Behind the row, so the gaps between the buttons keep a plain arrow rather than flicking to
+    // the brush over the sheet beneath. A mouse press there does nothing; a pen still writes.
+    const right = L.area.x + L.area.w - 12;
+    const zoomed = this.paper.zoomed;
+    const buttonsEnd = x + HEADER_BUTTONS * 52;
+    const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - buttonsEnd - 6));
+    ui.region({
+      id: 'h.strip',
+      x: L.area.x,
+      y: 0,
+      w: (zoomed ? right : buttonsEnd + 6 + tw) - L.area.x,
+      h: y + 44 + 8,
+      cursor: 'default',
+      onDown: (p) => p.e.pointerType === 'mouse',
+    });
     const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel; filled?: boolean } = {}) => {
       const bx = x;
       resetTip(ui, key);
@@ -472,9 +489,6 @@ export class DeskScreen {
       },
       { filled: erasing },
     );
-    const right = L.area.x + L.area.w - 12;
-    const zoomed = this.paper.zoomed;
-    const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - x - 6));
     textField(ui, 'title', {
       x: x + 6,
       y,
