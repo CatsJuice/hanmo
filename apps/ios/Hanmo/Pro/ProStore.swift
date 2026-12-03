@@ -107,7 +107,7 @@ final class ProStore: ObservableObject {
         defer { busy = false }
         await loadProduct()
         guard let product else {
-            problem = "暂时连不上 App Store，请稍后再试。"
+            problem = String(localized: "暂时连不上 App Store，请稍后再试。")
             return
         }
         do {
@@ -116,16 +116,16 @@ final class ProStore: ObservableObject {
                 await transaction.finish()
                 set(true)
             case .success(.unverified):
-                problem = "这笔购买没有通过验证。"
+                problem = String(localized: "这笔购买没有通过验证。")
             case .pending:
-                problem = "购买正在等待批准，批准后会自动解锁。"
+                problem = String(localized: "购买正在等待批准，批准后会自动解锁。")
             case .userCancelled:
                 break
             @unknown default:
                 break
             }
         } catch {
-            problem = "购买没有完成：\(error.localizedDescription)"
+            problem = String(localized: "购买没有完成：\(error.localizedDescription)")
         }
     }
 
@@ -138,11 +138,11 @@ final class ProStore: ObservableObject {
         do {
             try await AppStore.sync()
             await refresh()
-            if !isPro { problem = "这个 Apple 账户下没有找到购买记录。" }
+            if !isPro { problem = String(localized: "这个 Apple 账户下没有找到购买记录。") }
         } catch {
             // Backing out of the sign-in is not a failure worth a message.
             if case StoreKitError.userCancelled = error { return }
-            problem = "恢复购买没有完成：\(error.localizedDescription)"
+            problem = String(localized: "恢复购买没有完成：\(error.localizedDescription)")
         }
     }
 }

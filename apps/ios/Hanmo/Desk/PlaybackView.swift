@@ -206,7 +206,7 @@ struct VideoExportPanel: View {
         let name = artwork.title.replacingOccurrences(of: "/", with: "-")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + " 书写.mp4")
+        let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + " " + String(localized: "书写") + ".mp4")
         Task {
             let result: Bool? = await Task.detached(priority: .userInitiated) {
                 try? video.render(to: url) { value in
@@ -225,6 +225,6 @@ struct VideoExportPanel: View {
 
     private static func clock(_ seconds: Double) -> String {
         let s = max(0, Int(seconds.rounded()))
-        return s < 60 ? "\(s) 秒" : String(format: "%d 分 %02d 秒", s / 60, s % 60)
+        return s < 60 ? String(localized: "\(s) 秒") : String(localized: "\(s / 60) 分 \(String(format: "%02d", s % 60)) 秒")
     }
 }

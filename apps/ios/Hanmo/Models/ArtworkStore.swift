@@ -206,7 +206,7 @@ final class ArtworkStore: ObservableObject {
     func duplicate(_ work: Artwork) -> Artwork {
         var copy = work
         copy.id = UUID()
-        copy.title = work.title + " 副本"
+        copy.title = work.title + " " + String(localized: "副本")
         copy.createdAt = Date()
         copy.updatedAt = Date()
         // Everything the work has on disk goes along; the record is then written over.

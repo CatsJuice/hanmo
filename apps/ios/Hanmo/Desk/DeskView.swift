@@ -246,7 +246,7 @@ struct DeskView: View {
     }
 
     /// A small glass button sitting on the rim of a bowl.
-    private func rimButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func rimButton(_ symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))

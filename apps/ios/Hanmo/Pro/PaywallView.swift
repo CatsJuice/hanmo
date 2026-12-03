@@ -5,7 +5,7 @@ enum PaywallReason: String, Identifiable {
     case general, works, export, cloud
     var id: String { rawValue }
 
-    var line: String {
+    var line: LocalizedStringKey {
         switch self {
         case .general: "一次买断，永久使用"
         case .works: "免费版最多存放 \(ProStore.freeWorks) 件自己的作品"
@@ -22,7 +22,7 @@ struct PaywallView: View {
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
 
-    private static let features: [(symbol: String, title: String, detail: String)] = [
+    private static let features: [(symbol: String, title: LocalizedStringKey, detail: LocalizedStringKey)] = [
         ("square.stack.3d.up", "作品不限数量", "免费版最多 \(ProStore.freeWorks) 件，示例作品不占额度"),
         ("film", "导出书写回放", "把一笔一画的书写过程存成视频"),
         ("icloud", "iCloud 同步", "作品在你的各台设备之间保持一致"),
@@ -56,7 +56,7 @@ struct PaywallView: View {
                         .padding(.top, 8)
 
                     VStack(alignment: .leading, spacing: 20) {
-                        ForEach(Self.features, id: \.title) { feature in
+                        ForEach(Self.features, id: \.symbol) { feature in
                             HStack(alignment: .top, spacing: 16) {
                                 Image(systemName: feature.symbol)
                                     .font(.system(size: 20, weight: .medium))

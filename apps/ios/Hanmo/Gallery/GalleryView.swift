@@ -118,7 +118,7 @@ struct GalleryView: View {
                 if let target = renamingFolder {
                     if !name.isEmpty { store.renameFolder(target.id, to: name) }
                 } else {
-                    store.createFolder(name: name.isEmpty ? "文件夹 \(store.folders.count + 1)" : name)
+                    store.createFolder(name: name.isEmpty ? String(localized: "文件夹 \(store.folders.count + 1)") : name)
                 }
                 renamingFolder = nil
             }
@@ -152,7 +152,7 @@ struct GalleryView: View {
                     .foregroundStyle(cream)
                     .lineLimit(1)
             } else {
-                Text("翰墨")
+                Text(verbatim: "翰墨")
                     .font(.system(size: 40, weight: .bold, design: .serif))
                     .foregroundStyle(cream)
                     .fixedSize()
@@ -180,7 +180,7 @@ struct GalleryView: View {
                         }
                     }
                     Button {
-                        let target = store.createFolder(name: "文件夹 \(store.folders.count + 1)")
+                        let target = store.createFolder(name: String(localized: "文件夹 \(store.folders.count + 1)"))
                         finish { store.move(selection, to: target.id) }
                     } label: {
                         Label("新建文件夹并移入", systemImage: "folder.badge.plus")
@@ -247,7 +247,7 @@ struct GalleryView: View {
         .frame(minHeight: 48)
     }
 
-    private func pill(_ title: String, symbol: String) -> some View {
+    private func pill(_ title: LocalizedStringKey, symbol: String) -> some View {
         Label(title, systemImage: symbol)
             .font(.system(size: 16, weight: .semibold, design: .serif))
             // Never squeezed onto two lines: on a narrow screen the count beside the title gives
@@ -347,7 +347,7 @@ struct GalleryView: View {
                     .font(.system(size: 16, weight: .semibold, design: .serif))
                     .foregroundStyle(cream)
                     .lineLimit(1)
-                Text("\(work.paper.name) · \(Int(work.widthCM))×\(Int(work.heightCM)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                Text(verbatim: "\(work.paper.localizedName) · \(Int(work.widthCM))×\(Int(work.heightCM)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.system(size: 12))
                     .foregroundStyle(cream.opacity(0.5))
                     .lineLimit(1)
@@ -624,7 +624,7 @@ struct NewWorkSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("开始写") {
                         let name = title.trimmingCharacters(in: .whitespaces)
-                        let work = store.create(title: name.isEmpty ? "未命名 \(store.works.count + 1)" : name,
+                        let work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name,
                                                 paperID: paperID,
                                                 size: PaperSize(name: "", widthCM: widthCM, heightCM: heightCM),
                                                 guide: guide)

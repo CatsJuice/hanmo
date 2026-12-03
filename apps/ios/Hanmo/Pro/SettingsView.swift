@@ -49,7 +49,7 @@ struct SettingsView: View {
 
                 Section {
                     LabeledContent("我的作品") {
-                        Text(pro.isPro ? "\(store.ownCount) 件" : "\(store.ownCount) / \(ProStore.freeWorks)")
+                        Text(pro.isPro ? String(localized: "\(store.ownCount) 件") : "\(store.ownCount) / \(ProStore.freeWorks)")
                             .monospacedDigit()
                     }
                 } header: {
@@ -95,7 +95,7 @@ struct SettingsView: View {
         }
     }
 
-    private var cloudStatus: String {
+    private var cloudStatus: LocalizedStringKey {
         switch store.cloudState {
         case .off: "正在开启…"
         case .unavailable: "不可用"
@@ -105,7 +105,7 @@ struct SettingsView: View {
         }
     }
 
-    private var cloudFooter: String {
+    private var cloudFooter: LocalizedStringKey {
         if !pro.isPro { return "Pro 功能。开启后，作品会通过你的 iCloud 在各台设备之间同步。" }
         if pro.cloudOn, store.cloudState == .unavailable {
             return "请在系统设置里登录 iCloud，并为翰墨打开 iCloud 云盘。"

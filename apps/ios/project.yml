@@ -4,6 +4,8 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
+  # The app is written in Chinese; every other language is in the string catalogs.
+  developmentLanguage: zh-Hans
 # The App Store's side of 翰墨 Pro for runs from Xcode: see the scheme below.
 fileGroups:
   - Hanmo.storekit
