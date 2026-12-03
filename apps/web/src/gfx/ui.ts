@@ -79,6 +79,7 @@ export class UI {
   hover: string | null = null;
   focus: string | null = null;
   private clips: Rect[] = [];
+  private fxs: { blur: number; opacity: number }[] = [];
   private springs = new Map<string, Spring>();
   private seenSprings = new Set<string>();
   private captures = new Map<number, Capture>();
@@ -144,6 +145,7 @@ export class UI {
     this.ops = [];
     this.regions = [];
     this.clips = [];
+    this.fxs = [];
     this.wantsFrame = false;
     this.seenSprings.clear();
   }
@@ -180,9 +182,36 @@ export class UI {
     this.clips.pop();
   }
 
+  /**
+   * Blurs (sigma, CSS px; rectangles get soft edges) and fades what is drawn until `popFx`, on top
+   * of any effect already pushed. Glass (a slider's knob) only fades.
+   */
+  pushFx(fx: { blur?: number; opacity?: number }) {
+    const top = this.fxs[this.fxs.length - 1];
+    this.fxs.push({ blur: Math.hypot(top?.blur ?? 0, fx.blur ?? 0), opacity: (top?.opacity ?? 1) * (fx.opacity ?? 1) });
+  }
+
+  popFx() {
+    this.fxs.pop();
+  }
+
   op(op: Op) {
     if (this.measuring) return;
     if (this.clip && !op.clip) op.clip = this.clip;
+    const fx = this.fxs[this.fxs.length - 1];
+    if (fx && (op.kind === 'sprite' || op.kind === 'texture')) {
+      const blur = Math.hypot(op.style.blur ?? 0, fx.blur);
+      op.style = { ...op.style, opacity: (op.style.opacity ?? 1) * fx.opacity, blur: blur > 0.05 ? blur : undefined };
+    } else if (fx && op.kind === 'rect') {
+      const blur = Math.hypot(op.style.blur ?? 0, fx.blur);
+      op.style = { ...op.style, opacity: (op.style.opacity ?? 1) * fx.opacity, blur: blur > 0.05 ? blur : undefined };
+    } else if (fx && op.kind === 'desk') {
+      op.opacity = (op.opacity ?? 1) * fx.opacity;
+      const blur = Math.hypot(op.blur ?? 0, fx.blur);
+      op.blur = blur > 0.05 ? blur : undefined;
+    } else if (fx && op.kind === 'glass') {
+      op.strength = (op.strength ?? 1) * fx.opacity;
+    }
     this.ops.push(op);
   }
 

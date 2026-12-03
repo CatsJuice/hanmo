@@ -31,6 +31,7 @@ uniform vec4 uShadow;   // offset x, y, sigma, 0
 uniform vec4 uShadowC;
 uniform float uOpacity;
 uniform float uAA;      // the width of a pixel in this frame
+uniform float uSoft;    // a blur's sigma, px: the edges go soft (0: crisp)
 out vec4 outColor;
 
 float sdBox(vec2 p, vec2 b, float r) {
@@ -42,7 +43,7 @@ void main() {
   vec2 p = vLocal - uBox.xy;
   float r = min(uRadius, min(uBox.z, uBox.w));
   float d = sdBox(p, uBox.zw, r);
-  float cover = clamp(0.5 - d / uAA, 0.0, 1.0);
+  float cover = uSoft > 0.0 ? 1.0 / (1.0 + exp(1.702 * d / uSoft)) : clamp(0.5 - d / uAA, 0.0, 1.0);
   vec4 res = vec4(0.0);
   if (uShadowC.a > 0.0) {
     float ds = sdBox(p - uShadow.xy, uBox.zw, r);
@@ -59,7 +60,7 @@ void main() {
     vec4 fill = mix(uFill, uFill2, k);
     vec4 c = vec4(fill.rgb * fill.a, fill.a);
     if (uStrokeW > 0.0) {
-      float inner = clamp(0.5 - (d + uStrokeW) / uAA, 0.0, 1.0);
+      float inner = uSoft > 0.0 ? 1.0 / (1.0 + exp(1.702 * (d + uStrokeW) / uSoft)) : clamp(0.5 - (d + uStrokeW) / uAA, 0.0, 1.0);
       float line = 1.0 - inner;
       vec4 sc = vec4(uStroke.rgb * uStroke.a, uStroke.a);
       c = sc * line + c * (1.0 - sc.a * line);
@@ -79,10 +80,30 @@ uniform vec4 uUV;       // u0, v0, u1, v1
 uniform vec4 uTint;     // premultiplied multiplier
 uniform float uRadius;  // rounded corners, px
 uniform vec2 uHalf;
+uniform float uBlur;    // Gaussian sigma, px (0: sharp)
 out vec4 outColor;
+vec4 tap(vec2 f) {
+  return all(greaterThanEqual(f, vec2(0.0))) && all(lessThanEqual(f, vec2(1.0))) ? texture(uTex, mix(uUV.xy, uUV.zw, f)) : vec4(0.0);
+}
 void main() {
   vec2 f = (vLocal - uDest.xy) * uDest.zw;
-  vec4 c = texture(uTex, mix(uUV.xy, uUV.zw, f)) * uTint;
+  vec4 c;
+  if (uBlur > 0.0) {
+    // A disc of taps on a golden-angle spiral, weighted into a Gaussian.
+    vec4 acc = vec4(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 40; i++) {
+      float fi = float(i) + 0.5;
+      float r = sqrt(fi / 40.0) * 2.6;
+      float a = fi * 2.39996;
+      float w = exp(-0.5 * r * r);
+      acc += tap(f + vec2(cos(a), sin(a)) * r * uBlur * uDest.zw) * w;
+      wsum += w;
+    }
+    c = acc / wsum * uTint;
+  } else {
+    c = texture(uTex, mix(uUV.xy, uUV.zw, f)) * uTint;
+  }
   if (uRadius > 0.0) {
     vec2 p = (f - 0.5) * 2.0 * uHalf;
     vec2 q = abs(p) - uHalf + uRadius;
@@ -102,6 +123,8 @@ export interface RectStyle {
   opacity?: number;
   /** Radians about the centre. */
   rotate?: number;
+  /** Softens the edges like a Gaussian blur of this sigma, px. */
+  blur?: number;
 }
 
 export interface SpriteStyle {
@@ -111,6 +134,8 @@ export interface SpriteStyle {
   rotate?: number;
   uv?: [number, number, number, number];
   radius?: number;
+  /** A Gaussian blur of this sigma, px: the sprite spreads past its rectangle by 2.6 sigma. */
+  blur?: number;
 }
 
 export class Painter {
@@ -141,7 +166,7 @@ export class Painter {
 
   /** The area a rectangle draws on, shadow included, before turning. */
   static rectReach(x: number, y: number, w: number, h: number, s: RectStyle) {
-    let pad = 1.5;
+    let pad = 1.5 + (s.blur ?? 0) * 3;
     if (s.shadow && s.shadow.color[3] > 0) pad = Math.max(pad, s.shadow.blur * 3 + Math.max(Math.abs(s.shadow.dx), Math.abs(s.shadow.dy)) + 1);
     return { x0: x - pad, y0: y - pad, x1: x + w + pad, y1: y + h + pad };
   }
@@ -161,13 +186,16 @@ export class Painter {
       .f4('uShadow', [s.shadow?.dx ?? 0, s.shadow?.dy ?? 0, s.shadow?.blur ?? 0, 0])
       .f4('uShadowC', s.shadow?.color ?? [0, 0, 0, 0])
       .f1('uOpacity', s.opacity ?? 1)
-      .f1('uAA', 1);
+      .f1('uAA', 1)
+      .f1('uSoft', s.blur ?? 0);
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
   }
 
   drawSprite(tex: WebGLTexture, x: number, y: number, w: number, h: number, s: SpriteStyle = {}) {
     const cx = x + w / 2, cy = y + h / 2;
-    this.prepare(this.sprite, x, y, x + w, y + h, cx, cy, s.rotate ?? 0);
+    const blur = s.blur ?? 0;
+    const e = blur > 0 ? Math.ceil(blur * 2.6) + 1 : 0;
+    this.prepare(this.sprite, x - e, y - e, x + w + e, y + h + e, cx, cy, s.rotate ?? 0);
     const o = s.opacity ?? 1;
     const t = s.tint ?? [1, 1, 1, 1];
     this.sprite
@@ -176,6 +204,7 @@ export class Painter {
       .f4('uTint', [t[0] * o, t[1] * o, t[2] * o, t[3] * o])
       .f1('uRadius', s.radius ?? 0)
       .f2('uHalf', w / 2, h / 2)
+      .f1('uBlur', blur)
       .tex('uTex', 0, tex);
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
   }

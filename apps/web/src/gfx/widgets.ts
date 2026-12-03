@@ -47,6 +47,8 @@ export interface GlassButtonOpts {
   filled?: boolean;
   /** A label for the hover tip. */
   label?: string;
+  /** Not drawn (it has turned into a panel), though it still takes the pointer. */
+  hidden?: boolean;
 }
 
 /** A round glass control that swells under the pointer and lights up where it is pressed. */
@@ -62,11 +64,15 @@ export function glassButton(ui: UI, key: string, o: GlassButtonOpts) {
   const cx = o.x + size / 2, cy = o.y + size / 2;
   const r = { x: cx - s / 2, y: cy - s / 2, w: s, h: s };
   const active = ui.spring(`${key}.active`, o.active ? 1 : 0);
+  const filled = ui.spring(`${key}.filled`, o.filled ? 1 : 0, { stiffness: 500, damping: 40 });
+  if (o.hidden) {
+    ui.region({ id: key, x: o.x, y: o.y, w: size, h: size, circle: true, cursor: 'pointer', onClick: (p) => !o.disabled && o.onClick?.(p) });
+    return;
+  }
   ui.glass(key, r, s / 2, 'regular', o.look.night, {
     press: light > 0.002 ? { amount: light, x: finger.x, y: finger.y } : undefined,
     tint: active > 0.01 ? (o.look.night ? [1, 1, 1, 0.16 * active] : [1, 1, 1, 0.5 * active]) : undefined,
   });
-  const filled = ui.spring(`${key}.filled`, o.filled ? 1 : 0, { stiffness: 500, damping: 40 });
   if (filled > 0.01) ui.rect(`${key}.fill`, r, s / 2, { fill: o.look.night ? [0.95, 0.95, 0.95, 0.9 * filled] : [0.1, 0.1, 0.11, 0.86 * filled] });
   const plain: C = o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82];
   const inverse: C = o.look.night ? [0.1, 0.1, 0.11, 1] : [1, 1, 1, 1];
@@ -580,6 +586,20 @@ export interface PopoverOpts {
   padding?: number;
   /** Lays the content out from its top left; returns its height. */
   content: (x: number, y: number, w: number) => number;
+  /**
+   * The glass control at `anchor` turns into the panel (and back): the shape moves and swells from
+   * the control's, the control's glyph blurs away and the content blurs in. The caller hides its
+   * own control while this returns more than 0.
+   */
+  morph?: {
+    radius: number;
+    icon?: string;
+    iconSize?: number;
+    /** 'over' (default): the panel covers the control, corner on corner. 'below': it opens under it. */
+    place?: 'over' | 'below';
+    /** Which side of the panel lines up with the control's: 'auto' (default) takes the nearer one. */
+    align?: 'auto' | 'right';
+  };
 }
 
 /** Scrolls content taller than its frame. Returns the offset to draw it at. */
@@ -619,10 +639,11 @@ function scroller(ui: UI, key: string, frame: Rect, contentH: number) {
 }
 
 /** A glass panel by `anchor`; a press outside it closes it. */
-export function popover(ui: UI, key: string, o: PopoverOpts) {
+export function popover(ui: UI, key: string, o: PopoverOpts): number {
+  if (o.morph) return morphPopover(ui, key, o, o.morph);
   const shown = ui.spring(`${key}.shown`, o.open ? 1 : 0, { stiffness: 520, damping: 34 });
   const st = ui.state(`${key}.place`, () => ({ x: 0, y: 0, h: 0 }));
-  if (!o.open && shown < 0.02) return;
+  if (!o.open && shown < 0.02) return 0;
   const pad = o.padding ?? 20;
   const innerW = o.width - 2 * pad;
   const contentH = ui.measure(() => o.content(0, 0, innerW));
@@ -651,15 +672,105 @@ export function popover(ui: UI, key: string, o: PopoverOpts) {
   ui.glass(key, frame, 26 * k, 'regular', o.look.night, { strength: Math.min(1, shown), tint: o.look.night ? [0.1, 0.1, 0.11, 0.35] : [1, 1, 1, 0.45] });
   if (shown < 0.6) {
     ui.wantsFrame = true;
-    return;
+    return shown;
   }
   ui.region({ id: `${key}.body`, ...frame, onDown: () => true });
-  const inner = { x: st.x, y: st.y + pad * 0.5, w: o.width, h: st.h - pad };
   const { offset } = scroller(ui, key, { x: st.x, y: st.y, w: o.width, h: st.h }, contentH + 2 * pad);
   ui.pushClip({ x: st.x, y: st.y + 2, w: o.width, h: st.h - 4 });
   o.content(st.x + pad, st.y + pad - offset, innerW);
   ui.popClip();
-  void inner;
+  return shown;
+}
+
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** A popover that a glass control at `anchor` turns into, as iOS menus grow out of their button. */
+function morphPopover(ui: UI, key: string, o: PopoverOpts, m: NonNullable<PopoverOpts['morph']>): number {
+  // Two motions in turn, as in iOS: the control first flies, still a button, towards where the
+  // panel goes (`go`), and only once well on its way swells into it (`grow`). On the way back it
+  // shrinks to a button first, then flies home. Every part of it is a critically damped spring:
+  // it eases out and comes to rest without overshooting.
+  const prev = ui.state(`${key}.mprev`, () => ({ go: 0, grow: 0 }));
+  const goTo = o.open ? 1 : prev.grow < 0.55 ? 0 : 1;
+  const growTo = o.open ? (prev.go > 0.3 ? 1 : 0) : 0;
+  const go = ui.spring(`${key}.go`, goTo, easeOut(o.open ? 480 : 620));
+  const grow = ui.spring(`${key}.grow`, growTo, easeOut(o.open ? 400 : 820));
+  // The control's glyph goes as the shape starts to swell; the content comes once it has begun
+  // to, and on the way back leaves first.
+  const gone = ui.spring(`${key}.gone`, o.open ? (prev.go > 0.3 ? 1 : 0) : grow > 0.5 ? 1 : 0, easeOut(o.open ? 600 : 760));
+  const seen = ui.spring(`${key}.seen`, o.open && grow > 0.25 ? 1 : 0, easeOut(o.open ? 380 : 900));
+  prev.go = go;
+  prev.grow = grow;
+  const st = ui.state(`${key}.mplace`, () => ({ x: 0, y: 0, h: 0 }));
+  if (!o.open && go < 0.01 && grow < 0.01) return 0;
+  const pad = o.padding ?? 20;
+  const innerW = o.width - 2 * pad;
+  const contentH = ui.measure(() => o.content(0, 0, innerW));
+  const h = Math.min(contentH + 2 * pad, Math.min(o.maxHeight ?? Infinity, ui.height - 20));
+  const a = o.anchor, mg = 10, gap = 10;
+  if (o.open) {
+    // Its side in line with the control's nearer one; over the control, corner on corner, or under
+    // it (above, without room).
+    const right = m.align === 'right' || a.x + a.w / 2 > ui.width / 2;
+    const x = right ? a.x + a.w - o.width : a.x;
+    let y: number;
+    if (m.place === 'below') {
+      y = a.y + a.h + gap;
+      if (y + h > ui.height - mg) y = a.y - gap - h;
+    } else y = a.y + h > ui.height - mg ? a.y + a.h - h : a.y;
+    st.x = Math.max(mg, Math.min(ui.width - o.width - mg, x));
+    st.y = Math.max(mg, Math.min(ui.height - h - mg, y));
+    st.h = h;
+  }
+  const k = Math.max(0, grow);
+  const ccx = mix(a.x + a.w / 2, st.x + o.width / 2, go), ccy = mix(a.y + a.h / 2, st.y + st.h / 2, go);
+  const fw = Math.max(a.w * 0.9, mix(a.w, o.width, grow)), fh = Math.max(a.h * 0.9, mix(a.h, st.h, grow));
+  const fx = ccx - fw / 2, fy = ccy - fh / 2;
+  const frame = { x: fx, y: fy, w: fw, h: fh };
+  const radius = Math.min(mix(m.radius, 26, Math.min(1, k)), fw / 2, fh / 2);
+  const panelTint: C = o.look.night ? [0.1, 0.1, 0.11, 0.35] : [1, 1, 1, 0.45];
+  const tk = Math.min(1, k);
+  ui.glass(key, frame, radius, 'regular', o.look.night, { tint: [panelTint[0], panelTint[1], panelTint[2], panelTint[3] * tk] });
+
+  // The control's glyph travels in the middle of the shape, blurring away as it opens.
+  if (m.icon) {
+    if (gone < 0.99) {
+      ui.pushFx({ blur: 7 * gone, opacity: 1 - gone });
+      ui.icon(`${key}.glyph`, m.icon, m.iconSize ?? 18, ccx, ccy, o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82]);
+      ui.popFx();
+    }
+  }
+
+  // A press anywhere else closes it.
+  if (o.open) ui.region({ id: `${key}.outside`, x: 0, y: 0, w: ui.width, h: ui.height, onDown: () => o.onClose(), onWheel: () => true });
+  if (seen > 0.01) {
+    // The content travels with the shape, centred in it, and is uncovered as it opens.
+    const cx = ccx - o.width / 2, cy = ccy - st.h / 2;
+    const live = o.open && k > 0.6;
+    if (live) ui.region({ id: `${key}.body`, ...frame, onDown: () => true });
+    let offset = 0;
+    const scroll = () => (offset = scroller(ui, key, { x: st.x, y: st.y, w: o.width, h: st.h }, contentH + 2 * pad).offset);
+    if (live) scroll();
+    else withoutRegions(ui, scroll);
+    ui.pushClip({ x: fx, y: fy + 2, w: fw, h: fh - 4 });
+    ui.pushFx({ blur: 9 * (1 - seen), opacity: seen });
+    if (live) o.content(cx + pad, cy + pad - offset, innerW);
+    else withoutRegions(ui, () => o.content(cx + pad, cy + pad - offset, innerW));
+    ui.popFx();
+    ui.popClip();
+  }
+  ui.wantsFrame ||= !o.open || go < 0.999 || grow < 0.999;
+  return Math.max(go, grow, 0.001);
+}
+
+/** A critically damped spring: eases out to rest, with no overshoot. */
+const easeOut = (stiffness: number) => ({ stiffness, damping: 2 * Math.sqrt(stiffness) });
+
+/** Draws without taking any pointer: for content still on its way in or out. */
+function withoutRegions(ui: UI, fn: () => void) {
+  const n = ui.regions.length;
+  fn();
+  ui.regions.length = n;
 }
 
 export interface DialogOpts {

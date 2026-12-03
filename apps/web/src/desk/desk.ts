@@ -59,6 +59,10 @@ export class DeskScreen {
   private water: BowlDrawable;
   private panel: Panel | null = null;
   private anchor: Rect = { x: 0, y: 0, w: 0, h: 0 };
+  /** The glass button each panel last opened from, which turns into it and back. */
+  private panelFrom = new Map<Panel, { key: string; icon: string; rect: Rect }>();
+  /** How far each panel still is from gone, last frame: its button stays hidden until it is back. */
+  private panelShown = new Map<Panel, number>();
   private confirmingClear = false;
   private resizing: { w: number; h: number } | null = null;
   /** The size being picked in the paper panel, before it is applied. */
@@ -447,12 +451,15 @@ export class DeskScreen {
     const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel; filled?: boolean } = {}) => {
       const bx = x;
       resetTip(ui, key);
+      const panel = opts.panel ?? (key === 'h.eraser' ? 'eraser' : undefined);
+      if (panel) this.panelFrom.set(panel, { key, icon, rect: { x: bx, y, w: 44, h: 44 } });
       glassButton(ui, key, {
         x: bx,
         y,
         icon,
         look,
         label,
+        hidden: this.turnedIntoPanel(key),
         disabled: opts.disabled,
         active: !!opts.panel && this.panel === opts.panel,
         filled: opts.filled,
@@ -549,6 +556,7 @@ export class DeskScreen {
     };
     const rim = (key: string, bx: number, by: number, icon: string, label: string, onClick: () => void, panel?: Panel) => {
       resetTip(ui, key);
+      if (panel) this.panelFrom.set(panel, { key, icon, rect: { x: bx + bowl - 32, y: by + bowl - 32, w: 36, h: 36 } });
       glassButton(ui, key, {
         x: bx + bowl - 32,
         y: by + bowl - 32,
@@ -556,6 +564,7 @@ export class DeskScreen {
         icon,
         look,
         label,
+        hidden: this.turnedIntoPanel(key),
         active: !!panel && this.panel === panel,
         onClick: () => {
           if (panel) {
@@ -738,11 +747,34 @@ export class DeskScreen {
     });
   }
 
+  /** True while a panel opened from glass button `key` shows: the panel is the button now. */
+  private turnedIntoPanel(key: string) {
+    for (const [p, f] of this.panelFrom) if (f.key === key && (this.panelShown.get(p) ?? 0) > 0) return true;
+    return false;
+  }
+
   private buildPanels(ui: UI, desk: Desk) {
     const look = desk.look;
     const close = () => (this.panel = null);
-    const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) =>
-      popover(ui, `pop.${p}`, { open: this.panel === p, anchor: this.anchor, width, look, onClose: close, content, side, maxHeight });
+    // Panels opened from a glass button grow out of it (and go back into it); the rest pop up by
+    // what opened them.
+    const morphs: Panel[] = ['share', 'desk', 'pen', 'eraser', 'ink'];
+    const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) => {
+      const from = morphs.includes(p) ? this.panelFrom.get(p) : undefined;
+      const anchor = from?.rect ?? this.anchor;
+      const shown = popover(ui, `pop.${p}`, {
+        open: this.panel === p,
+        anchor,
+        width,
+        look,
+        onClose: close,
+        content,
+        side,
+        maxHeight,
+        morph: from ? { radius: anchor.w / 2, icon: from.icon, iconSize: anchor.w >= 40 ? 20 : 17, place: 'below' } : undefined,
+      });
+      this.panelShown.set(p, shown);
+    };
 
     const hasGuides = this.artwork.guide.style !== 'none';
     pop(

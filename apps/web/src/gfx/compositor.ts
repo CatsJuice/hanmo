@@ -35,7 +35,7 @@ interface OpBase {
 
 export type Op = OpBase &
   (
-    | { kind: 'desk'; rect: Rect; material: DeskMaterial; layout: { w: number; h: number }; name: string; radius?: number }
+    | { kind: 'desk'; rect: Rect; material: DeskMaterial; layout: { w: number; h: number }; name: string; radius?: number; opacity?: number; blur?: number }
     | { kind: 'rect'; rect: Rect; radius: number; style: RectStyle }
     | { kind: 'sprite'; rect: Rect; sprite: Sprite; style: SpriteStyle }
     | { kind: 'texture'; rect: Rect; tex: WebGLTexture; texID: number; style: SpriteStyle }
@@ -160,15 +160,15 @@ export class Compositor {
     const c = op.clip ? rs(op.clip) : '';
     switch (op.kind) {
       case 'desk':
-        return `d|${rs(op.rect)}|${op.material.id}|${op.material.dark.r}|${op.material.light.g}|${op.layout.w}x${op.layout.h}|${c}`;
+        return `d|${rs(op.rect)}|${op.material.id}|${op.material.dark.r}|${op.material.light.g}|${op.layout.w}x${op.layout.h}|${n2(op.opacity ?? 1)}|${n2(op.blur ?? 0)}|${c}`;
       case 'rect': {
         const s = op.style;
         return `r|${rs(op.rect)}|${n2(op.radius)}|${arr(s.fill)}|${arr(s.fill2)}|${arr(s.stroke)}|${s.strokeWidth ?? ''}|${
           s.shadow ? `${s.shadow.dx},${s.shadow.dy},${s.shadow.blur},${arr(s.shadow.color)}` : ''
-        }|${n2(s.opacity ?? 1)}|${n2(s.rotate ?? 0)}|${c}`;
+        }|${n2(s.opacity ?? 1)}|${n2(s.rotate ?? 0)}|${n2(s.blur ?? 0)}|${c}`;
       }
       case 'sprite':
-        return `s|${op.sprite.id}|${rs(op.rect)}|${arr(op.style.tint)}|${n2(op.style.opacity ?? 1)}|${n2(op.style.rotate ?? 0)}|${arr(op.style.uv)}|${op.style.radius ?? 0}|${c}`;
+        return `s|${op.sprite.id}|${rs(op.rect)}|${arr(op.style.tint)}|${n2(op.style.opacity ?? 1)}|${n2(op.style.rotate ?? 0)}|${arr(op.style.uv)}|${op.style.radius ?? 0}|${n2(op.style.blur ?? 0)}|${c}`;
       case 'texture':
         return `x|${op.texID}|${rs(op.rect)}|${n2(op.style.opacity ?? 1)}|${arr(op.style.uv)}|${op.style.radius ?? 0}|${n2(op.style.rotate ?? 0)}|${c}`;
       case 'glass':
@@ -212,7 +212,7 @@ export class Compositor {
     };
     switch (op.kind) {
       case 'desk':
-        r = this.dev(op.rect);
+        r = turned(op.rect, 0, (op.blur ?? 0) * 2.6 + 1);
         break;
       case 'rect': {
         const q = Painter.rectReach(op.rect.x, op.rect.y, op.rect.w, op.rect.h, op.style);
@@ -221,7 +221,7 @@ export class Compositor {
       }
       case 'sprite':
       case 'texture':
-        r = turned(op.rect, op.style.rotate ?? 0, 1);
+        r = turned(op.rect, op.style.rotate ?? 0, 1 + (op.style.blur ?? 0) * 2.6);
         break;
       case 'glass':
         r = this.glass.region(this.glassSpec(op));
@@ -432,13 +432,14 @@ export class Compositor {
         const t = this.desk.texture(op.name, op.material, op.layout.w, op.layout.h, s);
         this.scissor(S);
         // The texture's first row is its bottom.
-        this.painter.drawSprite(t.tex, r.x * s, r.y * s, r.w * s, r.h * s, { uv: [0, 1, 1, 0], radius: (op.radius ?? 0) * s });
+        this.painter.drawSprite(t.tex, r.x * s, r.y * s, r.w * s, r.h * s, { uv: [0, 1, 1, 0], radius: (op.radius ?? 0) * s, opacity: op.opacity, blur: op.blur ? op.blur * s : undefined });
         break;
       }
       case 'rect':
         this.scissor(S);
         this.painter.fillRect(r.x * s, r.y * s, r.w * s, r.h * s, op.radius * s, {
           ...op.style,
+          blur: op.style.blur ? op.style.blur * s : undefined,
           strokeWidth: (op.style.strokeWidth ?? 1) * s,
           shadow: op.style.shadow ? { ...op.style.shadow, dx: op.style.shadow.dx * s, dy: op.style.shadow.dy * s, blur: op.style.shadow.blur * s } : undefined,
         });
@@ -447,7 +448,7 @@ export class Compositor {
         this.scissor(S);
         // Lettering lands on whole device pixels, or it blurs.
         const x = op.style.rotate ? r.x * s : Math.round(r.x * s), y = op.style.rotate ? r.y * s : Math.round(r.y * s);
-        this.painter.drawSprite(op.sprite.tex, x, y, r.w * s, r.h * s, { ...op.style, radius: (op.style.radius ?? 0) * s });
+        this.painter.drawSprite(op.sprite.tex, x, y, r.w * s, r.h * s, { ...op.style, radius: (op.style.radius ?? 0) * s, blur: (op.style.blur ?? 0) * s });
         break;
       }
       case 'texture':

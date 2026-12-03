@@ -92,7 +92,8 @@ class Thumbs {
   }
 }
 
-type Menu = { anchor: Rect; kind: 'move' | 'work' | 'folder'; work?: Artwork; folder?: WorkFolder };
+/** `from`: the "···" it opened from, which turns into it. */
+type Menu = { anchor: Rect; kind: 'move' | 'work' | 'folder'; work?: Artwork; folder?: WorkFolder; from?: string };
 
 interface NewWork {
   title: string;
@@ -112,6 +113,10 @@ export class GalleryScreen {
   private selection = new Set<string>();
   private confirmingDelete = false;
   private menu: Menu | null = null;
+  /** How far the menu still is from gone, last frame: its "···" stays hidden until it is back. */
+  private menuShown = 0;
+  /** Where each "···" was last drawn, for its menu to grow out of and go back into. */
+  private moreRects = new Map<string, Rect>();
   private drag: { ids: string[]; x: number; y: number; w: number; h: number; sprite: Sprite | null; tint: [number, number, number] } | null = null;
   private dropTarget: string | null = null;
   private dropRects = new Map<string, Rect>();
@@ -439,16 +444,24 @@ export class GalleryScreen {
     ui.text(`${key}.veiltx`, '铺墨中', SERIF(12, 500), cx, cy + 20, ink, { align: 'center' });
   }
 
-  /** The "···" under the pointer (always on touch screens) that opens a card's menu. */
-  private moreButton(ui: UI, key: string, mr: Rect, look: Look, open: () => void, onPicture: boolean) {
+  /**
+   * The glass "···" under the pointer (always on touch screens) that opens a card's menu, which
+   * grows out of it.
+   */
+  private moreButton(ui: UI, key: string, mr: Rect, look: Look, open: (from: string) => void) {
     const touch = TOUCH.matches;
     const mk = `${key}.more`;
-    const show = ui.spring(`${mk}.o`, touch ? 0.6 : ui.hover === key || ui.hover === mk ? 0.75 : 0, { stiffness: 500, damping: 40 });
-    if (show > 0.01) {
-      if (onPicture) ui.rect(`${mk}.bg`, mr, mr.h / 2, { fill: [0, 0, 0, 0.45 * show] });
-      ui.icon(`${mk}.ic`, 'more', onPicture ? 18 : 20, mr.x + mr.w / 2, mr.y + mr.h / 2, onPicture ? [1, 1, 1, show] : alpha(look.deskInk, show));
+    this.moreRects.set(mk, mr);
+    const source = this.menu?.from === mk || (!this.menu && this.menuShown > 0 && ui.state('g.menu', () => ({ from: '' })).from === mk);
+    const show = ui.spring(`${mk}.o`, source || touch || ui.hover === key || ui.hover === mk ? 1 : 0, { stiffness: 500, damping: 40 });
+    if (show > 0.01 && !(source && this.menuShown > 0)) {
+      const pressed = !!ui.pressing(mk);
+      const scale = ui.spring(`${mk}.s`, pressed ? 1.12 : ui.hover === mk ? 1.06 : 1, { stiffness: 520, damping: 26 });
+      const cx = mr.x + mr.w / 2, cy = mr.y + mr.h / 2, d = mr.w * scale;
+      ui.glass(mk, { x: cx - d / 2, y: cy - d / 2, w: d, h: d }, d / 2, 'regular', look.night, { strength: show });
+      ui.icon(`${mk}.ic`, 'more', Math.round(18 * scale), cx, cy, look.night ? [1, 1, 1, 0.92 * show] : [0, 0, 0, 0.82 * show]);
     }
-    ui.region({ id: mk, ...mr, cursor: 'pointer', onClick: open });
+    ui.region({ id: mk, ...mr, circle: true, cursor: 'pointer', onClick: () => open(mk) });
   }
 
   private workCard(ui: UI, w: Artwork, box: Rect, caption: number, look: Look) {
@@ -525,8 +538,8 @@ export class GalleryScreen {
     });
     if (!this.selecting) {
       // Without captions the button sits on the sheet itself.
-      const mr = waterfall ? { x: img.x + img.w - 36, y: img.y + 8, w: 28, h: 28 } : { x: box.x + box.w - 34, y: cy + 14, w: 30, h: 26 };
-      if (!store.preparing.has(w.id)) this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'work', work: w }), waterfall);
+      const mr = waterfall ? { x: img.x + img.w - 36, y: img.y + 8, w: 28, h: 28 } : { x: box.x + box.w - 32, y: cy + 13, w: 28, h: 28 };
+      if (!store.preparing.has(w.id)) this.moreButton(ui, key, mr, look, (from) => (this.menu = { anchor: mr, kind: 'work', work: w, from }));
     }
   }
 
@@ -677,8 +690,8 @@ export class GalleryScreen {
       },
       onContext: (p) => (this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'folder', folder: f }),
     });
-    const mr = this.waterfall ? { x: box.x + box.w - 40, y: box.y + 10, w: 28, h: 28 } : { x: box.x + box.w - 34, y: cy + 14, w: 30, h: 26 };
-    this.moreButton(ui, key, mr, look, () => (this.menu = { anchor: mr, kind: 'folder', folder: f }), this.waterfall);
+    const mr = this.waterfall ? { x: box.x + box.w - 40, y: box.y + 10, w: 28, h: 28 } : { x: box.x + box.w - 32, y: cy + 13, w: 28, h: 28 };
+    this.moreButton(ui, key, mr, look, (from) => (this.menu = { anchor: mr, kind: 'folder', folder: f, from }));
   }
 
   private overlays(ui: UI, look: Look) {
@@ -755,17 +768,22 @@ export class GalleryScreen {
         { label: '删除文件夹（作品保留）', icon: 'trash', destructive: true, onClick: () => this.finish(() => store.deleteFolder(f.id)) },
       ];
     }
-    const menuState = ui.state('g.menu', () => ({ items: [] as Item[], anchor: { x: 0, y: 0, w: 0, h: 0 } as Rect }));
+    const menuState = ui.state('g.menu', () => ({ items: [] as Item[], anchor: { x: 0, y: 0, w: 0, h: 0 } as Rect, from: '' }));
     if (m) {
       menuState.items = items;
       menuState.anchor = m.anchor;
+      menuState.from = m.from ?? '';
     }
-    popover(ui, 'g.menu', {
+    // It grows out of (and goes back into) its "···" where that is now, scrolled or not.
+    const from = menuState.from ? this.moreRects.get(menuState.from) : undefined;
+    const anchor = from ?? menuState.anchor;
+    this.menuShown = popover(ui, 'g.menu', {
       open: !!m,
-      anchor: menuState.anchor,
+      anchor,
       width: menuWidth(ui, menuState.items) + 12,
       padding: 6,
       look,
+      morph: { radius: Math.min(anchor.w, anchor.h) / 2, icon: from ? 'more' : undefined, align: 'right' },
       onClose: () => (this.menu = null),
       content: (x, y, w) => {
         let cy = y;
