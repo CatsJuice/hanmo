@@ -8,6 +8,21 @@
   --serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
   --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Segoe UI", sans-serif;
 }
+html:lang(zh-Hant) {
+  --serif: "Songti TC", "Noto Serif TC", "Source Han Serif TC", "Noto Serif CJK TC", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif;
+}
+html:lang(ja) {
+  --serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Source Han Serif JP", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", "Segoe UI", sans-serif;
+}
+html:lang(ko) {
+  --serif: "AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR", Georgia, "Songti SC", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", sans-serif;
+}
+html:lang(en), html:lang(fr), html:lang(de), html:lang(es) {
+  --serif: Georgia, "Songti SC", "STSong", "Noto Serif SC", serif;
+}
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -50,6 +65,68 @@ a:hover { text-decoration-color: currentColor; }
   font-size: 20px;
 }
 .bar img { width: 28px; height: 28px; border-radius: 7px; }
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* Language menu */
+.lang { position: relative; z-index: 10; }
+.lang summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.lang summary::-webkit-details-marker { display: none; }
+.lang summary:hover, .lang[open] summary { color: var(--fg); border-color: var(--fg); }
+.lang summary svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+.lang ul {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 140px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .12);
+}
+.lang li a {
+  display: block;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.lang li a:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.lang li a[aria-current] { color: var(--accent); }
+.lang.top {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+}
 
 /* Home */
 .hero {

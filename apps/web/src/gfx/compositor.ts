@@ -49,6 +49,9 @@ export type Op = OpBase &
         press?: { amount: number; x: number; y: number };
         strength?: number;
         blur?: number;
+        frost?: number;
+        solid?: number;
+        knobShadow?: boolean;
       }
     | { kind: 'custom'; rect: Rect; bounds: Rect; drawable: Drawable; sig: string }
   );
@@ -167,7 +170,7 @@ export class Compositor {
       case 'glass':
         return `g|${rs(op.rect)}|${n2(op.radius)}|${op.style}|${op.night}|${arr(op.tint)}|${
           op.press ? `${n2(op.press.amount)},${n2(op.press.x)},${n2(op.press.y)}` : ''
-        }|${n2(op.strength ?? 1)}|${op.blur ?? 0}|${c}`;
+        }|${n2(op.strength ?? 1)}|${op.blur ?? 0}|${n2(op.frost ?? 0)}|${n2(op.solid ?? 0)}|${op.knobShadow ? 1 : 0}|${c}`;
       case 'custom':
         return `c|${rs(op.rect)}|${op.sig}|${c}`;
     }
@@ -188,6 +191,9 @@ export class Compositor {
       blur: op.blur,
       press: op.press ? { amount: op.press.amount, x: op.press.x * s, y: op.press.y * s } : undefined,
       strength: op.strength,
+      frost: op.frost,
+      solid: op.solid,
+      knobShadow: op.knobShadow,
     };
   }
 

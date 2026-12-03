@@ -1,9 +1,10 @@
 // Assemble the GitHub Pages site in _site/:
-//   /            apps/site/public (home, /privacy, /support)
+//   /            the website in every language (see scripts/build-site.mjs)
 //   /app/        the web version (apps/web/dist)
 // Run `pnpm build` first so apps/web/dist exists.
-import { cpSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { buildSite } from './build-site.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = `${root}_site`;
@@ -14,8 +15,7 @@ if (!existsSync(`${app}/index.html`)) {
   process.exit(1);
 }
 
-rmSync(out, { recursive: true, force: true });
-cpSync(`${root}apps/site/public`, out, { recursive: true });
+buildSite(out);
 cpSync(app, `${out}/app`, { recursive: true });
 writeFileSync(`${out}/.nojekyll`, '');
 console.log('Site assembled in _site/');

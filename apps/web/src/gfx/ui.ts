@@ -133,7 +133,10 @@ export class UI {
   // MARK: Frames
 
   begin(t: number, width: number, height: number) {
-    this.dt = this.t ? Math.min(0.05, Math.max(0.001, t - this.t)) : 1 / 60;
+    // A long gap means the loop sat idle until something woke it, not that a frame took that
+    // long: animations starting now begin from their first frame instead of jumping ahead.
+    const gap = this.t ? t - this.t : 0;
+    this.dt = gap > 0.04 || gap <= 0 ? 1 / 60 : Math.max(0.001, gap);
     this.t = t;
     this.width = width;
     this.height = height;
@@ -267,7 +270,7 @@ export class UI {
     radius: number,
     style: GlassStyle,
     night: boolean,
-    extra: { tint?: [number, number, number, number]; press?: { amount: number; x: number; y: number }; strength?: number; blur?: number } = {},
+    extra: { tint?: [number, number, number, number]; press?: { amount: number; x: number; y: number }; strength?: number; blur?: number; frost?: number; solid?: number; knobShadow?: boolean } = {},
   ) {
     this.op({ kind: 'glass', key, rect, radius, style, night, ...extra });
   }

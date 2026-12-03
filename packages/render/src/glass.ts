@@ -3,7 +3,7 @@
 // frame redraws: the rest of the copy is still what lies under the glass, so a partial redraw never
 // reads the glass's own old picture back.
 import { drawFullscreen, FULLSCREEN_VS, Program, type GL } from './gl';
-import { GLASS_BLUR_FS, GLASS_CLEAR_FS, GLASS_DOWN_FS, GLASS_REGULAR_FS } from './shaders/glass';
+import { GLASS_BLUR_FS, GLASS_CLEAR_FS, GLASS_DOWN_FS, GLASS_LENS_FS, GLASS_REGULAR_FS } from './shaders/glass';
 
 /** Integer rectangle in device pixels, y running down. */
 export interface IRect {
@@ -13,7 +13,8 @@ export interface IRect {
   y1: number;
 }
 
-export type GlassStyle = 'regular' | 'clear';
+/** `lens`: the lens a held switch or slider knob turns into. */
+export type GlassStyle = 'regular' | 'clear' | 'lens';
 
 export interface GlassSpec {
   /** Identifies the glass from frame to frame, so its copy of the page can be kept. */
@@ -34,6 +35,13 @@ export interface GlassSpec {
   press?: { amount: number; x: number; y: number };
   /** How much of the glass there is, for glass that fades in and out. */
   strength?: number;
+  /** Lens only: 0 clear, 1 frosted white (the lens forming from, or going back to, a knob). */
+  frost?: number;
+  /** Lens only: 0 glass, 1 the plain white knob it grows from and goes back to (one element
+   * throughout, so there is nothing to cross-fade). */
+  solid?: number;
+  /** Lens only: when solid, cast the slider knob's soft shadow. */
+  knobShadow?: boolean;
 }
 
 /** Blurs every regular glass keeps of the page, in dp, as in GlassOptics. */
@@ -118,6 +126,7 @@ export class GlassRenderer {
   density = 1;
   private regular: Program;
   private clear: Program;
+  private lens: Program;
   private down: Program;
   private blur: Program;
   private vao: WebGLVertexArrayObject;
@@ -127,6 +136,7 @@ export class GlassRenderer {
   constructor(readonly gl: GL) {
     this.regular = new Program(gl, FULLSCREEN_VS, GLASS_REGULAR_FS);
     this.clear = new Program(gl, FULLSCREEN_VS, GLASS_CLEAR_FS);
+    this.lens = new Program(gl, FULLSCREEN_VS, GLASS_LENS_FS);
     this.down = new Program(gl, FULLSCREEN_VS, GLASS_DOWN_FS);
     this.blur = new Program(gl, FULLSCREEN_VS, GLASS_BLUR_FS);
     this.vao = gl.createVertexArray()!;
@@ -239,7 +249,7 @@ export class GlassRenderer {
     const r = Math.max(0.001, Math.min(s.radius, s.w / 2, s.h / 2));
     const hx = s.w / 2, hy = s.h / 2;
     const strength = s.strength ?? 1;
-    const p = regular ? this.regular : this.clear;
+    const p = regular ? this.regular : s.style === 'lens' ? this.lens : this.clear;
     p.use()
       .f4('uSrc', [region.x0, viewH - region.y1, 1 / sharp.w, 1 / sharp.h])
       .f4('uSrcMax', [sMaxX, sMaxY, qMaxX, qMaxY])
@@ -267,6 +277,8 @@ export class GlassRenderer {
         .tex('uWide', 1, wide.tex)
         .tex('uPanel', 2, side > 64 ? panel.tex : wide.tex)
         .tex('uEdge', 3, edge.tex);
+    } else if (s.style === 'lens') {
+      p.f1('uRadius', r).f1('uD', D).f2('uZoom', 1.14, 1.31).f1('uNight', s.night ? 1 : 0).f1('uFrost', s.frost ?? 0).f1('uSolid', s.solid ?? 0).f1('uKnobShadow', s.knobShadow ? 1 : 0);
     } else {
       const thickness = Math.min(s.w, s.h);
       const lw = 0.7 * D;

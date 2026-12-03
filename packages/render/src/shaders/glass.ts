@@ -411,3 +411,106 @@ void main() {
   }
   outColor = vec4(sum / wsum, 1.0);
 }`;
+
+/**
+ * The lens a switch's or slider's knob turns into while it is held (iOS 26/27). Measured off the
+ * simulator at 2x, every length below is in points and scaled by the density:
+ * - what lies under it is seen smaller, 1.14 across and 1.31 up and down, from its centre;
+ * - only the outer 4 pt bend, and steeply, pulling the page inward round the rim;
+ * - inside it is a shade lighter (+9/255);
+ * - a 1 pt outline that is the page under it squared and darkened: light grey on white, deep green
+ *   on green, with the sides darker than the top and bottom;
+ * - a hairline of the bent, brightened page inside the outline at the top and bottom;
+ * - the rim's shadow falls 7 pt down as a soft ring: inside it shades the top and sides (to 9%),
+ *   outside it shows below only (to 7.5%), never above.
+ */
+export const GLASS_LENS_FS = /* glsl */ `#version 300 es
+precision highp float;
+${SOURCE}
+uniform vec2 uCenter;
+uniform vec2 uInner;
+uniform float uRadius;
+uniform float uD;          // device px per point
+uniform vec2 uZoom;
+uniform float uNight;
+uniform float uStrength;
+uniform float uFrost;      // 0 clear … 1 frosted white: the lens passes through this as it forms and goes
+uniform float uSolid;      // 1: the plain white knob itself
+uniform float uKnobShadow; // 1: the knob, solid, casts a slider knob's soft shadow
+out vec4 outColor;
+
+${SHARED}
+
+float field(vec2 p) { return roundedFast(p, uCenter, uInner, uRadius); }
+
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, uViewH - gl_FragCoord.y);
+  vec2 rel = p - uCenter;
+  vec2 qA = abs(rel) - uInner;
+  float d = length(max(qA, vec2(0.0))) + min(max(qA.x, qA.y), 0.0) - uRadius;
+  float cover = clamp(0.5 - d, 0.0, 1.0);
+  vec2 n = roundedGradQ(rel, qA);
+
+  // The rim's shadow: a ring round the shape moved 7 pt down.
+  float ds = field(p - vec2(0.0, 7.0 * uD));
+  float sig = 6.0 * uD;
+  float ring = exp(-(ds * ds) / (sig * sig));
+  float outside = 0.075 * ring * clamp(0.3 + 0.7 * n.y, 0.0, 1.0) * (uNight > 0.5 ? 2.0 : 1.0) * (1.0 - uSolid) * (1.0 - 0.6 * uFrost);
+  // The white knob's own shadow: 1 pt down, soft over about 5 pt.
+  float dk = max(field(p - vec2(0.0, 1.0 * uD)), 0.0);
+  outside += uKnobShadow * uSolid * 0.12 * exp(-(dk * dk) / (6.0 * uD * uD));
+
+  vec3 color = vec3(0.0);
+  if (cover > 0.0) {
+    float inner = -d;
+    // Smaller from the centre, then, over a 7 pt band along the rim, pulled more and more inward
+    // as the glass curves away: what lies inside bends round with the outline, so a switch's
+    // track sweeps up into the rim at the lens's far corners.
+    // Like a dome: near the middle what is under shows at its own size, squeezed more and more
+    // toward the top and bottom (a switch's track, 14 pt from the middle, shows at 10.7).
+    float halfH = uInner.y + uRadius;
+    float ry = rel.y / halfH;
+    float fy = 1.0 + (uZoom.y - 1.0) * 3.4 * ry * ry;
+    // Toward the left and right ends the glass bends what is under it tall: a thin slider track
+    // flares out to some 14 pt where it meets the outline.
+    float dx = uInner.x + uRadius - abs(rel.x);
+    float flare = mix(0.42, 1.0, smoothstep(0.0, 5.0 * uD, dx));
+    vec2 base = uCenter + vec2(rel.x * uZoom.x, rel.y * fy * flare);
+    float t = clamp(1.0 - inner / (7.0 * uD), 0.0, 1.0);
+    vec2 q = base - n * (10.5 * uD) * t * t;
+    if (uFrost > 0.001) {
+      // Frosted: what is seen through is blurred, and the glass whitens toward the knob it was.
+      vec3 acc = vec3(0.0);
+      float rad = 7.0 * uD * uFrost;
+      for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        float ang = fi * 2.39996;
+        float rr = rad * sqrt((fi + 0.5) / 16.0);
+        acc += sharp(q + rr * vec2(cos(ang), sin(ang)));
+      }
+      color = mix(sharp(q), acc / 16.0, min(1.0, uFrost * 3.0));
+    } else {
+      color = sharp(q);
+    }
+    color = min(color + 9.0 / 255.0, vec3(1.0));
+
+    // The hairline inside the outline, top and bottom: there the rim bends hardest and shows the
+    // page from well inside, brightened (green over a switch's track, white over the panel).
+    float hair = smoothstep(0.95 * uD, 1.2 * uD, inner) * (1.0 - smoothstep(1.5 * uD, 1.75 * uD, inner)) * abs(n.y);
+    vec3 deep = min(sharp(base - n * (15.0 * uD)) + 0.17 + 9.0 / 255.0, vec3(1.0));
+    color = mix(color, deep, hair * (1.0 - uFrost));
+    color = mix(color, vec3(0.988), 0.78 * uFrost * uFrost);
+
+    // The shade of the rim's shadow inside.
+    color *= 1.0 - 0.088 * ring * (1.0 - uFrost);
+
+    // The outline: the page right under it, squared and darkened.
+    vec3 under = sharp(p);
+    float k = mix(0.8, 0.66, n.x * n.x);
+    float line = 1.0 - smoothstep(1.0 * uD, 1.45 * uD, inner);
+    color = mix(color, under * under * k, line * (1.0 - uSolid) * (1.0 - 0.7 * uFrost));
+    color = mix(color, vec3(0.988), uSolid);
+  }
+  float a = cover + outside * (1.0 - cover);
+  outColor = vec4(color * cover, a) * uStrength;
+}`;

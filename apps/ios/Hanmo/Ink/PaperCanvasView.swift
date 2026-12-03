@@ -1,5 +1,6 @@
 import MetalKit
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 import simd
 
 /// Bridge between SwiftUI and the canvas view.
@@ -151,10 +152,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         addGestureRecognizer(slide)
 
         // Two fingers tapped together take the last stroke back; three bring it back.
+        // The system tap is too forgiving: a short pinch passes for one.
         for (fingers, action) in [(2, #selector(handleUndoTap)), (3, #selector(handleRedoTap))] {
-            let tap = UITapGestureRecognizer(target: self, action: action)
-            tap.numberOfTouchesRequired = fingers
+            let tap = FingerTapRecognizer(fingers: fingers, target: self, action: action)
             tap.allowedTouchTypes = pinch.allowedTouchTypes
+            tap.delegate = self
             addGestureRecognizer(tap)
         }
 
@@ -690,5 +692,85 @@ extension PaperCanvasView: UIGestureRecognizerDelegate {
     /// Pinching and sliding happen in the same two-finger movement.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         true
+    }
+}
+
+/// A strict tap with several fingers: they land together, stay put, and lift together almost at
+/// once. Anything held, moved, staggered or joined by another finger is not a tap.
+final class FingerTapRecognizer: UIGestureRecognizer {
+    let fingers: Int
+    /// The fingers must all land within this of the first one, and all lift within this of each other.
+    var spread: TimeInterval = 0.08
+    /// From the first finger down to the last one up.
+    var maxDuration: TimeInterval = 0.22
+    /// How far a finger may drift, in points.
+    var slop: CGFloat = 10
+
+    private var starts: [ObjectIdentifier: CGPoint] = [:]
+    private var lifted = 0
+    private var firstDown: TimeInterval = 0
+    private var firstUp: TimeInterval = 0
+
+    init(fingers: Int, target: Any?, action: Selector?) {
+        self.fingers = fingers
+        super.init(target: target, action: action)
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .possible else { return }
+        for touch in touches {
+            if starts.isEmpty { firstDown = touch.timestamp }
+            // A finger landing late, after one already lifted, or one too many.
+            if lifted > 0 || starts.count >= fingers || touch.timestamp - firstDown > spread {
+                state = .failed
+                return
+            }
+            starts[ObjectIdentifier(touch)] = touch.location(in: view)
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .possible else { return }
+        for touch in touches {
+            guard let start = starts[ObjectIdentifier(touch)] else { continue }
+            let p = touch.location(in: view)
+            if hypot(p.x - start.x, p.y - start.y) > slop || touch.timestamp - firstDown > maxDuration {
+                state = .failed
+                return
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .possible else { return }
+        for touch in touches {
+            guard let start = starts[ObjectIdentifier(touch)] else { continue }
+            let p = touch.location(in: view)
+            let t = touch.timestamp
+            if lifted == 0 { firstUp = t }
+            lifted += 1
+            // Lifting before every finger is down, holding on, drifting, or lifting one by one.
+            if starts.count < fingers || t - firstDown > maxDuration || t - firstUp > spread
+                || hypot(p.x - start.x, p.y - start.y) > slop {
+                state = .failed
+                return
+            }
+        }
+        if lifted == fingers { state = .recognized }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        starts = [:]
+        lifted = 0
+        firstDown = 0
+        firstUp = 0
     }
 }
