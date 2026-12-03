@@ -8,7 +8,8 @@ import { GalleryScreen, type Shade } from './gallery/gallery';
 import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
 import { UI } from './gfx/ui';
-import { noteActivity } from './activity';
+import { inkstoneShaders, paperShaders, Program } from '@hanmo/render';
+import { noteActivity, whenIdle } from './activity';
 import { frameMeter } from './perf';
 import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
 import { onPrefsChange } from './prefs';
@@ -90,8 +91,28 @@ export class App {
         this.showDesk(work);
       }
       this.invalidate();
+      void this.warm();
     });
     this.invalidate();
+  }
+
+  /**
+   * Builds the desk's shaders while the gallery is looked at, one at a time between frames, so
+   * that opening the first sheet does not stop to build all of them as it flies in.
+   */
+  private async warm() {
+    const gl = this.gfx.gl;
+    for (const [vs, fs] of [...paperShaders(), ...inkstoneShaders()]) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await whenIdle();
+      if (gl.isContextLost()) return;
+      try {
+        new Program(gl, vs, fs);
+      } catch {
+        // The desk says what is wrong when it is opened.
+        return;
+      }
+    }
   }
 
   invalidate = () => {

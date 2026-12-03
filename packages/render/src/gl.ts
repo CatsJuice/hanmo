@@ -44,29 +44,59 @@ export function createContext(canvas: HTMLCanvasElement | OffscreenCanvas, opts:
   return gl;
 }
 
-function compile(gl: GL, type: number, src: string): WebGLShader {
+function shader(gl: GL, type: number, src: string): WebGLShader {
   const s = gl.createShader(type)!;
   gl.shaderSource(s, src);
   gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(s);
-    const numbered = src.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
-    throw new Error(`Shader compile failed: ${log}\n${numbered}`);
-  }
   return s;
+}
+
+interface Linked {
+  program: WebGLProgram;
+  uniforms: Map<string, WebGLUniformLocation | null>;
+}
+
+// Programs are kept for as long as their context: a sheet or a bowl made again (every time the
+// desk opens) finds its shaders already built. Whoever uses a program sets every uniform it reads.
+const linked = new WeakMap<GL, Map<string, Linked>>();
+
+function link(gl: GL, vs: string, fs: string): Linked {
+  let known = linked.get(gl);
+  if (!known) linked.set(gl, (known = new Map()));
+  const key = `${vs}\u0000${fs}`;
+  const had = known.get(key);
+  if (had) return had;
+  const p = gl.createProgram()!;
+  const parts: [WebGLShader, string][] = [
+    [shader(gl, gl.VERTEX_SHADER, vs), vs],
+    [shader(gl, gl.FRAGMENT_SHADER, fs), fs],
+  ];
+  for (const [s] of parts) gl.attachShader(p, s);
+  gl.linkProgram(p);
+  // One question for the whole program: every answer makes the page wait for the GPU process
+  // (most of all in Safari), so the shaders are asked only when the link has failed.
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    for (const [s, src] of parts) {
+      if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) continue;
+      const numbered = src.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
+      throw new Error(`Shader compile failed: ${gl.getShaderInfoLog(s)}\n${numbered}`);
+    }
+    throw new Error(`Program link failed: ${gl.getProgramInfoLog(p)}`);
+  }
+  for (const [s] of parts) gl.deleteShader(s);
+  const made = { program: p, uniforms: new Map<string, WebGLUniformLocation | null>() };
+  known.set(key, made);
+  return made;
 }
 
 export class Program {
   readonly program: WebGLProgram;
-  private uniforms = new Map<string, WebGLUniformLocation | null>();
+  private uniforms: Map<string, WebGLUniformLocation | null>;
 
   constructor(readonly gl: GL, vs: string, fs: string) {
-    const p = gl.createProgram()!;
-    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
-    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`Program link failed: ${gl.getProgramInfoLog(p)}`);
-    this.program = p;
+    const made = link(gl, vs, fs);
+    this.program = made.program;
+    this.uniforms = made.uniforms;
   }
 
   use() {
@@ -119,6 +149,8 @@ export const formats = (gl: GL) => ({
   rgba8: { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, bytes: 4 } as Format,
 });
 
+const renderable = new WeakMap<GL, Set<number>>();
+
 export class Target {
   readonly tex: WebGLTexture;
   readonly fbo: WebGLFramebuffer;
@@ -134,8 +166,15 @@ export class Target {
     this.fbo = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.tex, 0);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer incomplete: 0x${status.toString(16)}`);
+    // Asked once for each format: the answer makes the page wait for the GPU process, and targets
+    // are made in the middle of writing (every stroke keeps a piece of the sheet for undo).
+    let ok = renderable.get(gl);
+    if (!ok) renderable.set(gl, (ok = new Set()));
+    if (!ok.has(fmt.internal)) {
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer incomplete: 0x${status.toString(16)}`);
+      ok.add(fmt.internal);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 

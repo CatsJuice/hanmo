@@ -12,6 +12,10 @@ const OUTER_RADIUS = 0.95;
 /** Physical diameter the view represents, for sizing the tuft. */
 const DIAMETER_CM = 15;
 
+/** Every program a bowl uses, for building them ahead of the first desk. */
+export const inkstoneShaders = (): [string, string][] =>
+  [S.ADVECT_FS, S.DIVERGENCE_FS, S.JACOBI_FS, S.PROJECT_FS, S.DYE_FS, S.FILM_FS, S.WAVE_FS, S.RENDER_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]);
+
 const len = (x: number, y: number) => Math.hypot(x, y);
 const now = () => performance.now() / 1000;
 

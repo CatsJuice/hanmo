@@ -67,6 +67,8 @@ interface Placed {
 
 /** How far past the first glass of a group the others may lie, in operations. */
 const GROUP_SPAN = 64;
+/** The most separate rectangles a frame is redrawn in. */
+const MAX_RECTS = 8;
 const EMPTY: IRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
 const area = (r: IRect) => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
 export const intersect = (a: IRect, b: IRect): IRect | null => {
@@ -292,24 +294,76 @@ export class Compositor {
     }
     this.reported = [];
 
-    // Merge what overlaps, so a glass's whole region lies in one rectangle.
-    let rects = dirty.map((d) => intersect(d.rect, screen)).filter((r): r is IRect => !!r);
-    let merged = true;
-    while (merged) {
-      merged = false;
-      outer: for (let i = 0; i < rects.length; i++) {
-        for (let j = i + 1; j < rects.length; j++) {
-          if (overlaps(rects[i], rects[j], 4)) {
-            rects[i] = union(rects[i], rects[j]);
-            rects.splice(j, 1);
-            merged = true;
+    // What is redrawn is covered by rectangles that do not overlap. A glass's whole region lies in
+    // one of them (`whole`), since the glass reads all of it at once; two that overlap are made one,
+    // unless one can simply be cut back to where the other begins. So ink drying beside a panel of
+    // glass has the panel drawn again, and not everything between the two as well.
+    type Piece = IRect & { whole: boolean };
+    let rects: Piece[] = [];
+    for (const d of dirty) {
+      const r = intersect(d.rect, screen);
+      if (r) rects.push({ ...r, whole: d.z >= 0 && placed[d.z].op.kind === 'glass' });
+    }
+    /** `a` less what `b` covers, where that is one rectangle (null: nothing is left). */
+    const cut = (a: Piece, b: Piece): Piece | null | undefined => {
+      const inX = b.x0 <= a.x0 && b.x1 >= a.x1, inY = b.y0 <= a.y0 && b.y1 >= a.y1;
+      if (inX && inY) return null;
+      if (inY && b.x0 <= a.x0) return { ...a, x0: b.x1 };
+      if (inY && b.x1 >= a.x1) return { ...a, x1: b.x0 };
+      if (inX && b.y0 <= a.y0) return { ...a, y0: b.y1 };
+      if (inX && b.y1 >= a.y1) return { ...a, y1: b.y0 };
+      return undefined;
+    };
+    const join = (a: Piece, b: Piece): Piece => ({ ...union(a, b), whole: a.whole || b.whole });
+    const settle = () => {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        outer: for (let i = 0; i < rects.length; i++) {
+          for (let j = i + 1; j < rects.length; j++) {
+            const a = rects[i], b = rects[j];
+            if (!overlaps(a, b, 4)) continue;
+            if (overlaps(a, b)) {
+              // The one that need not stay whole gives way.
+              const [keep, give, gi] = a.whole && !b.whole ? [a, b, j] : [b, a, i];
+              const left = give.whole ? undefined : cut(give, keep);
+              if (left === null) rects.splice(gi, 1);
+              else if (left) rects[gi] = left;
+              else {
+                rects[i] = join(a, b);
+                rects.splice(j, 1);
+              }
+            } else {
+              // Neighbours: one rectangle is cheaper than two, but a glass is not made to take in
+              // what merely lies beside it.
+              if (a.whole || b.whole) continue;
+              rects[i] = join(a, b);
+              rects.splice(j, 1);
+            }
+            changed = true;
             break outer;
           }
         }
       }
+    };
+    settle();
+    // Too many pieces (ink drying in several places at once): the two that cost least to draw as
+    // one are joined, until few are left. The whole screen is not given up for them, since that
+    // would have every glass on it read the page again.
+    while (rects.length > MAX_RECTS) {
+      let bi = 0, bj = 1, best = Infinity;
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const grow = area(union(rects[i], rects[j])) - area(rects[i]) - area(rects[j]);
+          if (grow < best) (best = grow), (bi = i), (bj = j);
+        }
+      }
+      rects[bi] = join(rects[bi], rects[bj]);
+      rects.splice(bj, 1);
+      settle();
     }
     const total = rects.reduce((s, r) => s + area(r), 0);
-    if (rects.length > 10 || total > area(screen) * 0.75) rects = [screen];
+    if (total > area(screen) * 0.75) rects = [{ ...screen, whole: true }];
     if (!rects.length) {
       this.placed = placed;
       this.byKey = byKey;

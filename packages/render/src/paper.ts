@@ -29,6 +29,14 @@ const disposeEntry = (e: UndoEntry) => {
   e.fine?.dispose();
 };
 
+/** Every program a sheet uses, for building them ahead of the first sheet. */
+export const paperShaders = (): [string, string][] => [
+  [S.STAMP_VS, S.STAMP_LAYER_FS],
+  [S.STAMP_VS, S.STAMP_FINE_FS],
+  [S.STAMP_VS, S.STAMP_SEEP_FS],
+  ...[S.TRANSFER_FS, S.STEP_FS, S.PAPERGEN_FS, S.COMPOSITE_FS, S.COPY_FS, S.ERASE_FS, S.ERASE_FINE_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]),
+];
+
 const FINE_MAGIC = 0x31464d48; // "HMF1"
 
 export class PaperRenderer {
@@ -688,16 +696,61 @@ export class PaperRenderer {
 
   // MARK: Saving & loading
 
-  private readHalves(t: Target, x: number, y: number, w: number, h: number): Uint16Array {
+  /** Whether this context hands half floats back as they are (asked once: the answer is a wait). */
+  private readsHalves: boolean | null = null;
+
+  /**
+   * Reads a rectangle of `t` as RGBA16F without holding the page up: the pixels are copied into a
+   * buffer on the GPU's side now, as the target is at this moment, and fetched once the GPU has
+   * got that far. Everything it asks of the context is asked before it first waits, so the caller
+   * may go on changing the target straight after the call.
+   */
+  private async readHalves(t: Target, x: number, y: number, w: number, h: number): Promise<Uint16Array> {
     const gl = this.gl;
-    const floats = new Float32Array(w * h * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-    gl.readPixels(x, y, w, h, gl.RGBA, gl.FLOAT, floats);
-    return floatsToHalves(floats);
+    if (this.readsHalves === null) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      this.readsHalves = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RGBA && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.HALF_FLOAT;
+    }
+    const halves = this.readsHalves;
+    const out = halves ? new Uint16Array(w * h * 4) : new Float32Array(w * h * 4);
+    await this.readLater(t, x, y, w, h, halves ? gl.HALF_FLOAT : gl.FLOAT, out);
+    return out instanceof Uint16Array ? out : floatsToHalves(out);
   }
 
-  /** The whole ink layer with everything settled, as raw RGBA16F. Does not disturb the live sheet. */
-  inkData(): Uint16Array | null {
+  /** Fills `out` with a rectangle of `t` as it is now, once the GPU has got that far. */
+  private async readLater(t: Target, x: number, y: number, w: number, h: number, type: number, out: ArrayBufferView) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+    const buffer = gl.createBuffer()!;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, out.byteLength, gl.STREAM_READ);
+    gl.readPixels(x, y, w, h, gl.RGBA, type, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (sync) {
+      for (let tries = 0; tries < 2000; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 4));
+        if (gl.isContextLost()) break;
+        const state = gl.clientWaitSync(sync, 0, 0);
+        if (state !== gl.TIMEOUT_EXPIRED) break;
+      }
+      gl.deleteSync(sync);
+    }
+    if (!gl.isContextLost()) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    }
+    gl.deleteBuffer(buffer);
+  }
+
+  /**
+   * The whole ink layer with everything settled, as raw RGBA16F: the sheet as it is when this is
+   * called, whatever is written while the answer is on its way. Does not disturb the live sheet.
+   */
+  inkData(): Promise<Uint16Array> | null {
     if (this.wet.length === 0) return null;
     // Settle into the spare pair; then put the spare pair back the way it was.
     this.runStep(true, null);
@@ -716,14 +769,14 @@ export class PaperRenderer {
     }
   }
 
-  /** The detail layer: a header (magic, full size, box) and RGBA16F inside the box that holds ink. */
-  fineData(): ArrayBuffer {
+  /** The detail layer as it is now: a header (magic, full size, box) and RGBA16F inside the box that holds ink. */
+  async fineData(): Promise<ArrayBuffer> {
     this.closeStep();
     const box = this.fineContent ?? { x0: 0, y0: 0, x1: 0, y1: 0 };
     const w = box.x1 - box.x0, h = box.y1 - box.y0;
     const header = new Int32Array([FINE_MAGIC, this.fineWidth, this.fineHeight, box.x0, box.y0, w, h]);
     if (w <= 0 || h <= 0 || !this.fine) return header.buffer;
-    const pixels = this.readHalves(this.fine, box.x0, box.y0, w, h);
+    const pixels = await this.readHalves(this.fine, box.x0, box.y0, w, h);
     const out = new Uint8Array(header.byteLength + pixels.byteLength);
     out.set(new Uint8Array(header.buffer), 0);
     out.set(new Uint8Array(pixels.buffer), header.byteLength);
@@ -770,6 +823,31 @@ export class PaperRenderer {
    * paper out: ink (and guides, if asked for) on a transparent ground.
    */
   image(maxSide: number, guides = true, bare = false): ImageData | null {
+    const drawn = this.drawImage(maxSide, guides, bare);
+    if (!drawn) return null;
+    const { target, w, h } = drawn;
+    const gl = this.gl;
+    const px = new Uint8ClampedArray(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    target.dispose();
+    return this.imageFrom(px, w, h, bare);
+  }
+
+  /** `image`, without holding the page up while the GPU gets to it: the sheet as it is at the call. */
+  imageLater(maxSide: number, guides = true, bare = false): Promise<ImageData> | null {
+    const drawn = this.drawImage(maxSide, guides, bare);
+    if (!drawn) return null;
+    const { target, w, h } = drawn;
+    const px = new Uint8ClampedArray(w * h * 4);
+    const read = this.readLater(target, 0, 0, w, h, this.gl.UNSIGNED_BYTE, px);
+    return read.then(() => {
+      target.dispose();
+      return this.imageFrom(px, w, h, bare);
+    });
+  }
+
+  private drawImage(maxSide: number, guides: boolean, bare: boolean) {
     if (this.wet.length === 0) return null;
     const gl = this.gl;
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
@@ -781,10 +859,10 @@ export class PaperRenderer {
     this.hover = [0, 0, 0, 0];
     this.composite([0, 0, w, h], w, h, false, guides, undefined, bare);
     this.hover = savedHover;
-    const px = new Uint8ClampedArray(w * h * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    target.dispose();
+    return { target, w, h };
+  }
+
+  private imageFrom(px: Uint8ClampedArray, w: number, h: number, bare: boolean): ImageData {
     // GL rows come bottom first, and the composite put the sheet's top at the bottom row.
     const out = new ImageData(w, h);
     const row = w * 4;

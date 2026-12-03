@@ -117,6 +117,8 @@ export class GalleryScreen {
   private menuShown = 0;
   /** Where each "···" was last drawn, for its menu to grow out of and go back into. */
   private moreRects = new Map<string, Rect>();
+  /** The "···" of this frame's cards, drawn once the cards are. */
+  private mores: (() => void)[] = [];
   private drag: { ids: string[]; x: number; y: number; w: number; h: number; sprite: Sprite | null; tint: [number, number, number] } | null = null;
   private dropTarget: string | null = null;
   private dropRects = new Map<string, Rect>();
@@ -291,6 +293,8 @@ export class GalleryScreen {
       if (it.folder) this.folderCard(ui, it.folder, box, caption, look);
       else this.workCard(ui, it.work!, box, caption, look);
     });
+    for (const draw of this.mores) draw();
+    this.mores = [];
     ui.popClip();
 
     this.header(ui, look, padX, works.length);
@@ -458,8 +462,12 @@ export class GalleryScreen {
       const pressed = !!ui.pressing(mk);
       const scale = ui.spring(`${mk}.s`, pressed ? 1.12 : ui.hover === mk ? 1.06 : 1, { stiffness: 520, damping: 26 });
       const cx = mr.x + mr.w / 2, cy = mr.y + mr.h / 2, d = mr.w * scale;
-      ui.glass(mk, { x: cx - d / 2, y: cy - d / 2, w: d, h: d }, d / 2, 'regular', look.night, { strength: show });
-      ui.icon(`${mk}.ic`, 'more', Math.round(18 * scale), cx, cy, look.night ? [1, 1, 1, 0.92 * show] : [0, 0, 0, 0.82 * show]);
+      // Drawn after every card (see `build`): with a sheet between each of them and the next, every
+      // one would read the page by itself; together they read it once.
+      this.mores.push(() => {
+        ui.glass(mk, { x: cx - d / 2, y: cy - d / 2, w: d, h: d }, d / 2, 'regular', look.night, { strength: show });
+        ui.icon(`${mk}.ic`, 'more', Math.round(18 * scale), cx, cy, look.night ? [1, 1, 1, 0.92 * show] : [0, 0, 0, 0.82 * show]);
+      });
     }
     ui.region({ id: mk, ...mr, circle: true, cursor: 'pointer', onClick: () => open(mk) });
   }

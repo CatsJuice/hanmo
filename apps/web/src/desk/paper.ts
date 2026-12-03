@@ -200,6 +200,10 @@ export class PaperScene implements Drawable {
   get ready() {
     return this.renderer.width > 0;
   }
+  /** The pen (or the rubber) is on the sheet. */
+  get writing() {
+    return this.drawingPointer !== null || this.engine.isActive;
+  }
 
   /** The writing on the sheet can be played back from a blank sheet. */
   get canReplay() {
@@ -249,10 +253,15 @@ export class PaperScene implements Drawable {
   /** Settled ink layers, how they were written, and a thumbnail, for saving. */
   async export(): Promise<SheetExport | null> {
     const r = this.renderer;
+    // All of it is taken now, as the sheet is at this moment; the pixels arrive later without
+    // holding the page up, and the pen may go on writing meanwhile.
     const ink = r.inkData();
     if (!ink) return null;
     const fine = r.fineData();
-    return { ink, fine, recording: this.recorder.recording, width: r.width, height: r.height, thumbnail: await this.picture(900, true, 'image/jpeg') };
+    const recording = this.recorder.recording;
+    const thumbnail = this.picture(900, true, 'image/jpeg');
+    const { width, height } = r;
+    return { ink: await ink, fine: await fine, recording, width, height, thumbnail: await thumbnail };
   }
 
   // MARK: Playback
@@ -316,7 +325,7 @@ export class PaperScene implements Drawable {
 
   /** The sheet as a picture, at most `maxSide` on its long side. */
   async picture(maxSide = 6000, guides = true, type = 'image/png', paper = true): Promise<Blob | null> {
-    const img = this.renderer.image(maxSide, guides, !paper);
+    const img = await this.renderer.imageLater(maxSide, guides, !paper);
     if (!img) return null;
     const c = document.createElement('canvas');
     c.width = img.width;

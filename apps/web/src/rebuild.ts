@@ -73,10 +73,11 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       await yieldToPage();
       if (cancelled?.()) return null;
     }
-    const ink = renderer.inkData();
-    if (!ink) return null;
+    const reading = renderer.inkData();
+    if (!reading) return null;
+    const [ink, fine] = await Promise.all([reading, renderer.fineData()]);
     progress?.(1);
-    return { ink, fine: renderer.fineData(), width: renderer.width, height: renderer.height };
+    return { ink, fine, width: renderer.width, height: renderer.height };
   } finally {
     renderer.dispose();
     gl.getExtension('WEBGL_lose_context')?.loseContext();

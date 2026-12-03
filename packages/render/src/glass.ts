@@ -176,10 +176,15 @@ export class GlassRenderer {
     this.frame++;
   }
 
-  /** Lets go of every glass not drawn in the last few frames. */
+  /**
+   * Lets go of every glass that has not been on screen for a while. Not at once: a control that
+   * scrolls out of sight and back (or closes and opens again) would make its textures anew each
+   * time.
+   */
   prune(keep: Set<string>) {
     for (const [k, c] of this.caches) {
-      if (!keep.has(k)) {
+      if (keep.has(k)) c.used = this.frame;
+      else if (this.frame - c.used > 120) {
         c.dispose();
         this.caches.delete(k);
       }

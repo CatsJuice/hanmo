@@ -226,9 +226,16 @@ export class DeskScreen {
   private markDirty() {
     this.dirty = true;
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => void this.save(), 10_000);
+    this.saveTimer = window.setTimeout(this.autosave, 10_000);
     this.hooks.invalidate();
   }
+
+  /** Saves once the hand has been off the sheet a while; never in the middle of a stroke. */
+  private autosave = () => {
+    if (this.disposed) return;
+    if (this.paper.writing) this.saveTimer = window.setTimeout(this.autosave, 2000);
+    else void this.save();
+  };
 
   private update(next: Artwork) {
     const prev = this.artwork;
