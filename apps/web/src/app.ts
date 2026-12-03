@@ -8,6 +8,8 @@ import { GalleryScreen, type Shade } from './gallery/gallery';
 import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
 import { UI } from './gfx/ui';
+import { noteActivity } from './activity';
+import { frameMeter } from './perf';
 import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
 import { onPrefsChange } from './prefs';
 import { store } from './store';
@@ -62,6 +64,7 @@ export class App {
   private raf = 0;
   /** The library has been read (and the samples added). */
   private loaded = false;
+  private meter = frameMeter();
 
   constructor(private canvas: HTMLCanvasElement) {
     this.gfx = new Compositor(canvas);
@@ -99,7 +102,11 @@ export class App {
 
   private frame = (now: number) => {
     this.raf = 0;
+    const began = performance.now();
     this.render(now / 1000);
+    this.meter?.(now, performance.now() - began);
+    // Background work stands back while something is being touched or is on the move.
+    if (this.ui.pointersDown || this.flight || (!this.desk && !this.playback && this.gallery.gliding)) noteActivity();
     if (EMBED) {
       if (this.loaded && this.shownComplete()) tellReady();
       tellScreen(this.playback ? 'playback' : this.desk ? 'desk' : 'gallery');
@@ -269,6 +276,7 @@ export class App {
     c.addEventListener('pointerdown', (e) => {
       if (blocked()) return;
       c.setPointerCapture(e.pointerId);
+      noteActivity();
       ui.pointerDown(e);
       this.invalidate();
     });
@@ -291,6 +299,7 @@ export class App {
         // Embedded and not yet tapped into, the wheel scrolls the page around it.
         if (!engagedWithApp()) return;
         e.preventDefault();
+        noteActivity();
         if (!blocked()) ui.wheel(e);
       },
       { passive: false },

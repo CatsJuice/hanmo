@@ -49,6 +49,9 @@ export class SpriteCache {
   private frame = 0;
   private bytes = 0;
   private readonly budget = 192 << 20;
+  /** What each piece of lettering measures: setting a canvas's font and measuring is slow (most of
+   *  all in Safari), and the same few labels are asked for every frame. */
+  private measured = new Map<string, { width: number; ascent: number; descent: number }>();
 
   constructor(private gl: WebGL2RenderingContext) {
     this.scratch = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
@@ -60,7 +63,7 @@ export class SpriteCache {
     this.frame++;
   }
 
-  private upload(source: TexImageSource, w: number, h: number, existing?: WebGLTexture): WebGLTexture {
+  private upload(source: TexImageSource, w: number, h: number, existing?: WebGLTexture, mipmaps = false): WebGLTexture {
     const gl = this.gl;
     const tex = existing ?? gl.createTexture()!;
     gl.activeTexture(gl.TEXTURE0);
@@ -69,7 +72,8 @@ export class SpriteCache {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -129,13 +133,20 @@ export class SpriteCache {
   }
 
   measure(text: string, style: TextStyle) {
+    const key = `${style.weight ?? 400}|${style.size}|${style.serif ? 1 : 0}|${style.spacing ?? 0}|${text}`;
+    const known = this.measured.get(key);
+    if (known) return known;
+    // Text being typed leaves a measurement behind for every keystroke.
+    if (this.measured.size > 4000) this.measured.clear();
     const ctx = this.measureCtx;
     ctx.font = fontOf(style);
     (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.spacing ?? 0}px`;
     const m = ctx.measureText(text);
     const ascent = m.fontBoundingBoxAscent ?? style.size * 0.88;
     const descent = m.fontBoundingBoxDescent ?? style.size * 0.24;
-    return { width: m.width, ascent, descent };
+    const result = { width: m.width, ascent, descent };
+    this.measured.set(key, result);
+    return result;
   }
 
   /** White lettering; draw it with a tint. The sprite's top left is `pad` up and left of the text box. */
@@ -184,9 +195,11 @@ export class SpriteCache {
       return e.sprite;
     }
     const w = source.width, h = source.height;
-    const tex = this.upload(source, w, h);
+    // Thumbnails are shown well under their size: with mipmaps they neither shimmer as they scroll
+    // nor make the GPU read all over a large texture for a small picture.
+    const tex = this.upload(source, w, h, undefined, true);
     const sprite: Sprite = { id: this.nextID++, tex, w: w / this.dpr, h: h / this.dpr, pad: 0 };
-    this.store(key, sprite, w * h * 4);
+    this.store(key, sprite, Math.ceil((w * h * 4 * 4) / 3));
     return sprite;
   }
 

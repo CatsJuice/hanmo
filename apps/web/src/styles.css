@@ -14,8 +14,10 @@ body {
 .stage {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  /* Not 100vh: in iOS Safari that is the page with the toolbars away, taller than what shows (and
+     than `innerHeight`, which the canvas is drawn for), so the picture would be stretched. */
+  width: 100%;
+  height: 100%;
   display: block;
   touch-action: none;
   outline: none;

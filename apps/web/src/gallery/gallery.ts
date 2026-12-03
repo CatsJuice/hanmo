@@ -28,9 +28,20 @@ export interface Shade {
   radius: number;
 }
 
+// One formatter and each date formatted once: making a formatter per caption per frame is slow.
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const dates = new Map<number, string>();
 function formatDate(t: number) {
-  return new Date(t).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  let s = dates.get(t);
+  if (s === undefined) {
+    if (dates.size > 2000) dates.clear();
+    s = dateFormat.format(new Date(t));
+    dates.set(t, s);
+  }
+  return s;
 }
+
+const TOUCH = matchMedia('(hover: none)');
 
 /**
  * Decodes thumbnails into bitmaps, once each. While a work's new thumbnail (after saving) is
@@ -118,6 +129,11 @@ export class GalleryScreen {
   constructor(private hooks: { invalidate: () => void; open: (work: Artwork, from: Rect | null) => void; replay: (work: Artwork, recording: InkRecording) => void }) {
     this.thumbs = new Thumbs(hooks.invalidate);
     store.subscribe(hooks.invalidate);
+  }
+
+  /** Still moving after a flick. */
+  get gliding() {
+    return !this.scroll.drag && Math.abs(this.scroll.v) > 2;
   }
 
   private get folder() {
@@ -425,7 +441,7 @@ export class GalleryScreen {
 
   /** The "···" under the pointer (always on touch screens) that opens a card's menu. */
   private moreButton(ui: UI, key: string, mr: Rect, look: Look, open: () => void, onPicture: boolean) {
-    const touch = matchMedia('(hover: none)').matches;
+    const touch = TOUCH.matches;
     const mk = `${key}.more`;
     const show = ui.spring(`${mk}.o`, touch ? 0.6 : ui.hover === key || ui.hover === mk ? 0.75 : 0, { stiffness: 500, damping: 40 });
     if (show > 0.01) {

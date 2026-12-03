@@ -61,8 +61,12 @@ interface Placed {
   sig: string;
   bounds: IRect | null;
   clip: IRect | null;
+  /** A glass: the glass (its index in the frame) with which its copy of the page is taken. */
+  group?: number;
 }
 
+/** How far past the first glass of a group the others may lie, in operations. */
+const GROUP_SPAN = 64;
 const EMPTY: IRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
 const area = (r: IRect) => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
 export const intersect = (a: IRect, b: IRect): IRect | null => {
@@ -254,6 +258,8 @@ export class Compositor {
       byKey.set(op.key, p);
     }
 
+    this.groupGlass(placed);
+
     const screen: IRect = { x0: 0, y0: 0, x1: this.viewW, y1: this.viewH };
     let dirty: { rect: IRect; z: number }[] = [];
     if (this.full) {
@@ -319,12 +325,27 @@ export class Compositor {
       gl.disable(gl.BLEND);
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      for (const p of placed) {
-        if (!p.bounds || !overlaps(p.bounds, R)) continue;
-        let S: IRect | null = R;
-        if (p.clip) S = intersect(S, p.clip);
+      const taken = new Set<number>();
+      for (let i = 0; i < placed.length; i++) {
+        const p = placed[i];
+        const S = this.scissorIn(p, R);
         if (!S) continue;
-        this.drawOp(p, S);
+        if (p.op.kind === 'glass') {
+          // The first glass of a group to come up takes the page for all of them.
+          if (!taken.has(p.group!)) {
+            taken.add(p.group!);
+            const list: { spec: ReturnType<Compositor['glassSpec']>; scissor: IRect }[] = [];
+            for (let j = i; j < placed.length && j < p.group! + GROUP_SPAN; j++) {
+              const q = placed[j];
+              const Sq = q.op.kind === 'glass' && q.group === p.group ? this.scissorIn(q, R) : null;
+              if (Sq) list.push({ spec: this.glassSpec(q.op as Extract<Op, { kind: 'glass' }>), scissor: Sq });
+            }
+            this.glass.prepare(list, this.viewW, this.viewH);
+          }
+          this.glass.draw(this.glassSpec(p.op), this.viewW, this.viewH, S, true);
+        } else {
+          this.drawOp(p, S);
+        }
       }
     }
     gl.disable(gl.SCISSOR_TEST);
@@ -334,6 +355,66 @@ export class Compositor {
     this.glass.prune(new Set(placed.filter((p) => p.op.kind === 'glass').map((p) => p.op.key)));
     this.stats = { rects: rects.length, area: total, ops: placed.length };
     return rects.length;
+  }
+
+  /** Where `p` draws inside the rectangle `R` being redrawn, if anywhere. */
+  private scissorIn(p: Placed, R: IRect): IRect | null {
+    if (!p.bounds || !overlaps(p.bounds, R)) return null;
+    return p.clip ? intersect(R, p.clip) : R;
+  }
+
+  /**
+   * Glass reads the framebuffer, and every read interrupts the drawing (on a phone's GPU, a store
+   * and a reload of the whole screen). So glasses that do not show one another take their copies
+   * of the page together, when the first of them is reached: a row of buttons costs one
+   * interruption, not one each.
+   *
+   * A glass can join the group of an earlier one when nothing drawn between the two is seen
+   * through it. What is, is drawn first, so that glass starts a group of its own. Two things in
+   * between are let by though they reach into the margin the glass reads round its shape (never
+   * its shape): another glass (a small control's shadow is next to nothing; a larger glass must
+   * keep its whole shadow clear of the shape), and what lies on that glass, its icon and label.
+   * The grouping depends on the frame's operations alone, not on which part is redrawn, so a glass
+   * shows the same whether the whole screen or a corner of it is drawn.
+   */
+  private groupGlass(placed: Placed[]) {
+    const s = this.dpr;
+    const shape = (p: Placed): IRect => {
+      const r = p.op.rect;
+      return { x0: Math.floor(r.x * s), y0: Math.floor(r.y * s), x1: Math.ceil((r.x + r.w) * s), y1: Math.ceil((r.y + r.h) * s) };
+    };
+    /** What a glass shows of itself: its shape and, unless it is a small control, its shadow. */
+    const footprint = (p: Placed): IRect => {
+      const op = p.op as Extract<Op, { kind: 'glass' }>;
+      if (op.style !== 'regular' || Math.min(op.rect.w, op.rect.h) > 64) return p.bounds!;
+      const f = shape(p), pad = Math.ceil(2 * s);
+      return { x0: f.x0 - pad, y0: f.y0 - pad, x1: f.x1 + pad, y1: f.y1 + pad };
+    };
+    const within = (a: IRect, b: IRect) => a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1;
+    for (let i = 0; i < placed.length; i++) {
+      const lead = placed[i];
+      if (lead.op.kind !== 'glass' || lead.group !== undefined) continue;
+      lead.group = i;
+      if (!lead.bounds) continue;
+      for (let j = i + 1; j < placed.length && j < i + GROUP_SPAN; j++) {
+        const p = placed[j];
+        if (p.op.kind !== 'glass' || p.group !== undefined || !p.bounds) continue;
+        const region = p.bounds, own = shape(p);
+        let ok = true;
+        let under: Placed | null = null; // the glass the operations after it lie on
+        for (let k = i; k < j && ok; k++) {
+          const q = placed[k];
+          if (!q.bounds) continue;
+          if (q.op.kind === 'glass') {
+            under = q;
+            if (overlaps(q.bounds, region) && overlaps(footprint(q), own)) ok = false;
+          } else if (overlaps(q.bounds, region)) {
+            if (!under || !within(q.bounds, under.bounds!) || overlaps(q.bounds, own) || overlaps(footprint(under), own)) ok = false;
+          }
+        }
+        if (ok) p.group = i;
+      }
+    }
   }
 
   private scissor(S: IRect) {

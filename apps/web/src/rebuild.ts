@@ -3,6 +3,7 @@
 // their recordings come with the site, and the ink is written the first time it is opened.
 import { BrushState, findPaper, InkPlayer, simulationSize, StrokeEngine, type Artwork, type InkRecording } from '@hanmo/core';
 import { createContext, PaperRenderer } from '@hanmo/render';
+import { whenIdle } from './activity';
 import { WEB_SIM_PIXELS } from './desk/paper';
 
 export interface RebuiltInk {
@@ -12,8 +13,9 @@ export interface RebuiltInk {
   height: number;
 }
 
-/** Lets the page breathe between slices of work. */
-const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+/** Lets the page breathe between slices of work, and waits out whatever the visitor is doing: a
+ *  slice holds the thread and the GPU for a frame's worth, which a scroll or a stroke would feel. */
+const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => whenIdle());
 
 /**
  * Plays `recording` on a sheet the size of `work` as fast as the page allows, a slice at a time

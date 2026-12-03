@@ -80,8 +80,21 @@ class Tex {
   }
 }
 
+/** One glass's copy of the page, taken and waiting to be drawn through. */
+interface Shot {
+  spec: GlassSpec;
+  cache: GlassCache;
+  region: IRect;
+  out: IRect;
+  regular: boolean;
+  frost: boolean;
+  qMaxX: number;
+  qMaxY: number;
+}
+
 class GlassCache {
   region: IRect | null = null;
+  shot: Shot | null = null;
   sharp: Tex | null = null;
   quarter: Tex[] = []; // down, scratch, edge, panel, wide
   used = 0;
@@ -174,70 +187,97 @@ export class GlassRenderer {
   }
 
   /**
-   * Draws `s` over the default framebuffer, whose size is `viewW`×`viewH`, inside `scissor`. What
-   * is in the framebuffer inside `scissor` must be the page as it lies under this glass.
+   * Takes what lies under each glass into its copy of the page, then blurs the copies: every read
+   * of the framebuffer first, so drawing into it is interrupted once for all of them rather than
+   * once for each (on a tile-based GPU every interruption stores and reloads the whole screen).
+   * `draw` with `prepared` then lays each glass on. Whatever is in the framebuffer inside a glass's
+   * scissor must be the page as it lies under that glass.
    */
-  draw(s: GlassSpec, viewW: number, viewH: number, scissor: IRect) {
+  prepare(list: { spec: GlassSpec; scissor: IRect }[], viewW: number, viewH: number) {
     const gl = this.gl;
-    const screen = { x0: 0, y0: 0, x1: viewW, y1: viewH };
-    const region = intersect(this.region(s), screen);
-    if (!region) return;
-    const out = intersect(region, scissor);
-    if (!out) return;
-    const regular = s.style === 'regular';
-    let cache = this.caches.get(s.key);
-    if (!cache) {
-      cache = new GlassCache(gl);
-      this.caches.set(s.key, cache);
-    }
-    cache.used = this.frame;
-    const frost = !regular && (s.blur ?? 0) > 0;
-    cache.fit(region, regular || frost);
-    const rw = region.x1 - region.x0, rh = region.y1 - region.y0;
-    const sharp = cache.sharp!;
-
-    // Take what now lies under the glass inside the scissor into its copy of the page.
+    const shots: Shot[] = [];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, sharp.tex);
-    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, out.x0 - region.x0, region.y1 - out.y1, out.x0, viewH - out.y1, out.x1 - out.x0, out.y1 - out.y0);
+    for (const { spec: s, scissor } of list) {
+      const cache = this.caches.get(s.key) ?? new GlassCache(gl);
+      this.caches.set(s.key, cache);
+      cache.shot = null;
+      const region = intersect(this.region(s), { x0: 0, y0: 0, x1: viewW, y1: viewH });
+      const out = region && intersect(region, scissor);
+      if (!region || !out) continue;
+      const regular = s.style === 'regular';
+      const frost = !regular && (s.blur ?? 0) > 0;
+      cache.used = this.frame;
+      cache.fit(region, regular || frost);
+      gl.bindTexture(gl.TEXTURE_2D, cache.sharp!.tex);
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, out.x0 - region.x0, region.y1 - out.y1, out.x0, viewH - out.y1, out.x1 - out.x0, out.y1 - out.y0);
+      const shot: Shot = { spec: s, cache, region, out, regular, frost, qMaxX: 0, qMaxY: 0 };
+      cache.shot = shot;
+      shots.push(shot);
+    }
+    gl.bindVertexArray(this.vao);
+    for (const shot of shots) this.blurs(shot.spec, shot);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, viewW, viewH);
+  }
+
+  /** The small blurred copies a regular (or frosted) glass looks through. */
+  private blurs(s: GlassSpec, shot: Shot) {
+    const gl = this.gl;
+    const { cache, region, regular, frost } = shot;
+    if (!regular && !frost) return;
+    const rw = region.x1 - region.x0, rh = region.y1 - region.y0;
+    const sharp = cache.sharp!;
+    const sMaxX = (rw - 0.5) / sharp.w, sMaxY = (rh - 0.5) / sharp.h;
+    const side = Math.min(s.w, s.h) / this.density;
+    const [q0, tmp, edge, panel, wide] = cache.quarter;
+    const qw = Math.ceil(rw / 4), qh = Math.ceil(rh / 4);
+    const qMaxX = (shot.qMaxX = (qw - 0.5) / q0.w), qMaxY = (shot.qMaxY = (qh - 0.5) / q0.h);
+    gl.viewport(0, 0, qw, qh);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, q0.fbo);
+    this.down.use().f2('uTexel', 1 / sharp.w, 1 / sharp.h).f2('uMaxUV', sMaxX, sMaxY).tex('uSrc', 0, sharp.tex);
+    drawFullscreen(gl);
+    const blurInto = (dst: Tex, sigmaDP: number) => {
+      const sigmaPx = sigmaDP * this.density;
+      const sigma = Math.sqrt(Math.max(sigmaPx * sigmaPx - SPENT, 0)) / 4;
+      this.blur.use().f2('uMinUV', 0.5 / q0.w, 0.5 / q0.h).f2('uMaxUV', qMaxX, qMaxY).f1('uSigma', sigma);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fbo);
+      this.blur.f2('uStep', 1 / q0.w, 0).tex('uSrc', 0, q0.tex);
+      drawFullscreen(gl);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+      this.blur.f2('uStep', 0, 1 / q0.h).tex('uSrc', 0, tmp.tex);
+      drawFullscreen(gl);
+    };
+    if (frost) {
+      blurInto(panel, s.blur!);
+    } else {
+      blurInto(edge, EDGE_SIGMA_DP);
+      if (side > 64) blurInto(panel, PANEL_SIGMA_DP);
+      blurInto(wide, FILL_SIGMA_DP);
+    }
+  }
+
+  /**
+   * Draws `s` over the default framebuffer, whose size is `viewW`×`viewH`, inside `scissor`. Unless
+   * it was `prepared` (see `prepare`) with this scissor, what is in the framebuffer inside `scissor`
+   * must be the page as it lies under this glass.
+   */
+  draw(s: GlassSpec, viewW: number, viewH: number, scissor: IRect, prepared = false) {
+    const gl = this.gl;
+    if (!prepared) this.prepare([{ spec: s, scissor }], viewW, viewH);
+    const cache = this.caches.get(s.key);
+    const shot = cache?.shot;
+    if (!cache || !shot) return;
+    cache.shot = null;
+    const { region, out, regular, frost, qMaxX, qMaxY } = shot;
+    const rw = region.x1 - region.x0, rh = region.y1 - region.y0;
+    const sharp = cache.sharp!;
+    const side = Math.min(s.w, s.h) / this.density;
+    gl.bindVertexArray(this.vao);
 
     const sMaxX = (rw - 0.5) / sharp.w, sMaxY = (rh - 0.5) / sharp.h;
-    gl.bindVertexArray(this.vao);
-    let qMaxX = 0, qMaxY = 0, qw = 0, qh = 0;
-    const side = Math.min(s.w, s.h) / this.density;
-    if (regular || frost) {
-      const [q0, tmp, edge, panel, wide] = cache.quarter;
-      qw = Math.ceil(rw / 4);
-      qh = Math.ceil(rh / 4);
-      qMaxX = (qw - 0.5) / q0.w;
-      qMaxY = (qh - 0.5) / q0.h;
-      gl.viewport(0, 0, qw, qh);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, q0.fbo);
-      this.down.use().f2('uTexel', 1 / sharp.w, 1 / sharp.h).f2('uMaxUV', sMaxX, sMaxY).tex('uSrc', 0, sharp.tex);
-      drawFullscreen(gl);
-      const blurInto = (dst: Tex, sigmaDP: number) => {
-        const sigmaPx = sigmaDP * this.density;
-        const sigma = Math.sqrt(Math.max(sigmaPx * sigmaPx - SPENT, 0)) / 4;
-        this.blur.use().f2('uMinUV', 0.5 / q0.w, 0.5 / q0.h).f2('uMaxUV', qMaxX, qMaxY).f1('uSigma', sigma);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fbo);
-        this.blur.f2('uStep', 1 / q0.w, 0).tex('uSrc', 0, q0.tex);
-        drawFullscreen(gl);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
-        this.blur.f2('uStep', 0, 1 / q0.h).tex('uSrc', 0, tmp.tex);
-        drawFullscreen(gl);
-      };
-      if (frost) {
-        blurInto(panel, s.blur!);
-      } else {
-        blurInto(edge, EDGE_SIGMA_DP);
-        if (side > 64) blurInto(panel, PANEL_SIGMA_DP);
-        blurInto(wide, FILL_SIGMA_DP);
-      }
-    }
-
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, viewW, viewH);
     gl.enable(gl.SCISSOR_TEST);
