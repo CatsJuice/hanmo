@@ -139,6 +139,21 @@ a:hover { text-decoration-color: currentColor; }
   background: #f1efea;
 }
 .screen img { display: block; width: 100%; height: auto; }
+/* The live web app, laid out at 1180×820 and scaled to the screen (see index.html). Hidden over
+   the picture until it has drawn its first screen. */
+.screen iframe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 0;
+  transform-origin: 0 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .35s ease;
+}
+.screen.live iframe { opacity: 1; pointer-events: auto; }
+.status { pointer-events: none; transition: opacity .3s ease; }
+.screen.live.bare .status { opacity: 0; }
 .status {
   position: absolute;
   inset: 0 0 auto;

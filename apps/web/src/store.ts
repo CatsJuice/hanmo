@@ -1,6 +1,7 @@
 // Port of apps/ios/Hanmo/Models/ArtworkStore.swift onto IndexedDB: work metadata, folders, and
 // per-work blobs (gzip-compressed ink layers and recording, and a JPEG thumbnail).
 import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
+import { firstEngaged } from './embed';
 import { rebuildInk } from './rebuild';
 
 /** Everything a work keeps in the blob store, by key suffix. */
@@ -95,7 +96,9 @@ export class ArtworkStore {
       }),
     );
     this.emit();
-    void this.prepareInk();
+    // On the home page, writing the samples' ink waits until the visitor uses the app, so it does
+    // not take the page's main thread while it is being read.
+    void firstEngaged.then(() => this.prepareInk());
   }
 
   // MARK: Samples

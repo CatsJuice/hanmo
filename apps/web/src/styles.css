@@ -51,3 +51,13 @@ body {
   color: #ddd;
   font-family: 'Songti SC', 'Noto Serif SC', serif;
 }
+
+/* Inside the iPad on the home page (see embed.ts): until tapped into, vertical swipes and the
+   wheel go on to scroll the page. */
+html.embed,
+html.embed body {
+  overscroll-behavior: auto;
+}
+html.embed:not(.engaged) .stage {
+  touch-action: pan-y;
+}
