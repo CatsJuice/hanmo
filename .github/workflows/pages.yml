@@ -8,6 +8,7 @@ on:
       - apps/web/**
       - packages/**
       - scripts/build-pages.mjs
+      - scripts/build-site.mjs
       - package.json
       - pnpm-lock.yaml
       - .github/workflows/pages.yml

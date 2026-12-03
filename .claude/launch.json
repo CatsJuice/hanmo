@@ -6,6 +6,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@hanmo/web", "dev"],
       "port": 5178
+    },
+    {
+      "name": "site",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "node scripts/build-site.mjs && exec python3 -m http.server 5179 -d apps/site/dist"],
+      "port": 5179
     }
   ]
 }
