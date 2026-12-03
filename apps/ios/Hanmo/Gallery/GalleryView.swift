@@ -151,12 +151,14 @@ struct GalleryView: View {
                 Text("翰墨")
                     .font(.system(size: 40, weight: .bold, design: .serif))
                     .foregroundStyle(cream)
+                    .fixedSize()
             }
             Text(selecting ? "已选 \(selection.count) 件" : "\(shownWorks.count) 件作品")
                 .font(.system(size: 14, design: .serif))
                 .foregroundStyle(cream.opacity(0.55))
+                .lineLimit(1)
                 .padding(.leading, 8)
-            Spacer()
+            Spacer(minLength: 0)
             if selecting {
                 Menu {
                     if folder != nil {
@@ -281,6 +283,10 @@ struct GalleryView: View {
     private func pill(_ title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol)
             .font(.system(size: 16, weight: .semibold, design: .serif))
+            // Never squeezed onto two lines: on a narrow screen the count beside the title gives
+            // way instead.
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 18)
             .frame(height: 44)
             .foregroundStyle(.primary)
