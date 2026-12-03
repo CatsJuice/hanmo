@@ -3,11 +3,12 @@
 import { BRUSHES, findPaper, inkEvaporation, type Artwork, type InkRecording } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
-import type { UI } from '../gfx/ui';
+import type { PEvent, UI } from '../gfx/ui';
 import { alpha, button, deskText, dialog, glassButton, popover, resetTip, SERIF, textField } from '../gfx/widgets';
 import { currentDesk, type Desk } from '../prefs';
 import { DeskSession } from '../session';
 import { store } from '../store';
+import { BRUSH_LEAN, BrushCursor } from './brushCursor';
 import { brushMetrics } from './brushHead';
 import { PaperScene } from './paper';
 import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, sharePanel, type Content } from './panels';
@@ -69,6 +70,8 @@ export class DeskScreen {
   private lastSession = this.session.get();
   /** When the pen last wrote with a dry brush, for the "dip the brush" notice. */
   private dryAt = -Infinity;
+  /** The brush drawn under a mouse on the sheet. */
+  private cursor: BrushCursor;
 
   constructor(
     private gfx: Compositor,
@@ -76,6 +79,7 @@ export class DeskScreen {
     private hooks: { invalidate: () => void; close: (work: Artwork) => void; replay: (work: Artwork, recording: InkRecording) => void },
   ) {
     this.artwork = artwork;
+    this.cursor = new BrushCursor(gfx.dpr);
     const gl = gfx.gl;
     this.paper = new PaperScene(gl, this.session.brushState, {
       onHistory: () => hooks.invalidate(),
@@ -129,9 +133,62 @@ export class DeskScreen {
     document.removeEventListener('visibilitychange', this.onHide);
     removeEventListener('pagehide', this.onHide);
     this.session.dispose();
+    this.cursor.dispose();
     this.paper.dispose();
     this.ink.stone.dispose();
     this.water.stone.dispose();
+  }
+
+  // MARK: The brush under a mouse
+
+  /** The brush under the mouse is over the sheet rather than a bowl. */
+  private cursorOnSheet = true;
+
+  /**
+   * The brush in the hand and its ink, drawn to the scale of the sheet so what it presses out
+   * matches the ink; over the bowls, to the sheet's scale before any zoom.
+   */
+  private lookCursor() {
+    const bs = this.session.brushState;
+    const scale = this.paper.screenPxPerCM / (this.cursorOnSheet ? 1 : this.paper.zoom);
+    this.cursor.setLook({ kind: bs.kind, ink: bs.inkRGB, load: bs.load, maxWidth: bs.maxWidthCM * scale });
+  }
+
+  /** The brush, not the rubber, is in the hand, and the sheet is taking the pen. */
+  private get brushInHand() {
+    return !this.session.get().erasing && !this.paper.replaying;
+  }
+
+  /** A mouse writes with the brush drawn under it; a pen is its own tip and wants no cursor. With the rubber, cross hairs. */
+  private brushCursor = (e: PointerEvent) => (e.pointerType === 'pen' || this.brushInHand ? 'none' : 'crosshair');
+
+  /**
+   * Draws the brush under a mouse, or takes it away. `press` is how hard it is pushed down when
+   * no stroke on the sheet says so (in the bowls).
+   */
+  private follow(p: PEvent | null, pressed: boolean, bowl?: BowlDrawable) {
+    if (p && this.brushInHand && p.e.pointerType === 'mouse') {
+      const onSheet = !bowl;
+      // The brush is pushed into a bowl about as hard as the stone reckons a mouse presses.
+      const press = bowl ? 0.55 : 0;
+      if (onSheet !== this.cursorOnSheet) {
+        this.cursorOnSheet = onSheet;
+        this.lookCursor();
+      }
+      this.cursor.setPose(this.paper.brushPose);
+      this.cursor.show(p.x, p.y, pressed, press);
+      // In a bowl the brush is pushed into the ink, goes under and drinks.
+      if (bowl) {
+        // How far the liquid runs on from the tip the way the brush leans up out of it.
+        const r = bowl.rect, R = (r.w / 2) * Inkstone.POOL_RADIUS;
+        const cx = p.x - (r.x + r.w / 2), cy = p.y - (r.y + r.h / 2);
+        const b = cx * BRUSH_LEAN[0] + cy * BRUSH_LEAN[1];
+        const room = -b + Math.sqrt(Math.max(0, b * b - (cx * cx + cy * cy - R * R)));
+        // Going in from the edge of the liquid, the brush goes deeper the further in it is.
+        const under = (R - Math.hypot(cx, cy)) / (0.35 * R);
+        this.cursor.soak(pressed ? { x: p.x, y: p.y } : null, press, { water: bowl.stone.water, under, room });
+      }
+    } else this.cursor.hide();
   }
 
   private onHide = () => {
@@ -274,6 +331,10 @@ export class DeskScreen {
     }
     // What the pen rubs out with, nothing while writing. Whole cells need guides on the sheet.
     this.paper.setRubber(s.erasing ? (s.eraserMode === 'cell' && this.artwork.guide.style !== 'none' ? { kind: 'cell' } : { kind: 'free', diameterCM: s.eraserSize }) : null);
+    this.lookCursor();
+    // The hairs keep moving when the hand stops (they catch up, ink seeps), so every frame.
+    this.cursor.setPose(this.paper.brushPose);
+    if (!this.brushInHand || !this.showSheet) this.cursor.hide();
     if (this.paper.ready && this.showSheet) {
       const sr = this.paper.sheetRect;
       ui.custom('paper', sr, this.paper.bounds, this.paper, `${this.paper.renderer.width}x${this.paper.renderer.height}`);
@@ -286,15 +347,28 @@ export class DeskScreen {
       ui.region({
         id: 'sheet',
         ...L.area,
-        cursor: 'crosshair',
+        cursor: this.brushCursor,
         onDown: (p) => {
           this.paper.onDown(p);
+          this.follow(p, p.e.button === 0);
           return true;
         },
-        onMove: this.paper.onMove,
-        onUp: this.paper.onUp,
-        onCancel: this.paper.onCancel,
-        onHover: this.paper.onHover,
+        onMove: (p) => {
+          this.paper.onMove(p);
+          this.follow(p, (p.e.buttons & 1) !== 0);
+        },
+        onUp: (p) => {
+          this.paper.onUp(p);
+          this.follow(p, false);
+        },
+        onCancel: (p) => {
+          this.paper.onCancel(p);
+          this.cursor.hide();
+        },
+        onHover: (p) => {
+          this.paper.onHover(p);
+          this.follow(p, false);
+        },
         onWheel: (e) => this.paper.onWheel(e),
       });
     }
@@ -398,12 +472,28 @@ export class DeskScreen {
         w: bowl,
         h: bowl,
         circle: true,
-        cursor: 'crosshair',
-        onDown: (p) => st.onDown(p.e),
-        onMove: (p) => st.onMove(p.e),
-        onUp: (p) => st.onUp(p.e),
-        onCancel: (p) => st.onUp(p.e),
-        onHover: (p) => (p ? st.onMove(p.e) : st.onLeave({ pointerId: -1 } as PointerEvent)),
+        cursor: this.brushCursor,
+        onDown: (p) => {
+          st.onDown(p.e);
+          this.follow(p, p.e.button === 0, b);
+        },
+        onMove: (p) => {
+          st.onMove(p.e);
+          this.follow(p, (p.e.buttons & 1) !== 0, b);
+        },
+        onUp: (p) => {
+          st.onUp(p.e);
+          this.follow(p, false, b);
+        },
+        onCancel: (p) => {
+          st.onUp(p.e);
+          this.cursor.hide();
+        },
+        onHover: (p) => {
+          if (p) st.onMove(p.e);
+          else st.onLeave({ pointerId: -1 } as PointerEvent);
+          this.follow(p, false, b);
+        },
       });
     };
     const rim = (key: string, bx: number, by: number, icon: string, label: string, onClick: () => void, panel?: Panel) => {

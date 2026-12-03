@@ -21,6 +21,8 @@ const now = () => performance.now() / 1000;
  * wherever the bowl is to be shown.
  */
 export class Inkstone {
+  /** Radius of the liquid, as a fraction of the bowl's. */
+  static readonly POOL_RADIUS = POOL_RADIUS;
   private programs: Record<string, Program>;
   private vao: WebGLVertexArrayObject;
   private vel: Target[];
@@ -58,7 +60,8 @@ export class Inkstone {
   constructor(
     private gl: GL,
     private brush: BrushState,
-    private water = false,
+    /** The bowl of clear water rather than ink. */
+    readonly water = false,
   ) {
     const p = (fs: string) => new Program(gl, FULLSCREEN_VS, fs);
     this.programs = {
