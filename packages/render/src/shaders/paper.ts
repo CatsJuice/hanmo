@@ -290,6 +290,9 @@ uniform sampler2D uDry;
 uniform sampler2D uPaperT;
 uniform sampler2D uFine;
 uniform sampler2D uStroke;
+uniform sampler2D uCopyT;   // 字帖, premultiplied
+uniform vec4 uCopy;         // centre uv.xy, size.xy in sheet widths
+uniform vec4 uCopy2;        // cos, sin of its turn, opacity (0 = none)
 uniform vec4 uRect;       // sheet origin.xy, size.xy in target px (y down)
 uniform vec4 uTint;       // paper rgb, fibre visibility
 uniform vec4 uGuide;      // style, rows, cols, margin
@@ -329,6 +332,17 @@ void main() {
   if (!bare) {
     col *= 1.0 - uTint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
     col = mix(col, vec3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * uMisc.x);
+  }
+
+  // The copybook lies on the paper, under the guides and the ink.
+  if (uCopy2.z > 0.0 && !bare) {
+    vec2 p = (uv - uCopy.xy) * vec2(1.0, 1.0 / uMisc.z);
+    vec2 q = vec2(p.x * uCopy2.x + p.y * uCopy2.y, p.y * uCopy2.x - p.x * uCopy2.y) / uCopy.zw + 0.5;
+    // Its edge, a pixel soft.
+    vec2 e = min(q, 1.0 - q) / max(fwidth(q), vec2(1e-6));
+    float k = clamp(min(e.x, e.y) + 0.5, 0.0, 1.0) * uCopy2.z;
+    vec4 c = texture(uCopyT, q);
+    col = col * (1.0 - c.a * k) + c.rgb * k;
   }
 
   // Printed guides sit under the ink.

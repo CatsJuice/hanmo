@@ -38,6 +38,7 @@ const ICONS = {
   pause: 'pause-line',
   restart: 'skip-previous-line',
   replay: 'play-circle-line',
+  copybook: 'pic-line',
 };
 
 const resolve = (name) => set.icons[name] ?? set.icons[set.aliases?.[name]?.parent];

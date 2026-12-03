@@ -139,6 +139,47 @@ export interface GuideConfig {
 
 export const defaultGuide = (): GuideConfig => ({ style: 'none', rows: 4, cols: 3, margin: 0.06 });
 
+// MARK: Copybook
+
+/**
+ * 字帖: a picture laid on the sheet under the ink, to write over. The picture itself is kept
+ * beside the work; this says where it lies.
+ */
+export interface Copybook {
+  /** Its centre on the sheet, as fractions of the sheet's width and height. */
+  cx: number;
+  cy: number;
+  /** Its width, as a fraction of the sheet's width. */
+  width: number;
+  /** The picture's height over its width. */
+  aspect: number;
+  /** Radians, clockwise as seen on the sheet. */
+  rotation: number;
+  /** 0 = cannot be seen … 1 = covers the paper. */
+  opacity: number;
+  hidden?: boolean;
+  /** Changes whenever the picture does. */
+  rev?: string;
+}
+
+export const COPYBOOK_MIN_WIDTH = 0.05;
+export const COPYBOOK_MAX_WIDTH = 8;
+
+/** A picture of the given pixel size laid whole on the middle of the sheet, as large as fits. */
+export function fitCopybook(pixelW: number, pixelH: number, sheetWidthCM: number, sheetHeightCM: number): Copybook {
+  const aspect = pixelH / Math.max(1, pixelW);
+  return { cx: 0.5, cy: 0.5, width: Math.min(1, sheetHeightCM / sheetWidthCM / aspect), aspect, rotation: 0, opacity: 0.5, rev: crypto.randomUUID() };
+}
+
+/** Keeps a copybook where it can still be seen and got hold of. */
+export function clampCopybook(c: Copybook): Copybook {
+  const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+  // Within half a turn either way.
+  const turn = Math.PI * 2;
+  const rotation = ((((c.rotation + Math.PI) % turn) + turn) % turn) - Math.PI;
+  return { ...c, cx: clamp(c.cx, 0, 1), cy: clamp(c.cy, 0, 1), width: clamp(c.width, COPYBOOK_MIN_WIDTH, COPYBOOK_MAX_WIDTH), rotation, opacity: clamp(c.opacity, 0, 1) };
+}
+
 // MARK: Brush
 
 export interface BrushKind {
@@ -184,6 +225,8 @@ export interface Artwork {
   folderID: string | null;
   /** How the ink was written is stored and can be played back from a blank sheet. */
   replayable?: boolean;
+  /** 字帖: where the picture to write over lies, if the work has one. */
+  copybook?: Copybook | null;
 }
 
 export interface WorkFolder {

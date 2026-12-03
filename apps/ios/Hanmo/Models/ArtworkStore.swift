@@ -81,6 +81,7 @@ final class ArtworkStore: ObservableObject {
     private func inkURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("ink.bin") }
     private func fineURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("fine.bin") }
     private func strokesURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("strokes.bin") }
+    private func copybookURL(_ id: UUID) -> URL { dir(id).appendingPathComponent(CloudSync.copybookFile) }
     private var foldersURL: URL { root.appendingPathComponent("folders.json") }
     private func metaURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("meta.json") }
 
@@ -266,6 +267,24 @@ final class ArtworkStore: ObservableObject {
         works[i].changedAt = Date()
         writeMeta(works[i])
         sync()
+    }
+
+    // MARK: Copybook
+
+    /// 字帖: the picture a work is written over, kept as the image file it is; nil takes it away.
+    func saveCopybook(_ picture: Data?, for work: Artwork) {
+        let url = copybookURL(work.id)
+        if let picture {
+            try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
+            try? picture.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    func loadCopybook(for work: Artwork) -> UIImage? {
+        guard work.copybook != nil, let data = try? Data(contentsOf: copybookURL(work.id)) else { return nil }
+        return UIImage(data: data)
     }
 
     func loadInk(for work: Artwork) -> Data? {

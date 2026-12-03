@@ -17,6 +17,15 @@ final class CanvasController: ObservableObject {
     @Published var playLength: Double = 0
     @Published var isPlaying = false
     var onStrokeEnd: (() -> Void)?
+    /// 字帖: the copybook is being placed, so the pen moves it about instead of writing.
+    @Published fileprivate(set) var placingCopybook = false
+    /// The copybook was moved, sized or turned by hand on the sheet.
+    var onCopybook: ((Copybook) -> Void)?
+
+    func setCopybook(_ copybook: Copybook?) { view?.setCopybook(copybook) }
+    func setCopybookImage(_ image: UIImage?) { view?.setCopybookImage(image) }
+    var hasCopybookImage: Bool { view?.renderer?.hasCopybookImage ?? false }
+    func setPlacingCopybook(_ on: Bool) { view?.setPlacingCopybook(on) }
 
     func undo() { view?.undo() }
     func redo() { view?.redo() }
@@ -69,8 +78,8 @@ final class CanvasController: ObservableObject {
 
     /// The sheet as a picture, by default at the full resolution it was written in.
     /// `paper: false` gives the ink alone on a transparent ground.
-    func picture(guides: Bool, paper: Bool = true, maxSide: Int = 6000) -> UIImage? {
-        view?.renderer?.image(maxSide: maxSide, guides: guides, bare: !paper)
+    func picture(guides: Bool, paper: Bool = true, copybook: Bool = true, maxSide: Int = 6000) -> UIImage? {
+        view?.renderer?.image(maxSide: maxSide, guides: guides, bare: !paper, copybook: copybook)
     }
 }
 
@@ -132,6 +141,20 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// Outline of the rubber under the pen.
     private let cursor = CAShapeLayer()
 
+    /// What a touch on the sheet does to the copybook while it is being placed.
+    private enum Grip { case move, size, turn }
+    private var placing = false
+    /// The single touch holding the copybook, where it last was and what it took hold of.
+    private var holdTouch: UITouch?
+    private var holdAt: CGPoint = .zero
+    private var grip = Grip.move
+    /// How far it has been turned by hand, before settling on a quarter turn.
+    private var rawTurn = 0.0
+    private var turning: UIRotationGestureRecognizer?
+    /// The copybook's outline, and the handles on its corners and above its top edge.
+    private let frameLayer = CAShapeLayer()
+    private let handleLayer = CAShapeLayer()
+
     init(brush: BrushState) {
         engine = StrokeEngine(brush: brush)
         let device = MTLCreateSystemDefaultDevice()
@@ -169,6 +192,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             addGestureRecognizer(tap)
         }
 
+        // Two fingers turn the copybook while it is being placed; otherwise this stays out of the way.
+        let turn = UIRotationGestureRecognizer(target: self, action: #selector(handleTurn(_:)))
+        turn.allowedTouchTypes = pinch.allowedTouchTypes
+        turn.delegate = self
+        turn.isEnabled = false
+        addGestureRecognizer(turn)
+        turning = turn
+
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
 
         let overlay = UIView()
@@ -180,6 +211,20 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         cursor.lineWidth = 1.5
         cursor.isHidden = true
         overlay.layer.addSublayer(cursor)
+        let blue = UIColor.systemBlue.cgColor
+        frameLayer.fillColor = nil
+        frameLayer.strokeColor = blue
+        frameLayer.lineWidth = 1.5
+        frameLayer.isHidden = true
+        handleLayer.fillColor = UIColor.white.cgColor
+        handleLayer.strokeColor = blue
+        handleLayer.lineWidth = 1.5
+        handleLayer.shadowOpacity = 0.25
+        handleLayer.shadowRadius = 1.5
+        handleLayer.shadowOffset = CGSize(width: 0, height: 1)
+        handleLayer.isHidden = true
+        overlay.layer.addSublayer(frameLayer)
+        overlay.layer.addSublayer(handleLayer)
     }
 
     @available(*, unavailable)
@@ -214,6 +259,140 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func setGuide(_ guide: GuideConfig) {
         renderer?.guide = guide
         wake()
+    }
+
+    // MARK: Copybook
+
+    func setCopybook(_ copybook: Copybook?) {
+        guard let renderer, renderer.copybook != copybook else { return }
+        renderer.copybook = copybook
+        if copybook == nil { setPlacingCopybook(false) }
+        controller?.placingCopybook = isPlacing
+        wake()
+    }
+
+    func setCopybookImage(_ image: UIImage?) {
+        renderer?.setCopybookImage(image)
+        controller?.placingCopybook = isPlacing
+        wake()
+    }
+
+    private var isPlacing: Bool { placing && renderer?.copybook != nil && renderer?.hasCopybookImage == true }
+
+    func setPlacingCopybook(_ on: Bool) {
+        guard placing != on else { return }
+        if on, let touch = drawingTouch { touchesCancelled([touch], with: nil) }
+        placing = on
+        holdTouch = nil
+        turning?.isEnabled = on
+        if on {
+            renderer?.hover = .zero
+            showCursor(at: nil)
+        }
+        controller?.placingCopybook = isPlacing
+        showCopybookFrame()
+        wake()
+    }
+
+    /// Where the copybook lies in the view: its centre, size and turn, its corners from the top
+    /// left clockwise, and the handle that turns it, standing off its top edge.
+    private var copybookFrame: (center: CGPoint, size: CGSize, corners: [CGPoint], knob: CGPoint)? {
+        guard let renderer, renderer.width > 0, let c = renderer.copybook else { return nil }
+        let sr = sheetRect
+        let center = CGPoint(x: sr.minX + c.cx * sr.width, y: sr.minY + c.cy * sr.height)
+        let w = c.width * sr.width, h = w * c.aspect
+        let cs = cos(c.rotation), sn = sin(c.rotation)
+        let at = { (x: CGFloat, y: CGFloat) in CGPoint(x: center.x + x * cs - y * sn, y: center.y + x * sn + y * cs) }
+        return (center, CGSize(width: w, height: h),
+                [at(-w / 2, -h / 2), at(w / 2, -h / 2), at(w / 2, h / 2), at(-w / 2, h / 2)], at(0, -h / 2 - 30))
+    }
+
+    /// Draws the outline and handles where the copybook lies now, or hides them.
+    private func showCopybookFrame() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard isPlacing, let f = copybookFrame else {
+            frameLayer.isHidden = true
+            handleLayer.isHidden = true
+            return
+        }
+        let outline = CGMutablePath()
+        outline.addLines(between: f.corners)
+        outline.closeSubpath()
+        outline.move(to: CGPoint(x: (f.corners[0].x + f.corners[1].x) / 2, y: (f.corners[0].y + f.corners[1].y) / 2))
+        outline.addLine(to: f.knob)
+        frameLayer.path = outline
+        let handles = CGMutablePath()
+        for p in f.corners { handles.addEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)) }
+        handles.addEllipse(in: CGRect(x: f.knob.x - 8, y: f.knob.y - 8, width: 16, height: 16))
+        handleLayer.path = handles
+        frameLayer.isHidden = false
+        handleLayer.isHidden = false
+    }
+
+    /// Changes where the copybook lies: `change` is handed its centre in the view, its width
+    /// (as a share of the sheet's) and its turn.
+    private func place(_ change: (inout CGPoint, inout Double, inout Double) -> Void) {
+        guard let renderer, var c = renderer.copybook else { return }
+        let sr = sheetRect
+        guard sr.width > 0 else { return }
+        var center = CGPoint(x: sr.minX + c.cx * sr.width, y: sr.minY + c.cy * sr.height)
+        var width = c.width, rotation = c.rotation
+        change(&center, &width, &rotation)
+        c.cx = (center.x - sr.minX) / sr.width
+        c.cy = (center.y - sr.minY) / sr.height
+        c.width = width
+        c.rotation = rotation
+        c = c.clamped()
+        renderer.copybook = c
+        controller?.onCopybook?(c)
+        wake()
+    }
+
+    /// Within three degrees of a quarter turn, a turn by hand settles on it.
+    private func snapped(_ angle: Double) -> Double {
+        let quarter = Double.pi / 2
+        let near = (angle / quarter).rounded() * quarter
+        return abs(angle - near) < 3 * .pi / 180 ? near : angle
+    }
+
+    private func gripFor(_ p: CGPoint, finger: Bool) -> Grip {
+        guard let f = copybookFrame else { return .move }
+        let reach: CGFloat = finger ? 30 : 20
+        if hypot(p.x - f.knob.x, p.y - f.knob.y) <= reach { return .turn }
+        if f.corners.contains(where: { hypot(p.x - $0.x, p.y - $0.y) <= reach }) { return .size }
+        return .move
+    }
+
+    /// One finger or the pen on the copybook: a corner sizes it, the knob turns it, anywhere else moves it.
+    private func drag(to p: CGPoint) {
+        let prev = holdAt
+        holdAt = p
+        place { center, width, rotation in
+            switch grip {
+            case .move:
+                center.x += p.x - prev.x
+                center.y += p.y - prev.y
+            case .size:
+                let d0 = hypot(prev.x - center.x, prev.y - center.y)
+                if d0 > 4 { width *= hypot(p.x - center.x, p.y - center.y) / d0 }
+            case .turn:
+                rawTurn += atan2(p.y - center.y, p.x - center.x) - atan2(prev.y - center.y, prev.x - center.x)
+                rotation = snapped(rawTurn)
+            }
+        }
+    }
+
+    @objc private func handleTurn(_ g: UIRotationGestureRecognizer) {
+        guard isPlacing, g.state == .changed else { return }
+        let point = g.location(in: self), angle = Double(g.rotation)
+        g.rotation = 0
+        place { center, _, rotation in
+            let dx = center.x - point.x, dy = center.y - point.y
+            center = CGPoint(x: point.x + dx * cos(angle) - dy * sin(angle), y: point.y + dx * sin(angle) + dy * cos(angle))
+            rotation += angle
+        }
     }
 
     func undo() {
@@ -379,19 +558,30 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     @objc private func handleUndoTap() {
-        guard player == nil, renderer?.canUndo == true else { return }
+        guard player == nil, !placing, renderer?.canUndo == true else { return }
         undo()
         controller?.onStrokeEnd?()
     }
 
     @objc private func handleRedoTap() {
-        guard player == nil, renderer?.canRedo == true else { return }
+        guard player == nil, !placing, renderer?.canRedo == true else { return }
         redo()
         controller?.onStrokeEnd?()
     }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
         let point = g.location(in: self)
+        if isPlacing {
+            // The copybook grows and shrinks about the fingers; the sheet stays put.
+            guard g.state == .changed else { return }
+            let k = g.scale
+            g.scale = 1
+            place { center, width, _ in
+                center = CGPoint(x: point.x + (center.x - point.x) * k, y: point.y + (center.y - point.y) * k)
+                width *= k
+            }
+            return
+        }
         switch g.state {
         case .began:
             lastPinchPoint = point
@@ -415,6 +605,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     @objc private func handleSlide(_ g: UIPanGestureRecognizer) {
+        if isPlacing {
+            guard g.state == .changed else { return }
+            let d = g.translation(in: self)
+            g.setTranslation(.zero, in: self)
+            place { center, _, _ in
+                center.x += d.x
+                center.y += d.y
+            }
+            return
+        }
         switch g.state {
         case .changed:
             let d = g.translation(in: self)
@@ -435,7 +635,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     // MARK: Hover
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
-        guard let renderer, renderer.width > 0 else { return }
+        guard let renderer, renderer.width > 0, !isPlacing else { return }
         if rubber != nil {
             // The rubber shows its outline instead of the tip's shadow.
             let hovering = g.state == .began || g.state == .changed
@@ -469,6 +669,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard player == nil, drawingTouch == nil, let renderer, renderer.width > 0 else { return }
+        if isPlacing {
+            // Alone on the sheet, a finger or the pen takes hold of the copybook; two fingers
+            // are left to the pinch, the turn and the slide.
+            guard holdTouch == nil, (event?.allTouches?.count ?? 1) == 1, let touch = touches.first else { return }
+            holdTouch = touch
+            holdAt = touch.location(in: self)
+            grip = gripFor(holdAt, finger: touch.type != .pencil)
+            rawTurn = renderer.copybook?.rotation ?? 0
+            return
+        }
         guard let touch = touches.first(where: { $0.type == .pencil }) ?? (pencilSeen ? nil : touches.first) else { return }
         if touch.type == .pencil { pencilSeen = true }
         // Fingers only write when they are alone on the sheet; two fingers zoom.
@@ -499,6 +709,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = holdTouch, touches.contains(touch) {
+            let p = touch.location(in: self)
+            // Joined by a second finger: the gestures have it from here.
+            if (event?.allTouches?.count ?? 1) > 1 { holdAt = p } else { drag(to: p) }
+            return
+        }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         let began = CACurrentMediaTime()
         defer { Perf.time("touch", since: began) }
@@ -517,6 +733,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = holdTouch, touches.contains(touch) { holdTouch = nil }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         if rubber != nil {
             rub(touch)
@@ -543,6 +760,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = holdTouch, touches.contains(touch) { holdTouch = nil }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         if rubber != nil {
             drawingTouch = nil
@@ -593,6 +811,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         let dt = lastFrame > 0 ? min(0.1, now - lastFrame) : 1.0 / 60.0
         defer { Perf.time("draw", since: now) }
         lastFrame = now
+        // The copybook's frame follows it, and the sheet as it is zoomed and slid about.
+        if placing { showCopybookFrame() }
 
         let uptime = ProcessInfo.processInfo.systemUptime
         if let demo {

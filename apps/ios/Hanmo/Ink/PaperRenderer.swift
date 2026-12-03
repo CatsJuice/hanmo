@@ -22,6 +22,8 @@ private struct CompositeUniforms {
     var guideColor: SIMD4<Float>
     var hover: SIMD4<Float>
     var misc: SIMD4<Float>
+    var copy: SIMD4<Float>
+    var copy2: SIMD4<Float>
 }
 
 /// Owns the ink/water textures of one sheet and runs the simulation on them.
@@ -41,6 +43,12 @@ final class PaperRenderer {
     private let erasePSO: MTLRenderPipelineState
     private let eraseFinePSO: MTLRenderPipelineState
     private let sampler: MTLSamplerState
+    /// For the copybook's picture, shown far smaller than it is stored more often than not.
+    private let mipSampler: MTLSamplerState
+    /// 字帖: where the picture to write over lies. Shown once its picture is set too.
+    var copybook: Copybook?
+    private var copyTex: MTLTexture?
+    var hasCopybookImage: Bool { copyTex != nil }
 
     private(set) var width = 0
     private(set) var height = 0
@@ -195,6 +203,37 @@ final class PaperRenderer {
         sd.tAddressMode = .clampToEdge
         guard let sampler = device.makeSamplerState(descriptor: sd) else { return nil }
         self.sampler = sampler
+        sd.mipFilter = .linear
+        guard let mipSampler = device.makeSamplerState(descriptor: sd) else { return nil }
+        self.mipSampler = mipSampler
+    }
+
+    // MARK: Copybook
+
+    /// The copybook's picture, or nil to take it away. It outlives the sheet.
+    func setCopybookImage(_ image: UIImage?) {
+        copyTex = nil
+        guard let cg = image?.cgImage else { return }
+        let side = max(cg.width, cg.height)
+        let k = min(1, 2400.0 / Double(max(1, side)))
+        let w = max(1, Int((Double(cg.width) * k).rounded())), h = max(1, Int((Double(cg.height) * k).rounded()))
+        // Premultiplied RGBA, top row first, in the screen's own colours.
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let bytes = ctx.data else { return }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: true)
+        d.usage = [.shaderRead, .renderTarget]
+        guard let tex = device.makeTexture(descriptor: d) else { return }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: ctx.bytesPerRow)
+        if let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            cb.commit()
+        }
+        copyTex = tex
     }
 
     // MARK: Sheet setup
@@ -753,23 +792,28 @@ final class PaperRenderer {
     }
 
     func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,
-                         bare: Bool = false, scissors: [MTLScissorRect]? = nil) {
+                         bare: Bool = false, copybook showCopybook: Bool = true, scissors: [MTLScissorRect]? = nil) {
         guard let paperTex, let fine, let fineStroke, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         let gold = paper.flecks > 0
+        let shown: Copybook? = showCopybook && copyTex != nil && copybook?.isHidden == false ? copybook : nil
         var u = CompositeUniforms(
             rect: rect,
             tint: SIMD4(paper.tint.vec, Float(paper.fiber)),
             guide: SIMD4(guide.style.shaderIndex, Float(guide.rows), Float(guide.cols), Float(guide.margin)),
             guideColor: SIMD4(paper.guide.vec, gold ? 0.75 : 0.55),
             hover: hover,
-            misc: SIMD4(Float(paper.flecks), bare ? 2 : (shadow ? 1 : 0), Float(width) / Float(max(height, 1)), guides ? 1 : 0))
+            misc: SIMD4(Float(paper.flecks), bare ? 2 : (shadow ? 1 : 0), Float(width) / Float(max(height, 1)), guides ? 1 : 0),
+            copy: shown.map { SIMD4(Float($0.cx), Float($0.cy), Float($0.width), Float($0.width * $0.aspect)) } ?? SIMD4(0, 0, 1, 1),
+            copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
         enc.setFragmentTexture(paperTex, index: 2)
         enc.setFragmentTexture(fine, index: 3)
         enc.setFragmentTexture(fineStroke, index: 4)
+        enc.setFragmentTexture(shown != nil ? copyTex : paperTex, index: 5)
         enc.setFragmentSamplerState(sampler, index: 0)
+        enc.setFragmentSamplerState(mipSampler, index: 1)
         enc.setFragmentBytes(&u, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         if let scissors {
             // Only these parts of the picture have changed.
@@ -879,7 +923,7 @@ final class PaperRenderer {
     /// Renders the sheet (paper, guides and ink) to an image, at most `maxSide` on its long side
     /// and never larger than the detail it holds. `bare` leaves the paper out: ink (and guides,
     /// if asked for) on a transparent ground.
-    func image(maxSide: Int, guides: Bool = true, bare: Bool = false) -> UIImage? {
+    func image(maxSide: Int, guides: Bool = true, bare: Bool = false, copybook: Bool = true) -> UIImage? {
         guard !wet.isEmpty, let cb = queue.makeCommandBuffer() else { return nil }
         let scale = min(1, Double(maxSide) / Double(max(fineWidth, fineHeight)))
         let w = max(1, Int(Double(fineWidth) * scale)), h = max(1, Int(Double(fineHeight) * scale))
@@ -890,7 +934,7 @@ final class PaperRenderer {
         rp.colorAttachments[0].storeAction = .store
         let savedHover = hover
         hover = .zero
-        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false, guides: guides, bare: bare)
+        encodeComposite(into: cb, pass: rp, rect: SIMD4(0, 0, Float(w), Float(h)), shadow: false, guides: guides, bare: bare, copybook: copybook)
         hover = savedHover
         cb.commit()
         cb.waitUntilCompleted()

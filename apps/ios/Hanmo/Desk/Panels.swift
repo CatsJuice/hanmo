@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct PanelSection<Content: View>: View {
     let title: String
@@ -78,6 +80,171 @@ struct EraserPanel: View {
         }
         .padding(20)
         .frame(width: 340)
+    }
+}
+
+// MARK: - 字帖
+
+/// 字帖: a picture under the ink to write over, how strongly it shows and where it lies.
+struct CopybookPanel: View {
+    @Binding var copybook: Copybook?
+    /// The width at which the picture lies whole on the sheet.
+    let fittingWidth: (Copybook) -> Double
+    /// Called with a picture picked from the photo library or from files.
+    let onPick: (UIImage) -> Void
+    /// Moves it about by hand on the sheet.
+    let onPlace: () -> Void
+    let onRemove: () -> Void
+
+    @State private var pickingPhoto = false
+    @State private var pickingFile = false
+    @State private var photo: PhotosPickerItem?
+    @State private var reading = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let c = copybook {
+                settings(c)
+            } else {
+                PanelSection(title: "字帖") {
+                    Text("选一张图片铺在纸上，照着它写。图片可以随意移动、缩放、旋转，深浅可调。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        wideButton(reading ? "正在读取…" : "从相册选择", primary: true) { pickingPhoto = true }
+                        wideButton("从文件选择", primary: false) { pickingFile = true }
+                    }
+                    .disabled(reading)
+                }
+            }
+            if failed {
+                Text("这张图片读不出来，换一张试试。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            take(try? Data(contentsOf: url))
+        }
+        .onChanged(of: photo) { item in
+            guard let item else { return }
+            reading = true
+            failed = false
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                reading = false
+                photo = nil
+                take(data)
+            }
+        }
+    }
+
+    private func take(_ data: Data?) {
+        if let data, let image = UIImage(data: data) {
+            failed = false
+            onPick(image)
+        } else {
+            failed = true
+        }
+    }
+
+    private func wideButton(_ title: String, primary: Bool, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: 12).fill(destructive ? Color.red : Color.primary.opacity(primary ? 0.88 : 0.1)))
+                .foregroundStyle(destructive ? Color.white : primary ? Color(.systemBackground) : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func settings(_ c: Copybook) -> some View {
+        // Each of these writes the whole copybook back, so the sheet follows the sliders.
+        let opacity = Binding(get: { c.opacity }, set: { v in change { $0.opacity = v; $0.hidden = nil } })
+        // Sizes are picked by ratio: each step along the slider grows it by the same share.
+        let size = Binding(get: { log2(c.width) }, set: { v in change { $0.width = pow(2, v) } })
+        let degrees = Binding(get: { c.rotation * 180 / .pi }, set: { v in
+            // Upright and the quarter turns are easy to land on.
+            let near = (v / 90).rounded() * 90
+            let d = abs(v - near) < 3 ? near : v.rounded()
+            change { $0.rotation = d * .pi / 180 }
+        })
+        PanelSection(title: "字帖") {
+            Toggle("显示字帖", isOn: Binding(get: { !c.isHidden }, set: { v in change { $0.hidden = v ? nil : true } }))
+                .font(.system(size: 15))
+                .padding(.vertical, 6)
+                .padding(.horizontal, 14)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        }
+        PanelSection(title: "深浅　\(Int((c.opacity * 100).rounded()))%") {
+            HStack {
+                Text("淡").font(.system(size: 13, design: .serif))
+                Slider(value: opacity, in: 0.05...1)
+                Text("浓").font(.system(size: 13, design: .serif))
+            }
+        }
+        PanelSection(title: "大小　纸宽的 \(Int((c.width * 100).rounded()))%") {
+            HStack {
+                Text("小").font(.system(size: 13, design: .serif))
+                Slider(value: size, in: -4...2)
+                Text("大").font(.system(size: 13, design: .serif))
+            }
+        }
+        PanelSection(title: "旋转　\(Int((c.rotation * 180 / .pi).rounded()))°") {
+            HStack {
+                Text("左").font(.system(size: 13, design: .serif))
+                Slider(value: degrees, in: -180...180)
+                Text("右").font(.system(size: 13, design: .serif))
+            }
+        }
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                wideButton("在纸上摆放", primary: true, action: onPlace)
+                wideButton("放回正中", primary: false) {
+                    change {
+                        $0.cx = 0.5
+                        $0.cy = 0.5
+                        $0.rotation = 0
+                        $0.hidden = nil
+                        $0.width = fittingWidth($0)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    Button("从相册选择") { pickingPhoto = true }
+                    Button("从文件选择") { pickingFile = true }
+                } label: {
+                    Text(reading ? "正在读取…" : "换一张图片")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.1)))
+                        .foregroundStyle(Color.primary)
+                }
+                .disabled(reading)
+                wideButton("移除字帖", primary: false, destructive: true, action: onRemove)
+            }
+        }
+        Text("字帖铺在纸面与墨迹之间。分享图片时可以选择不带字帖。")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func change(_ edit: (inout Copybook) -> Void) {
+        guard var c = copybook else { return }
+        edit(&c)
+        copybook = c.clamped()
     }
 }
 

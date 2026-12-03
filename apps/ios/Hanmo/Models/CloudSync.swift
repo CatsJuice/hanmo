@@ -7,7 +7,7 @@ import Foundation
 /// replaces the older; deletions travel as a list of what was deleted and when, so a work
 /// removed on one device does not come back from another.
 ///
-/// Layout in the container: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg}`,
+/// Layout in the container: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg, copybook.img}`,
 /// `Documents/folders.json`, `Documents/deleted.json`.
 final class CloudSync: @unchecked Sendable {
     enum State: Equatable {
@@ -21,6 +21,8 @@ final class CloudSync: @unchecked Sendable {
     }
 
     static let workFiles = ["ink.bin", "fine.bin", "strokes.bin", "thumb.jpg"]
+    /// 字帖: the picture a work is written over. It travels when the record's `copybook.rev` differs.
+    static let copybookFile = "copybook.img"
 
     private let local: URL
     private let queue = DispatchQueue(label: "hanmo.cloud", qos: .utility)
@@ -263,6 +265,13 @@ final class CloudSync: @unchecked Sendable {
                         }
                     }
                 }
+                if c == nil || c!.copybook?.rev != l.copybook?.rev {
+                    if l.copybook != nil, let data = try? Data(contentsOf: ldir.appendingPathComponent(Self.copybookFile)) {
+                        write(data, to: cdir.appendingPathComponent(Self.copybookFile))
+                    } else if cnames.contains(Self.copybookFile) {
+                        remove(cdir.appendingPathComponent(Self.copybookFile))
+                    }
+                }
                 if let lmetaData { write(lmetaData, to: cdir.appendingPathComponent("meta.json")) }
             case let (l, c?) where l == nil || c.stamp > l!.stamp:
                 // Down from iCloud, unless that work is open on the desk right now.
@@ -280,6 +289,16 @@ final class CloudSync: @unchecked Sendable {
                         if let data = read(url) { files.append((name, data)) } else { complete = false }
                     }
                 }
+                let copybookChanged = l == nil || l!.copybook?.rev != c.copybook?.rev
+                if copybookChanged, c.copybook != nil, cnames.contains(Self.copybookFile) {
+                    let url = cdir.appendingPathComponent(Self.copybookFile)
+                    if present(url) {
+                        settle(url)
+                        if let data = read(url) { files.append((Self.copybookFile, data)) } else { complete = false }
+                    } else {
+                        complete = false
+                    }
+                }
                 guard complete, let cmetaData else {
                     waiting = true
                     continue
@@ -289,6 +308,9 @@ final class CloudSync: @unchecked Sendable {
                 // New ink without a recording: an older recording here would not match it.
                 if l != nil, l!.inkRev != c.inkRev, !files.contains(where: { $0.0 == "strokes.bin" }) {
                     try? fm.removeItem(at: ldir.appendingPathComponent("strokes.bin"))
+                }
+                if copybookChanged, c.copybook == nil {
+                    try? fm.removeItem(at: ldir.appendingPathComponent(Self.copybookFile))
                 }
                 try? cmetaData.write(to: ldir.appendingPathComponent("meta.json"), options: .atomic)
                 changedLocal = true

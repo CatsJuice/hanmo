@@ -12,6 +12,7 @@ import {
   PAPERS,
   rgbToHex,
   type BrushKind,
+  type Copybook,
   type GuideConfig,
 } from '@hanmo/core';
 import type { Rect } from '../gfx/compositor';
@@ -197,6 +198,111 @@ export function inkPanel(ui: UI, key: string, session: DeskSession, look: Look):
   };
 }
 
+// MARK: Copybook
+
+let imageInput: HTMLInputElement | null = null;
+/** Asks for a picture from the visitor's files. Must be called from a press. */
+export function pickImage(onPick: (file: File) => void) {
+  if (!imageInput) {
+    imageInput = document.createElement('input');
+    imageInput.type = 'file';
+    imageInput.accept = 'image/*';
+    imageInput.className = 'color-bridge';
+    document.body.appendChild(imageInput);
+  }
+  const input = imageInput;
+  // The same file may be picked twice running.
+  input.value = '';
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (file) onPick(file);
+  };
+  input.click();
+}
+
+export interface CopybookSource {
+  copybook: Copybook | null;
+  /** A picture is being read. */
+  busy: boolean;
+  /** The last picture picked could not be read. */
+  failed: boolean;
+  pick(): void;
+  change(c: Copybook): void;
+  /** Moves it about by hand on the sheet. */
+  place(): void;
+  /** Back to the middle of the sheet, whole and upright. */
+  fit(): void;
+  remove(): void;
+}
+
+/** 字帖: a picture under the ink to write over, how strongly it shows and where it lies. */
+export function copybookPanel(ui: UI, key: string, src: CopybookSource, look: Look): Content {
+  return (x, y, w) => {
+    const ink = panelInk(look);
+    const c = src.copybook;
+    let cy = y;
+    cy += sectionTitle(ui, `${key}.t`, '字帖', x, cy, look) + 8;
+    if (!c) {
+      cy += note(ui, `${key}.n0`, '选一张图片铺在纸上，照着它写。图片可以随意移动、缩放、旋转，深浅可调。', x, cy, w, look) + 14;
+      button(ui, `${key}.pick`, x, cy, src.busy ? '正在读取图片…' : '选择图片', 'primary', look, () => !src.busy && src.pick(), { w, disabled: src.busy });
+      cy += 44;
+      if (src.failed) {
+        cy += 10;
+        ui.text(`${key}.fail`, '这张图片读不出来，换一张试试。', SERIF(12), x, cy, [0.9, 0.28, 0.3, 1]);
+        cy += 18;
+      }
+      return cy - y;
+    }
+    ui.rect(`${key}.row`, { x, y: cy, w, h: 44 }, 12, { fill: alpha(ink, 0.06) });
+    toggle(ui, `${key}.show`, x + 14, cy, w - 28, '显示字帖', !c.hidden, look, (v) => src.change({ ...c, hidden: !v }));
+    cy += 44 + 18;
+
+    cy += sectionTitle(ui, `${key}.t1`, `深浅　${Math.round(c.opacity * 100)}%`, x, cy, look) + 8;
+    cy += slider(ui, `${key}.opacity`, { x, y: cy, w, value: c.opacity, min: 0.05, max: 1, left: '淡', right: '浓', look, onChange: (v) => src.change({ ...c, opacity: v, hidden: false }) }) + 18;
+
+    // Sizes are picked by ratio: each step along the slider grows it by the same share.
+    cy += sectionTitle(ui, `${key}.t2`, `大小　纸宽的 ${Math.round(c.width * 100)}%`, x, cy, look) + 8;
+    cy += slider(ui, `${key}.size`, { x, y: cy, w, value: Math.log2(c.width), min: -4, max: 2, left: '小', right: '大', look, onChange: (v) => src.change({ ...c, width: Math.pow(2, v) }) }) + 18;
+
+    const deg = (c.rotation * 180) / Math.PI;
+    cy += sectionTitle(ui, `${key}.t3`, `旋转　${Math.round(deg)}°`, x, cy, look) + 8;
+    cy +=
+      slider(ui, `${key}.turn`, {
+        x,
+        y: cy,
+        w,
+        value: deg,
+        min: -180,
+        max: 180,
+        left: '左',
+        right: '右',
+        look,
+        onChange: (v) => {
+          // Upright and the quarter turns are easy to land on.
+          const near = Math.round(v / 90) * 90;
+          const d = Math.abs(v - near) < 3 ? near : Math.round(v);
+          src.change({ ...c, rotation: (d * Math.PI) / 180 });
+        },
+      }) + 18;
+
+    const half = (w - 10) / 2;
+    button(ui, `${key}.place`, x, cy, '在纸上摆放', 'primary', look, src.place, { w: half });
+    button(ui, `${key}.fit`, x + half + 10, cy, '放回正中', 'cancel', look, src.fit, { w: half });
+    cy += 44 + 10;
+    button(ui, `${key}.pick`, x, cy, src.busy ? '正在读取…' : '换一张图片', 'cancel', look, () => !src.busy && src.pick(), { w: half, disabled: src.busy });
+    button(ui, `${key}.remove`, x + half + 10, cy, '移除字帖', 'destructive', look, src.remove, { w: half });
+    cy += 44;
+    if (src.failed) {
+      cy += 10;
+      ui.text(`${key}.fail`, '这张图片读不出来，换一张试试。', SERIF(12), x, cy, [0.9, 0.28, 0.3, 1]);
+      cy += 18;
+    }
+    cy += 12;
+    cy += note(ui, `${key}.n`, '字帖铺在纸面与墨迹之间。分享图片时可以选择不带字帖。', x, cy, w, look);
+    return cy - y;
+  };
+}
+
 /** Paper kind and guides, shared by the paper panel and the new-sheet dialog. */
 export function paperOptions(ui: UI, key: string, x: number, y: number, w: number, paperID: string, guide: GuideConfig, look: Look, onPaper: (id: string) => void, onGuide: (g: GuideConfig) => void) {
   let cy = y;
@@ -325,8 +431,10 @@ const writeFlag = (k: string, v: boolean) => localStorage.setItem(`hanmo.${k}`, 
 
 export interface ShareSource {
   hasGuides: boolean;
+  /** A copybook shows on the sheet. */
+  hasCopybook: boolean;
   /** The sheet as a PNG, at most `maxSide` on its long side. */
-  picture(maxSide: number, guides: boolean, paper: boolean): Promise<Blob | null>;
+  picture(maxSide: number, guides: boolean, paper: boolean, copybook: boolean): Promise<Blob | null>;
   /** Hands the finished file on (share sheet or download). */
   deliver(blob: Blob): Promise<void>;
 }
@@ -339,6 +447,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
   const st = ui.state(key, () => ({
     hideGuides: readFlag('shareHideGuides'),
     hidePaper: readFlag('shareHidePaper'),
+    hideCopybook: readFlag('shareHideCopybook'),
     preview: null as { sprite: string; bitmap: ImageBitmap } | null,
     wanted: '',
     gen: 0,
@@ -347,12 +456,14 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
   }));
   return (x, y, w) => {
     const guides = src.hasGuides && !st.hideGuides, paper = !st.hidePaper;
-    const want = `${guides}|${paper}`;
+    // The copybook lies on the paper, and goes with it.
+    const copybook = src.hasCopybook && !st.hideCopybook && paper;
+    const want = `${guides}|${paper}|${copybook}`;
     if (st.wanted !== want) {
       st.wanted = want;
       const gen = ++st.gen;
       void src
-        .picture(760, guides, paper)
+        .picture(760, guides, paper, copybook)
         .then((b) => (b ? createImageBitmap(b) : null))
         .then((bm) => {
           if (!bm || gen !== st.gen) return;
@@ -391,7 +502,8 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
     cy += ph + 16;
 
     // The two choices.
-    ui.rect(`${key}.rows`, { x, y: cy, w, h: 88 }, 12, { fill: alpha(ink, 0.06) });
+    const rows = src.hasCopybook ? 3 : 2;
+    ui.rect(`${key}.rows`, { x, y: cy, w, h: 44 * rows }, 12, { fill: alpha(ink, 0.06) });
     toggle(ui, `${key}.guides`, x + 14, cy, w - 28, '隐藏网格线', st.hideGuides, look, (v) => {
       st.hideGuides = v;
       writeFlag('shareHideGuides', v);
@@ -401,7 +513,14 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
       st.hidePaper = v;
       writeFlag('shareHidePaper', v);
     });
-    cy += 88 + 16;
+    if (src.hasCopybook) {
+      ui.rect(`${key}.div2`, { x: x + 14, y: cy + 88, w: w - 28, h: 0.5 }, 0, { fill: alpha(ink, 0.15) });
+      toggle(ui, `${key}.copybook`, x + 14, cy + 88, w - 28, '隐藏字帖', st.hideCopybook || st.hidePaper, look, (v) => {
+        st.hideCopybook = v;
+        writeFlag('shareHideCopybook', v);
+      }, st.hidePaper);
+    }
+    cy += 44 * rows + 16;
 
     if (st.failed) {
       ui.text(`${key}.fail`, '图片生成失败，请再试一次。', SERIF(12), x, cy, [0.9, 0.28, 0.3, 1]);
@@ -422,7 +541,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
         invalidate();
         // Let the button show that it is working before the sheet is drawn.
         setTimeout(async () => {
-          const blob = await src.picture(6000, guides, paper).catch(() => null);
+          const blob = await src.picture(6000, guides, paper, copybook).catch(() => null);
           st.working = false;
           if (blob) await src.deliver(blob);
           else st.failed = true;

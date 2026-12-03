@@ -1,10 +1,10 @@
 // Port of apps/ios/Hanmo/Desk/DeskView.swift onto the canvas: the sheet on the desk, the tools on
 // a clear glass dock to the right (along the bottom in portrait), glass controls along the top.
-import { BRUSHES, findPaper, inkEvaporation, type Artwork, type InkRecording } from '@hanmo/core';
+import { BRUSHES, fitCopybook, findPaper, inkEvaporation, type Artwork, type Copybook, type InkRecording } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { PEvent, UI } from '../gfx/ui';
-import { alpha, button, deskText, dialog, glassButton, popover, resetTip, SERIF, textField } from '../gfx/widgets';
+import { alpha, BLUE, button, deskText, dialog, glassButton, popover, resetTip, SANS, SERIF, textField } from '../gfx/widgets';
 import { currentDesk, type Desk } from '../prefs';
 import { DeskSession } from '../session';
 import { store } from '../store';
@@ -13,9 +13,12 @@ import { brushMetrics } from './brushHead';
 import { rubberMetrics } from './rubber';
 import { PaperScene } from './paper';
 import { playPaperSwap, reducedMotion } from './paperSwap';
-import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, rubberSprite, sharePanel, type Content } from './panels';
+import { brushPanel, brushSprite, copybookPanel, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, pickImage, rubberSprite, sharePanel, type Content } from './panels';
 
-type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser';
+type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser' | 'copybook';
+
+/** A copybook's picture is kept no larger than this on its long side. */
+const COPYBOOK_MAX_SIDE = 2400;
 
 export interface DeskLayout {
   landscape: boolean;
@@ -50,7 +53,7 @@ export function deskLayout(w: number, h: number): DeskLayout {
 
 const now = () => performance.now() / 1000;
 /** How many round buttons the header row holds before the title. */
-const HEADER_BUTTONS = 8;
+const HEADER_BUTTONS = 9;
 
 /** A bowl drawn into the shared canvas. */
 class BowlDrawable {
@@ -95,6 +98,9 @@ export class DeskScreen {
   private layout: DeskLayout | null = null;
   /** The brush drawn under a mouse on the sheet. */
   private cursor: BrushCursor;
+  /** A picture picked for the copybook is being read; the last one could not be. */
+  private readingCopybook = false;
+  private copybookFailed = false;
 
   constructor(
     private gfx: Compositor,
@@ -111,6 +117,10 @@ export class DeskScreen {
       onDry: () => {
         this.dryAt = now();
         hooks.invalidate();
+      },
+      onCopybook: (c) => {
+        this.artwork = { ...this.artwork, copybook: c };
+        this.markDirty();
       },
     });
     this.paper.dpr = gfx.dpr;
@@ -142,9 +152,11 @@ export class DeskScreen {
   /** Reads the ink and lays the sheet out. */
   async load() {
     const work = this.artwork;
-    const [ink, fine, recording] = await Promise.all([store.loadInk(work), store.loadFine(work), store.loadRecording(work)]);
+    const [ink, fine, recording, picture] = await Promise.all([store.loadInk(work), store.loadFine(work), store.loadRecording(work), work.copybook ? store.loadCopybook(work) : null]);
     if (this.disposed) return;
     this.paper.layOut(work.widthCM, work.heightCM, ink, fine, recording);
+    this.paper.setCopybook(work.copybook ?? null);
+    if (picture) void this.showCopybook(picture).catch((e) => console.warn('Copybook not shown', e));
     this.loaded = true;
     if (new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
     this.hooks.invalidate();
@@ -160,6 +172,65 @@ export class DeskScreen {
     this.paper.dispose();
     this.ink.stone.dispose();
     this.water.stone.dispose();
+  }
+
+  // MARK: Copybook
+
+  /** Puts a copybook's picture on the sheet. */
+  private async showCopybook(picture: Blob) {
+    const bitmap = await createImageBitmap(picture, { premultiplyAlpha: 'premultiply' });
+    if (!this.disposed) this.paper.setCopybookImage(bitmap);
+    bitmap.close();
+    this.hooks.invalidate();
+  }
+
+  /** Takes a picture from the visitor's files as the work's copybook, and lets them place it. */
+  private pickCopybook() {
+    pickImage((file) => {
+      this.readingCopybook = true;
+      this.copybookFailed = false;
+      this.hooks.invalidate();
+      void (async () => {
+        try {
+          const source = await createImageBitmap(file);
+          const k = Math.min(1, COPYBOOK_MAX_SIDE / Math.max(source.width, source.height));
+          const w = Math.max(1, Math.round(source.width * k)), h = Math.max(1, Math.round(source.height * k));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d')!;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(source, 0, 0, w, h);
+          source.close();
+          // A photograph stays a JPEG; anything else may be see-through.
+          const picture = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.9));
+          if (!picture) throw new Error('The picture could not be encoded');
+          if (this.disposed) return;
+          await store.saveCopybook(this.artwork, picture);
+          await this.showCopybook(picture);
+          if (this.disposed) return;
+          this.update({ ...this.artwork, copybook: fitCopybook(w, h, this.artwork.widthCM, this.artwork.heightCM) });
+          this.panel = null;
+          this.paper.setPlacingCopybook(true);
+        } catch (e) {
+          console.warn('Copybook not read', e);
+          this.copybookFailed = true;
+        }
+        this.readingCopybook = false;
+        this.hooks.invalidate();
+      })();
+    });
+  }
+
+  private setCopybook(c: Copybook | null) {
+    this.update({ ...this.artwork, copybook: c });
+  }
+
+  private removeCopybook() {
+    this.paper.setPlacingCopybook(false);
+    this.paper.setCopybookImage(null);
+    void store.saveCopybook(this.artwork, null);
+    this.setCopybook(null);
   }
 
   // MARK: The brush under a mouse
@@ -179,11 +250,18 @@ export class DeskScreen {
 
   /** The brush, not the rubber, is in the hand, and the sheet is taking the pen. */
   private get brushInHand() {
-    return !this.session.get().erasing && !this.paper.replaying;
+    return !this.session.get().erasing && !this.paper.replaying && !this.paper.placingCopybook;
   }
 
   /** A mouse writes with the brush drawn under it; a pen is its own tip and wants no cursor. With the rubber, cross hairs. */
   private brushCursor = (e: PointerEvent) => (e.pointerType === 'pen' || this.brushInHand ? 'none' : 'crosshair');
+
+  /** Over the sheet: the brush's cursor, or what a press would do to the copybook being placed. */
+  private sheetCursor = (e: PointerEvent) => {
+    if (!this.paper.placingCopybook) return this.brushCursor(e);
+    const grip = this.paper.copybookGrip({ x: e.clientX, y: e.clientY });
+    return grip === 'turn' ? 'grab' : grip === 'size' ? 'nwse-resize' : 'move';
+  };
 
   /**
    * Draws the brush under a mouse, or takes it away. `press` is how hard it is pushed down when
@@ -254,6 +332,7 @@ export class DeskScreen {
     this.artwork = next;
     if (next.paperID !== prev.paperID) this.paper.setPaper(findPaper(next.paperID));
     if (JSON.stringify(next.guide) !== JSON.stringify(prev.guide)) this.paper.setGuide(next.guide);
+    this.paper.setCopybook(next.copybook ?? null);
     this.markDirty();
   }
 
@@ -307,6 +386,10 @@ export class DeskScreen {
     }
     if (this.panel) {
       this.panel = null;
+      return true;
+    }
+    if (this.paper.placingCopybook) {
+      this.paper.setPlacingCopybook(false);
       return true;
     }
     return false;
@@ -406,10 +489,11 @@ export class DeskScreen {
         ui.rect('rubber', outline.rect, outline.round ? outline.rect.w / 2 : 2, { fill: [1, 1, 1, 0.22], stroke: [0, 0, 0, 0.5], strokeWidth: 1.5 });
         ui.popClip();
       }
+      this.copybookFrame(ui, L);
       ui.region({
         id: 'sheet',
         ...L.area,
-        cursor: this.brushCursor,
+        cursor: this.sheetCursor,
         onDown: (p) => {
           this.paper.onDown(p);
           this.follow(p, p.e.button === 0);
@@ -438,7 +522,45 @@ export class DeskScreen {
     this.buildDock(ui, L, desk, s);
     this.buildHeader(ui, L, desk);
     this.dryNotice(ui, L, look);
+    this.placingBar(ui, L, look);
     this.buildPanels(ui, desk);
+  }
+
+  /** The copybook's outline and handles while it is being placed: corners size it, the knob above turns it. */
+  private copybookFrame(ui: UI, L: DeskLayout) {
+    const f = this.paper.placingCopybook ? this.paper.copybookFrame : null;
+    if (!f) return;
+    const line: [number, number, number, number] = [BLUE[0], BLUE[1], BLUE[2], 0.95];
+    ui.pushClip(L.area);
+    ui.rect('copy.frame', { x: f.cx - f.w / 2, y: f.cy - f.h / 2, w: f.w, h: f.h }, 0, { stroke: line, strokeWidth: 1.5, rotate: f.rotation });
+    // The knob's stem, from the middle of the top edge.
+    const top = { x: (f.corners[0].x + f.corners[1].x) / 2, y: (f.corners[0].y + f.corners[1].y) / 2 };
+    const stem = Math.hypot(f.knob.x - top.x, f.knob.y - top.y);
+    ui.rect('copy.stem', { x: (top.x + f.knob.x) / 2 - 0.75, y: (top.y + f.knob.y) / 2 - stem / 2, w: 1.5, h: stem }, 0, { fill: line, rotate: f.rotation });
+    const dot = (key: string, p: { x: number; y: number }, r: number) =>
+      ui.rect(key, { x: p.x - r, y: p.y - r, w: 2 * r, h: 2 * r }, r, { fill: [1, 1, 1, 1], stroke: line, strokeWidth: 1.5, shadow: { dx: 0, dy: 1, blur: 3, color: [0, 0, 0, 0.25] } });
+    f.corners.forEach((c, i) => dot(`copy.corner.${i}`, c, 6.5));
+    dot('copy.knob', f.knob, 7.5);
+    ui.popClip();
+  }
+
+  /** While the copybook is being placed: what the hand can do, and the way out. */
+  private placingBar(ui: UI, L: DeskLayout, look: Desk['look']) {
+    if (!this.paper.placingCopybook) return;
+    const style = SANS(13);
+    const room = L.area.w - 24;
+    const done = button(ui, 'place.done', 0, 0, '完成', 'primary', look, () => {}, { dry: true });
+    const hints = ['拖动移动 · 拖四角缩放 · 拖上方圆点旋转 · 双指缩放旋转', '拖动移动 · 四角缩放 · 圆点旋转', ''];
+    const label = hints.find((t) => ui.sprites.measure(t, style).width + done + 16 + 12 + 6 <= room) ?? '';
+    const tw = label ? ui.sprites.measure(label, style).width + 12 : 0;
+    const w = 16 + tw + done + 6, h = 52;
+    const x = L.area.x + (L.area.w - w) / 2, y = L.area.y + L.area.h - h - 18;
+    const bg: [number, number, number, number] = look.night ? [0.12, 0.12, 0.13, 0.94] : [1, 1, 1, 0.96];
+    ui.rect('place.bg', { x, y, w, h }, h / 2, { fill: bg, shadow: { dx: 0, dy: 3, blur: 10, color: [0, 0, 0, 0.2] } });
+    // A press on the bar is not one on the sheet under it.
+    ui.region({ id: 'place.bar', x, y, w, h, cursor: 'default', onDown: () => true });
+    if (label) ui.text('place.tx', label, style, x + 16, y + h / 2 - 9, look.night ? [1, 1, 1, 0.9] : [0, 0, 0, 0.8]);
+    button(ui, 'place.done', x + 16 + tw, y + 6, '完成', 'primary', look, () => this.paper.setPlacingCopybook(false));
   }
 
   /** Where the sheet lies (or will lie, before it is loaded). */
@@ -497,6 +619,7 @@ export class DeskScreen {
     btn('h.share', 'share', '分享或保存图片', undefined, { panel: 'share' });
     btn('h.replay', 'replay', '书写回放', () => void this.replay(), { disabled: !this.paper.canReplay });
     btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
+    btn('h.copy', 'copybook', '字帖：铺一张图片照着写', undefined, { panel: 'copybook' });
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
     textField(ui, 'title', {
@@ -807,7 +930,7 @@ export class DeskScreen {
     const close = () => (this.panel = null);
     // Panels opened from a glass button grow out of it (and go back into it); the rest pop up by
     // what opened them.
-    const morphs: Panel[] = ['share', 'desk', 'pen', 'ink'];
+    const morphs: Panel[] = ['share', 'desk', 'pen', 'ink', 'copybook'];
     const pop = (p: Panel, width: number, content: Content, side?: 'left', maxHeight?: number) => {
       const from = morphs.includes(p) ? this.panelFrom.get(p) : undefined;
       const anchor = from?.rect ?? this.anchor;
@@ -834,11 +957,40 @@ export class DeskScreen {
         'sharepanel',
         {
           hasGuides,
-          picture: (maxSide, guides, paper) => this.paper.picture(maxSide, guides, 'image/png', paper),
+          hasCopybook: !!this.artwork.copybook && !this.artwork.copybook.hidden && this.paper.renderer.hasCopybookImage,
+          picture: (maxSide, guides, paper, copybook) => this.paper.picture(maxSide, guides, 'image/png', paper, copybook),
           deliver: (blob) => this.deliver(blob),
         },
         look,
         this.hooks.invalidate,
+      ),
+    );
+    pop(
+      'copybook',
+      340,
+      copybookPanel(
+        ui,
+        'copybookpanel',
+        {
+          copybook: this.paper.renderer.hasCopybookImage ? (this.artwork.copybook ?? null) : null,
+          busy: this.readingCopybook,
+          failed: this.copybookFailed,
+          pick: () => this.pickCopybook(),
+          change: (c) => this.setCopybook(c),
+          place: () => {
+            const c = this.artwork.copybook;
+            if (!c) return;
+            if (c.hidden) this.setCopybook({ ...c, hidden: false });
+            this.panel = null;
+            this.paper.setPlacingCopybook(true);
+          },
+          fit: () => {
+            const c = this.artwork.copybook;
+            if (c) this.setCopybook({ ...c, cx: 0.5, cy: 0.5, rotation: 0, hidden: false, width: Math.min(1, this.artwork.heightCM / this.artwork.widthCM / c.aspect) });
+          },
+          remove: () => this.removeCopybook(),
+        },
+        look,
       ),
     );
     pop('eraser', 340, eraserPanel(ui, 'eraserpanel', this.session, hasGuides, look), 'left');

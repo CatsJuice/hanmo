@@ -174,6 +174,58 @@ struct BrushKind: Identifiable, Codable, Hashable {
     ]
 }
 
+// MARK: - Copybook
+
+/// 字帖: a picture laid on the sheet under the ink, to write over. The picture itself is kept
+/// beside the work; this says where it lies. Keep in step with `Copybook` in packages/core.
+struct Copybook: Codable, Hashable {
+    /// Its centre on the sheet, as fractions of the sheet's width and height.
+    var cx = 0.5
+    var cy = 0.5
+    /// Its width, as a fraction of the sheet's width.
+    var width = 1.0
+    /// The picture's height over its width.
+    var aspect = 1.0
+    /// Radians, clockwise as seen on the sheet.
+    var rotation = 0.0
+    /// 0 = cannot be seen … 1 = covers the paper.
+    var opacity = 0.5
+    var hidden: Bool?
+    /// Changes whenever the picture does, so syncing knows whether to send it.
+    var rev: String?
+
+    static let widthRange = 0.05...8.0
+
+    var isHidden: Bool { hidden ?? false }
+
+    /// The width at which a picture of this shape lies whole on the sheet.
+    static func fittingWidth(aspect: Double, sheetWidthCM: Double, sheetHeightCM: Double) -> Double {
+        min(1, sheetHeightCM / sheetWidthCM / max(aspect, 1e-6))
+    }
+
+    /// A picture of the given pixel size laid whole on the middle of the sheet, as large as fits.
+    static func fit(pixelWidth: Int, pixelHeight: Int, sheetWidthCM: Double, sheetHeightCM: Double) -> Copybook {
+        let aspect = Double(pixelHeight) / Double(max(1, pixelWidth))
+        return Copybook(width: fittingWidth(aspect: aspect, sheetWidthCM: sheetWidthCM, sheetHeightCM: sheetHeightCM),
+                        aspect: aspect, rev: UUID().uuidString)
+    }
+
+    /// Kept where it can still be seen and got hold of.
+    func clamped() -> Copybook {
+        var c = self
+        c.cx = min(1, max(0, cx))
+        c.cy = min(1, max(0, cy))
+        c.width = min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, width))
+        // Within half a turn either way.
+        let turn = 2 * Double.pi
+        c.rotation = (rotation + .pi).truncatingRemainder(dividingBy: turn)
+        if c.rotation < 0 { c.rotation += turn }
+        c.rotation -= .pi
+        c.opacity = min(1, max(0, opacity))
+        return c
+    }
+}
+
 // MARK: - Artwork
 
 struct Artwork: Identifiable, Codable, Hashable {
@@ -197,6 +249,8 @@ struct Artwork: Identifiable, Codable, Hashable {
     var inkRev: String?
     /// How the ink was written is on disk and can be played back from a blank sheet.
     var replayable: Bool?
+    /// 字帖: where the picture to write over lies, if the work has one.
+    var copybook: Copybook?
 
     var paper: PaperKind { PaperKind.find(paperID) }
     var stamp: Date { changedAt ?? updatedAt }

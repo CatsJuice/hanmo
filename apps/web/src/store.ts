@@ -5,7 +5,7 @@ import { firstEngaged } from './embed';
 import { rebuildInk } from './rebuild';
 
 /** Everything a work keeps in the blob store, by key suffix. */
-const BLOBS = ['ink', 'fine', 'strokes', 'thumb'];
+const BLOBS = ['ink', 'fine', 'strokes', 'thumb', 'copybook'];
 
 const DB_NAME = 'hanmo';
 const DB_VERSION = 1;
@@ -319,6 +319,16 @@ export class ArtworkStore {
     } catch {
       return null;
     }
+  }
+
+  /** 字帖: the picture a work is written over, kept as the image file it is; null takes it away. */
+  async saveCopybook(work: Artwork, picture: Blob | null) {
+    if (picture) await this.putBlob(`${work.id}/copybook`, picture);
+    else await request(this.db.transaction('blobs', 'readwrite').objectStore('blobs').delete(`${work.id}/copybook`));
+  }
+
+  async loadCopybook(work: Artwork): Promise<Blob | null> {
+    return (await this.getBlob(`${work.id}/copybook`)) ?? null;
   }
 
   async loadInk(work: Artwork): Promise<Uint16Array | null> {

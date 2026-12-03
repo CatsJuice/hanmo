@@ -7,16 +7,21 @@ struct SharePanel: View {
     let canvas: CanvasController
     let title: String
     let hasGuides: Bool
+    /// A copybook shows on the sheet.
+    var hasCopybook = false
     /// Called with the finished PNG file.
     let onReady: (URL) -> Void
 
     @AppStorage("shareHideGuides") private var hideGuides = false
     @AppStorage("shareHidePaper") private var hidePaper = false
+    @AppStorage("shareHideCopybook") private var hideCopybook = false
     @State private var preview: UIImage?
     @State private var working = false
     @State private var failed = false
 
     private var guides: Bool { hasGuides && !hideGuides }
+    /// The copybook lies on the paper, and goes with it.
+    private var copybook: Bool { hasCopybook && !hideCopybook && !hidePaper }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -40,6 +45,12 @@ struct SharePanel: View {
                 Divider()
                 Toggle("隐藏背景（透明 PNG）", isOn: $hidePaper)
                     .padding(.vertical, 9)
+                if hasCopybook {
+                    Divider()
+                    Toggle("隐藏字帖", isOn: hidePaper ? .constant(true) : $hideCopybook)
+                        .disabled(hidePaper)
+                        .padding(.vertical, 9)
+                }
             }
             .font(.system(size: 15))
             .padding(.horizontal, 14)
@@ -69,22 +80,23 @@ struct SharePanel: View {
         .onAppear(perform: refresh)
         .onChanged(of: hideGuides) { _ in refresh() }
         .onChanged(of: hidePaper) { _ in refresh() }
+        .onChanged(of: hideCopybook) { _ in refresh() }
     }
 
     private func refresh() {
-        preview = canvas.picture(guides: guides, paper: !hidePaper, maxSide: 760)
+        preview = canvas.picture(guides: guides, paper: !hidePaper, copybook: copybook, maxSide: 760)
     }
 
     private func share() {
         failed = false
         working = true
-        let guides = guides, paper = !hidePaper, title = title
+        let guides = guides, paper = !hidePaper, copybook = copybook, title = title
         Task {
             // Let the button show that it is working before the sheet is drawn.
             try? await Task.sleep(for: .milliseconds(30))
             // Drawing the sheet is quick; packing it into a PNG is the slow part and is kept
             // off the main thread.
-            let image = canvas.picture(guides: guides, paper: paper)
+            let image = canvas.picture(guides: guides, paper: paper, copybook: copybook)
             let url = await Task.detached(priority: .userInitiated) { () -> URL? in
                 guard let data = image?.pngData() else { return nil }
                 let name = title.replacingOccurrences(of: "/", with: "-")

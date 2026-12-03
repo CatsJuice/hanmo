@@ -15,7 +15,7 @@ struct DeskView: View {
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk, pen, share, eraser
+        case brush, ink, paper, desk, pen, share, eraser, copybook
         var id: Self { self }
     }
     @State private var panel: Panel?
@@ -71,6 +71,10 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: artwork.title) { _ in markDirty() }
+        .onChanged(of: artwork.copybook) { copybook in
+            canvas.setCopybook(copybook)
+            markDirty()
+        }
         .onChanged(of: rubber) { canvas.setRubber($0) }
         .onChanged(of: session.ink.drying) { _ in canvas.setEvaporation(session.ink.evaporation) }
         .onChanged(of: scenePhase) { phase in
@@ -105,7 +109,8 @@ struct DeskView: View {
             DeskButton(symbol: "square.and.arrow.up", label: "分享或保存图片") { panel = .share }
                 .background(ShareAnchor(anchor: shareAnchor))
                 .popover(isPresented: panelBinding(.share)) {
-                    SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none) { url in
+                    SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none,
+                               hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage) { url in
                         panel = nil
                         shareAnchor.present(url)
                     }
@@ -121,6 +126,25 @@ struct DeskView: View {
                         changeSheet { canvas.clear() }
                     }
                     Button("取消", role: .cancel) {}
+                }
+            DeskButton(symbol: "photo", label: "字帖：铺一张图片照着写") { panel = .copybook }
+                .popover(isPresented: panelBinding(.copybook)) {
+                    CopybookPanel(copybook: $artwork.copybook,
+                                  fittingWidth: { Copybook.fittingWidth(aspect: $0.aspect, sheetWidthCM: artwork.widthCM, sheetHeightCM: artwork.heightCM) },
+                                  onPick: takeCopybook,
+                                  onPlace: {
+                                      artwork.copybook?.hidden = nil
+                                      canvas.setCopybook(artwork.copybook)
+                                      panel = nil
+                                      canvas.setPlacingCopybook(true)
+                                  },
+                                  onRemove: {
+                                      canvas.setPlacingCopybook(false)
+                                      canvas.setCopybookImage(nil)
+                                      store.saveCopybook(nil, for: artwork)
+                                      artwork.copybook = nil
+                                  })
+                    .panelBackground()
                 }
             DeskButton(symbol: "square.stack.3d.down.right", label: "书桌：桌面材质") { panel = .desk }
                 .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
@@ -162,6 +186,63 @@ struct DeskView: View {
             .opacity(sheetHidden ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onCanvasFrame($0) }
             .overlay(alignment: .top) { header }
+            .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar } }
+    }
+
+    /// While the copybook is being placed: what the hand can do, and the way out.
+    private var placingBar: some View {
+        HStack(spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                Text("拖动移动 · 拖四角缩放 · 拖上方圆点旋转 · 双指缩放旋转")
+                Text("拖动移动 · 四角缩放 · 圆点旋转")
+                EmptyView()
+            }
+            .font(.system(size: 13))
+            .lineLimit(1)
+            Button {
+                canvas.setPlacingCopybook(false)
+            } label: {
+                Text("完成")
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .background(Capsule().fill(Color.primary.opacity(0.88)))
+                    .foregroundStyle(Color(.systemBackground))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .frame(height: 52)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 18)
+    }
+
+    /// Takes a picked picture as the work's copybook: upright, no larger than it need be, laid
+    /// whole on the sheet and ready to be placed by hand.
+    private func takeCopybook(_ image: UIImage) {
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let k = min(1, 2400 / max(pixels.width, pixels.height, 1))
+        let size = CGSize(width: max(1, (pixels.width * k).rounded()), height: max(1, (pixels.height * k).rounded()))
+        let opaque = image.cgImage.map { [.none, .noneSkipFirst, .noneSkipLast].contains($0.alphaInfo) } ?? true
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = opaque
+        format.preferredRange = .standard
+        let upright = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        // A photograph stays a JPEG; anything else may be see-through.
+        guard let data = opaque ? upright.jpegData(compressionQuality: 0.9) : upright.pngData() else { return }
+        store.saveCopybook(data, for: artwork)
+        canvas.setCopybookImage(upright)
+        let copybook = Copybook.fit(pixelWidth: Int(size.width), pixelHeight: Int(size.height),
+                                    sheetWidthCM: artwork.widthCM, sheetHeightCM: artwork.heightCM)
+        artwork.copybook = copybook
+        canvas.setCopybook(copybook)
+        panel = nil
+        canvas.setPlacingCopybook(true)
     }
 
     /// A small glass button sitting on the rim of a bowl.
@@ -353,6 +434,9 @@ struct DeskView: View {
         canvas.setEvaporation(session.ink.evaporation)
         canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
                       fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
+        canvas.setCopybook(artwork.copybook)
+        canvas.setCopybookImage(store.loadCopybook(for: artwork))
+        canvas.onCopybook = { artwork.copybook = $0 }
         canvas.onStrokeEnd = { markDirty() }
         if ProcessInfo.processInfo.arguments.contains("-demo") { canvas.view?.runDemo() }
     }

@@ -6,10 +6,12 @@ import {
   DemoPlayer,
   InkPlayer,
   InkRecorder,
+  clampCopybook,
   simulationSize,
   StrokeEngine,
   type BrushSample,
   type BrushState,
+  type Copybook,
   type GuideConfig,
   type InkRecording,
   type PaperKind,
@@ -30,6 +32,33 @@ export interface PaperEvents {
   onWake?: () => void;
   /** The pen is writing with a brush that has no ink left on it. */
   onDry?: () => void;
+  /** The copybook was moved, sized or turned by hand on the sheet. */
+  onCopybook?: (c: Copybook) => void;
+}
+
+/** What a press on the sheet does to the copybook while it is being placed. */
+type Grip = 'move' | 'size' | 'turn';
+
+/** Where the copybook lies on the page (CSS px), for drawing its frame and handles. */
+export interface CopybookFrame {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rotation: number;
+  corners: { x: number; y: number }[];
+  /** The handle that turns it, standing off its top edge. */
+  knob: { x: number; y: number };
+}
+
+const KNOB_OFF = 30;
+/** Within this of a quarter turn, a turn by hand settles on it. */
+const TURN_SNAP = (3 * Math.PI) / 180;
+
+export function snapTurn(angle: number) {
+  const quarter = Math.PI / 2;
+  const near = Math.round(angle / quarter) * quarter;
+  return Math.abs(angle - near) < TURN_SNAP ? near : angle;
 }
 
 /** What the pen rubs out with: a round rubber of a given size on the paper, or whole guide cells. */
@@ -81,6 +110,13 @@ export class PaperScene implements Drawable {
   private rubbedBoxes: Box[] = [];
   /** The pointer over the sheet while the rubber is in the hand, CSS px. */
   private rubberAt: { x: number; y: number } | null = null;
+  /** The copybook is being placed: the pen moves it instead of writing. */
+  private placing = false;
+  /** The pointers holding the copybook, where each last was, and what the first one took hold of. */
+  private holds = new Map<number, { x: number; y: number }>();
+  private grip: Grip = 'move';
+  /** How far it has been turned by hand, before settling on a quarter turn. */
+  private rawTurn = 0;
 
   constructor(
     gl: GL,
@@ -133,6 +169,119 @@ export class PaperScene implements Drawable {
     if (JSON.stringify(guide) === JSON.stringify(this.renderer.guide)) return;
     this.renderer.guide = { ...guide };
     this.changed();
+  }
+
+  // MARK: Copybook
+
+  get copybook() {
+    return this.renderer.copybook;
+  }
+
+  setCopybook(c: Copybook | null) {
+    if (JSON.stringify(c) === JSON.stringify(this.renderer.copybook)) return;
+    this.renderer.copybook = c ? { ...c } : null;
+    if (!c) this.placing = false;
+    this.changed();
+  }
+
+  /** The copybook's picture, premultiplied; null takes it off the sheet. */
+  setCopybookImage(source: TexImageSource | null) {
+    this.renderer.setCopybookImage(source);
+    this.changed();
+  }
+
+  /** While true the pen (finger, mouse) moves the copybook about instead of writing. */
+  get placingCopybook() {
+    return this.placing && !!this.renderer.copybook && this.renderer.hasCopybookImage;
+  }
+
+  setPlacingCopybook(on: boolean) {
+    if (on === this.placing) return;
+    this.placing = on;
+    this.holds.clear();
+    if (on) {
+      if (this.drawingPointer !== null) this.cancelStroke();
+      this.renderer.hover = [0, 0, 0, 0];
+      this.rubberAt = null;
+    }
+    this.changed();
+  }
+
+  get copybookFrame(): CopybookFrame | null {
+    const c = this.renderer.copybook;
+    if (!c || this.renderer.width === 0) return null;
+    const sr = this.sheetRect;
+    const cx = sr.x + c.cx * sr.w, cy = sr.y + c.cy * sr.h;
+    const w = c.width * sr.w, h = w * c.aspect;
+    const cos = Math.cos(c.rotation), sin = Math.sin(c.rotation);
+    const at = (x: number, y: number) => ({ x: cx + x * cos - y * sin, y: cy + x * sin + y * cos });
+    return { cx, cy, w, h, rotation: c.rotation, corners: [at(-w / 2, -h / 2), at(w / 2, -h / 2), at(w / 2, h / 2), at(-w / 2, h / 2)], knob: at(0, -h / 2 - KNOB_OFF) };
+  }
+
+  /** What a press at `p` would take hold of. */
+  copybookGrip(p: { x: number; y: number }, touch = false): Grip {
+    const f = this.copybookFrame;
+    if (!f) return 'move';
+    const reach = touch ? 30 : 16;
+    if (Math.hypot(p.x - f.knob.x, p.y - f.knob.y) <= reach) return 'turn';
+    if (f.corners.some((c) => Math.hypot(p.x - c.x, p.y - c.y) <= reach)) return 'size';
+    return 'move';
+  }
+
+  private placeDown(p: PEvent) {
+    const c = this.renderer.copybook;
+    if (!c) return;
+    if (this.holds.size === 0) {
+      this.grip = this.copybookGrip(p, p.e.pointerType === 'touch');
+      this.rawTurn = c.rotation;
+    }
+    if (this.holds.size < 2) this.holds.set(p.e.pointerId, { x: p.x, y: p.y });
+  }
+
+  private placeMove(p: PEvent) {
+    const prev = this.holds.get(p.e.pointerId);
+    const c = this.renderer.copybook;
+    const f = this.copybookFrame;
+    if (!prev || !c || !f) return;
+    const sr = this.sheetRect;
+    const next = { x: p.x, y: p.y };
+    let cx = f.cx, cy = f.cy, width = c.width, rotation = c.rotation;
+    if (this.holds.size === 2) {
+      // Two fingers: it follows them, growing and turning as they part and turn.
+      const other = [...this.holds.entries()].find(([id]) => id !== p.e.pointerId)![1];
+      const m0 = { x: (prev.x + other.x) / 2, y: (prev.y + other.y) / 2 }, m1 = { x: (next.x + other.x) / 2, y: (next.y + other.y) / 2 };
+      const d0 = Math.hypot(prev.x - other.x, prev.y - other.y), d1 = Math.hypot(next.x - other.x, next.y - other.y);
+      const k = d0 > 1 ? d1 / d0 : 1;
+      const turn = d0 > 1 && d1 > 1 ? Math.atan2(next.y - other.y, next.x - other.x) - Math.atan2(prev.y - other.y, prev.x - other.x) : 0;
+      const cos = Math.cos(turn), sin = Math.sin(turn);
+      const rx = (cx - m0.x) * k, ry = (cy - m0.y) * k;
+      cx = m1.x + rx * cos - ry * sin;
+      cy = m1.y + rx * sin + ry * cos;
+      width *= k;
+      this.rawTurn += turn;
+      rotation = this.rawTurn;
+    } else if (this.grip === 'size') {
+      const d0 = Math.hypot(prev.x - cx, prev.y - cy);
+      if (d0 > 4) width *= Math.hypot(next.x - cx, next.y - cy) / d0;
+    } else if (this.grip === 'turn') {
+      this.rawTurn += Math.atan2(next.y - cy, next.x - cx) - Math.atan2(prev.y - cy, prev.x - cx);
+      rotation = snapTurn(this.rawTurn);
+    } else {
+      cx += next.x - prev.x;
+      cy += next.y - prev.y;
+    }
+    this.holds.set(p.e.pointerId, next);
+    const placed = clampCopybook({ ...c, cx: (cx - sr.x) / sr.w, cy: (cy - sr.y) / sr.h, width, rotation });
+    this.renderer.copybook = placed;
+    this.events.onCopybook?.(placed);
+    this.changed();
+  }
+
+  private placeUp(p: PEvent) {
+    if (!this.holds.delete(p.e.pointerId)) return;
+    // What is left of a pinch goes on as a plain drag.
+    this.grip = 'move';
+    this.rawTurn = this.renderer.copybook?.rotation ?? 0;
   }
 
   setEvaporation(v: number) {
@@ -299,7 +448,7 @@ export class PaperScene implements Drawable {
    * px. Null while it is off the paper.
    */
   get brushPose(): { press: number; root: { x: number; y: number }; tip: { x: number; y: number }; width: number } | null {
-    const pose = this.rubber || this.player ? null : this.engine.pose;
+    const pose = this.rubber || this.player || this.placingCopybook ? null : this.engine.pose;
     const r = this.renderer;
     if (!pose || r.width === 0) return null;
     const sr = this.sheetRect;
@@ -324,8 +473,8 @@ export class PaperScene implements Drawable {
   }
 
   /** The sheet as a picture, at most `maxSide` on its long side. */
-  async picture(maxSide = 6000, guides = true, type = 'image/png', paper = true): Promise<Blob | null> {
-    const img = await this.renderer.imageLater(maxSide, guides, !paper);
+  async picture(maxSide = 6000, guides = true, type = 'image/png', paper = true, copybook = true): Promise<Blob | null> {
+    const img = await this.renderer.imageLater(maxSide, guides, !paper, copybook);
     if (!img) return null;
     const c = document.createElement('canvas');
     c.width = img.width;
@@ -436,7 +585,7 @@ export class PaperScene implements Drawable {
   }
 
   onHover = (p: PEvent | null) => {
-    if (this.player) return;
+    if (this.player || this.placingCopybook) return;
     if (this.rubber) {
       this.rubberAt = p && p.e.pointerType !== 'touch' ? { x: p.x, y: p.y } : this.drawingPointer !== null ? this.rubberAt : null;
       this.events.onWake?.();
@@ -453,7 +602,7 @@ export class PaperScene implements Drawable {
     const e = p.e;
     const r = this.renderer;
     if (r.width === 0) return;
-    if (e.pointerType === 'touch') {
+    if (e.pointerType === 'touch' && !this.placingCopybook) {
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this.touches.size === 2) {
         // A second finger: this is a pinch, not a stroke.
@@ -469,6 +618,10 @@ export class PaperScene implements Drawable {
       return;
     }
     if (this.drawingPointer !== null || this.player) return;
+    if (this.placingCopybook) {
+      this.placeDown(p);
+      return;
+    }
     if (e.pointerType === 'pen') this.pencilSeen = true;
     this.drawingPointer = e.pointerId;
     r.hover[3] = 0;
@@ -503,6 +656,10 @@ export class PaperScene implements Drawable {
 
   onMove = (p: PEvent) => {
     const e = p.e;
+    if (this.holds.has(e.pointerId)) {
+      this.placeMove(p);
+      return;
+    }
     if (this.touches.has(e.pointerId)) {
       const prev = this.touches.get(e.pointerId)!;
       const q = { x: e.clientX, y: e.clientY };
@@ -544,6 +701,7 @@ export class PaperScene implements Drawable {
 
   onUp = (p: PEvent) => {
     const e = p.e;
+    this.placeUp(p);
     if (this.touches.delete(e.pointerId)) {
       if (this.touches.size < 2 && this.pinch) {
         this.pinch = null;
@@ -579,6 +737,7 @@ export class PaperScene implements Drawable {
 
   onCancel = (p: PEvent) => {
     const e = p.e;
+    this.placeUp(p);
     this.touches.delete(e.pointerId);
     if (this.touches.size < 2) this.pinch = null;
     if (this.drawingPointer === e.pointerId) this.cancelStroke();

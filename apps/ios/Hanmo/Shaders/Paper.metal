@@ -342,6 +342,8 @@ struct CompU {
     float4 guideColor; // rgb, alpha
     float4 hover;      // uv.xy, height 0…1, strength
     float4 misc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
+    float4 copy;       // 字帖: centre uv.xy, size.xy in sheet widths
+    float4 copy2;      // cos, sin of its turn, opacity (0 = none)
 };
 
 static float lineMask(float dist, float halfWidth) {
@@ -354,7 +356,9 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
                                texture2d<float> paper [[texture(2)]],
                                texture2d<float> fineT [[texture(3)]],
                                texture2d<float> strokeT [[texture(4)]],
+                               texture2d<float> copyT [[texture(5)]],
                                sampler smp [[sampler(0)]],
+                               sampler mipSmp [[sampler(1)]],
                                constant CompU &u [[buffer(0)]]) {
     float2 fp = in.pos.xy;
     float2 uv = (fp - u.rect.xy) / u.rect.zw;
@@ -383,6 +387,17 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     if (!bare) {
         col *= 1.0 - u.tint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
         col = mix(col, float3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * u.misc.x);
+    }
+
+    // The copybook (premultiplied) lies on the paper, under the guides and the ink.
+    if (u.copy2.z > 0.0 && !bare) {
+        float2 p = (uv - u.copy.xy) * float2(1.0, 1.0 / u.misc.z);
+        float2 q = float2(p.x * u.copy2.x + p.y * u.copy2.y, p.y * u.copy2.x - p.x * u.copy2.y) / u.copy.zw + 0.5;
+        // Its edge, a pixel soft.
+        float2 e = min(q, 1.0 - q) / max(fwidth(q), float2(1e-6));
+        float k = saturate(min(e.x, e.y) + 0.5) * u.copy2.z;
+        float4 c = copyT.sample(mipSmp, q);
+        col = col * (1.0 - c.a * k) + c.rgb * k;
     }
 
     // Printed guides sit under the ink.

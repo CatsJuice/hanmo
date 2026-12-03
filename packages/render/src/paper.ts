@@ -1,6 +1,6 @@
 // WebGL2 port of apps/ios/Hanmo/Ink/PaperRenderer.swift: owns the ink/water textures of one
 // sheet and runs the simulation on them.
-import { guideIndex, PAPERS, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
+import { guideIndex, PAPERS, type Copybook, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
 import { copyRect, drawFullscreen, floatsToHalves, formats, FULLSCREEN_VS, Pair, Program, Target, type GL } from './gl';
 import * as S from './shaders/paper';
 
@@ -105,6 +105,9 @@ export class PaperRenderer {
   retiredRects: Box[] = [];
   /** Upper bound on the detail layer, in pixels. */
   fineBudget = 12_000_000;
+  /** 字帖: where the picture to write over lies. Shown once its picture is set too. */
+  copybook: Copybook | null = null;
+  private copyTex: WebGLTexture | null = null;
 
   constructor(readonly gl: GL) {
     this.fmt = formats(gl);
@@ -256,6 +259,28 @@ export class PaperRenderer {
     gl.bindVertexArray(this.emptyVAO);
     this.gen.use().f4('uA', [seed, this.paper.fiber, 3.0, this.paper.flecks]);
     drawFullscreen(gl);
+  }
+
+  /** The copybook's picture (premultiplied, top row first), or null to take it away. It outlives the sheet. */
+  setCopybookImage(source: TexImageSource | null) {
+    const gl = this.gl;
+    if (this.copyTex) gl.deleteTexture(this.copyTex);
+    this.copyTex = null;
+    if (!source) return;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    // Shown far smaller than it is stored, more often than not.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.copyTex = tex;
+  }
+
+  get hasCopybookImage() {
+    return !!this.copyTex;
   }
 
   // MARK: Undo
@@ -656,10 +681,11 @@ export class PaperRenderer {
    * Draws the sheet into the bound framebuffer, whose height is `viewH`. `rect` is the sheet in
    * that framebuffer's pixels with y running down; `scissors` (same space) limit what is redrawn.
    */
-  composite(rect: [number, number, number, number], viewW: number, viewH: number, shadow: boolean, guides = true, scissors?: Box[], bare = false) {
+  composite(rect: [number, number, number, number], viewW: number, viewH: number, shadow: boolean, guides = true, scissors?: Box[], bare = false, copybook = true) {
     const gl = this.gl;
     if (!this.paperTex || !this.fine || !this.fineStroke) return;
     const p = this.paper;
+    const cb = copybook && this.copyTex && this.copybook && !this.copybook.hidden ? this.copybook : null;
     const gold = p.flecks > 0;
     gl.viewport(0, 0, viewW, viewH);
     // Premultiplied over what is there: outside the sheet only its shadow shows.
@@ -679,7 +705,10 @@ export class PaperRenderer {
       .tex('uDry', 1, this.dry[this.cur].tex)
       .tex('uPaperT', 2, this.paperTex.tex)
       .tex('uFine', 3, this.fine.tex)
-      .tex('uStroke', 4, this.fineStroke.tex);
+      .tex('uStroke', 4, this.fineStroke.tex)
+      .tex('uCopyT', 5, cb ? this.copyTex! : this.paperTex.tex)
+      .f4('uCopy', cb ? [cb.cx, cb.cy, cb.width, cb.width * cb.aspect] : [0, 0, 1, 1])
+      .f4('uCopy2', cb ? [Math.cos(cb.rotation), Math.sin(cb.rotation), cb.opacity, 0] : [1, 0, 0, 0]);
     if (scissors) {
       gl.enable(gl.SCISSOR_TEST);
       for (const s of scissors) {
@@ -822,8 +851,8 @@ export class PaperRenderer {
    * Renders the sheet (paper, guides and ink) to RGBA pixels, top row first. `bare` leaves the
    * paper out: ink (and guides, if asked for) on a transparent ground.
    */
-  image(maxSide: number, guides = true, bare = false): ImageData | null {
-    const drawn = this.drawImage(maxSide, guides, bare);
+  image(maxSide: number, guides = true, bare = false, copybook = true): ImageData | null {
+    const drawn = this.drawImage(maxSide, guides, bare, copybook);
     if (!drawn) return null;
     const { target, w, h } = drawn;
     const gl = this.gl;
@@ -835,8 +864,8 @@ export class PaperRenderer {
   }
 
   /** `image`, without holding the page up while the GPU gets to it: the sheet as it is at the call. */
-  imageLater(maxSide: number, guides = true, bare = false): Promise<ImageData> | null {
-    const drawn = this.drawImage(maxSide, guides, bare);
+  imageLater(maxSide: number, guides = true, bare = false, copybook = true): Promise<ImageData> | null {
+    const drawn = this.drawImage(maxSide, guides, bare, copybook);
     if (!drawn) return null;
     const { target, w, h } = drawn;
     const px = new Uint8ClampedArray(w * h * 4);
@@ -847,7 +876,7 @@ export class PaperRenderer {
     });
   }
 
-  private drawImage(maxSide: number, guides: boolean, bare: boolean) {
+  private drawImage(maxSide: number, guides: boolean, bare: boolean, copybook: boolean) {
     if (this.wet.length === 0) return null;
     const gl = this.gl;
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
@@ -857,7 +886,7 @@ export class PaperRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     const savedHover = this.hover;
     this.hover = [0, 0, 0, 0];
-    this.composite([0, 0, w, h], w, h, false, guides, undefined, bare);
+    this.composite([0, 0, w, h], w, h, false, guides, undefined, bare, copybook);
     this.hover = savedHover;
     return { target, w, h };
   }
@@ -885,5 +914,6 @@ export class PaperRenderer {
 
   dispose() {
     this.disposeSheet();
+    this.setCopybookImage(null);
   }
 }
