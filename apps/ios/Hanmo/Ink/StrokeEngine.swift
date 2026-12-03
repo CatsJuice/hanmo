@@ -36,6 +36,8 @@ final class StrokeEngine {
     private var tip = SIMD2<Float>()
     private var width: Float = 1
     private var press: Float = 0
+    /// 0…1: how far a hand with no force sensor has sunk the brush in by lingering (顿笔).
+    private var dwell: Float = 0
     private var axis = SIMD2<Float>(0, -1)
     private var travel = SIMD2<Float>(0, 1)
     private var speed: Float = 0
@@ -46,6 +48,16 @@ final class StrokeEngine {
     private(set) var seed: Float = 0
     private var isPencil = false
     private var lastSample: BrushSample?
+
+    /// The speed the hand had a moment ago: what carries the brush on as it lifts.
+    private var momentum: Float = 0
+    /// Seconds the momentum of a hand with no force sensor lasts once it slows down…
+    private static let liftTime: Float = 0.12
+    /// …and how much longer in the strokes that are flicked off the paper: 撇, 提 and 钩.
+    private static let flickTime: Float = 0.16
+    /// Where the hairs come to rest from the root when nothing tells how the brush is held: up
+    /// and to the left, as in a right hand.
+    private static let lean = SIMD2<Float>(-0.62, -0.78)
 
     init(brush: BrushState) {
         self.brush = brush
@@ -74,10 +86,22 @@ final class StrokeEngine {
             let gain = 0.6 + 1.3 * k + 0.25 * softness
             return min(1, pow(max(0, s.force) * gain, 1.9 - 0.7 * k))
         }
-        // No force sensor: slower movement presses harder, and the stroke eases in.
-        let ease = min(1, Float(s.time - startTime) / 0.14)
-        let p = 0.62 - 0.42 * min(1, speed / (pxPerCM * 45))
-        return max(0.1, p) * (0.25 + 0.75 * ease)
+        // No force sensor: slower movement presses harder. The brush comes down as it sets off,
+        // so a stroke begins at a point (露锋), or settles where it stands if the hand waits.
+        let ease = min(1, max(Float(s.time - startTime) / 0.3, distance / (0.35 * maxWidth)))
+        let p = max(0.1, 0.56 - 0.3 * min(1, speed / (pxPerCM * 45)))
+        // Holding the brush where it is presses it in, up to the full width.
+        return (p + (1 - p) * dwell) * (0.12 + 0.88 * ease)
+    }
+
+    /// Without a force sensor, staying put is the only way to press: the brush sinks in while it
+    /// is held still, keeps its weight through a slow drag, and rises again as the hand speeds up.
+    private func settle(_ dt: Float) {
+        if isPencil { return }
+        let cm = speed / pxPerCM
+        let still = 1 - min(1, cm / 2)
+        let hurry = min(1, max(0, (cm - 5) / 25))
+        dwell = min(1, max(0, dwell + dt * (still / 0.9 - hurry / 0.3)))
     }
 
     /// How far the Pencil is laid over: 0 at a normal writing angle, 1 when nearly flat.
@@ -104,6 +128,8 @@ final class StrokeEngine {
         startTime = s.time
         speed = 0
         distance = 0
+        dwell = 0
+        momentum = 0
         seed = fixedSeed ?? Float.random(in: 0...1)
         press = targetPress(s) * 0.5
         width = footprintWidth(press: press, tilt: tilt(s))
@@ -125,6 +151,7 @@ final class StrokeEngine {
         let tau = 0.004 + 0.03 * Float(paper.friction) * (0.5 + softness)
         let newRoot = root + (aim - root) * (1 - exp(-dt / tau))
 
+        settle(dt)
         press += (targetPress(s) - press) * (1 - exp(-dt / 0.028))
         let tiltAmount = tilt(s)
         let newWidth = footprintWidth(press: press, tilt: tiltAmount)
@@ -139,6 +166,11 @@ final class StrokeEngine {
         if tiltAmount > 0.01, simd_length(s.azimuth) > 0.1 {
             let rest = newRoot - simd_normalize(s.azimuth) * leash
             newTip += (rest - newTip) * tiltAmount * (1 - exp(-dt / 0.05))
+        }
+        if !isPencil {
+            // No telling how the brush is held: the hairs drift to where a right hand rests them,
+            // which cuts the head of a stroke at a slant and turns its end over when the hand pauses.
+            newTip += (newRoot + Self.lean * leash * 0.9 - newTip) * 0.35 * (1 - exp(-dt / 0.05))
         }
 
         let seg = newRoot - root
@@ -168,6 +200,46 @@ final class StrokeEngine {
             // Pressing down in place (顿笔) spreads the hairs over fresh paper.
             deposit(root: root, tip: tip, width: width, stepLength: 0)
         }
+        momentum = max(speed, momentum * exp(-dt / (Self.liftTime + Self.flickTime * flick)))
+    }
+
+    /// 0…1: how much the stroke is one that ends in a flick, those that leave to the left or upwards.
+    private var flick: Float {
+        let f = min(1, max(0, (max(-travel.x, -travel.y) - 0.2) / 0.4))
+        return f * f * (3 - 2 * f)
+    }
+
+    /// A Pencil says when it is lifting by its force; a finger does not. So the brush is taken to
+    /// leave the paper as the hand was moving: it runs on from where the hairs had got to, through
+    /// where the hand left and as far again as its momentum carries, thinning to a point (出锋).
+    /// A hand that stopped first has no momentum, and leaves a full end.
+    private func flickOff(to end: SIMD2<Float>) {
+        let w = width
+        let gap = simd_distance(end, root)
+        let carry = min(1.6 * w, momentum * 0.035 * (1 + 1.8 * flick))
+        let span = gap + carry
+        guard span >= 1 else { return }
+        // The hairs run behind the hand: first to where it left, then straight on.
+        let along = gap > 0.3 * w ? (end - root) / gap : travel
+        // A brush lifted nearly where it stood leaves its whole footprint.
+        let sharp = min(1, span / (0.5 * w))
+        let count = max(2, Int((span / max(0.75, w * 0.07)).rounded(.up)))
+        let stepLength = span / Float(count)
+        var r = root
+        var tp = tip
+        for i in 1...count {
+            let f = 1 - sharp * (1 - max(0.07, pow(1 - Float(i) / Float(count), 1.15)))
+            let wi = w * f
+            r += along * stepLength
+            let back = tp - r
+            let backLength = simd_length(back)
+            let leash = wi * 0.85
+            if backLength > leash { tp = r + back / backLength * leash }
+            distance += stepLength
+            deposit(root: r, tip: tp, width: wi, stepLength: stepLength)
+        }
+        root = r
+        tip = tp
     }
 
     /// Called every frame while the brush rests on the sheet: ink keeps seeping out of a loaded
@@ -200,22 +272,7 @@ final class StrokeEngine {
                 move(held)
             }
         }
-        // A finger cannot ease off pressure, so finish the stroke with a short taper.
-        if !isPencil, speed > pxPerCM * 2 {
-            var w = width
-            var r = root
-            var tp = tip
-            for _ in 0..<8 {
-                let stepLength = w * 0.14
-                r += travel * stepLength
-                w *= 0.74
-                let back = tp - r
-                let leash = w * 0.85
-                if simd_length(back) > leash { tp = r + simd_normalize(back) * leash }
-                distance += stepLength
-                deposit(root: r, tip: tp, width: w, stepLength: stepLength)
-            }
-        }
+        if let held = lastSample, !isPencil { flickOff(to: held.position) }
         isActive = false
     }
 

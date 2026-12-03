@@ -57,6 +57,16 @@ export interface StampBatch {
   max: Vec2;
 }
 
+/** Seconds the momentum of a hand with no force sensor lasts once it slows down… */
+const LIFT_TIME = 0.12;
+/** …and how much longer in the strokes that are flicked off the paper: 撇, 提 and 钩. */
+const FLICK_TIME = 0.16;
+/**
+ * Where the hairs come to rest from the root when nothing tells how the brush is held: up and to
+ * the left, as in a right hand.
+ */
+const LEAN: Vec2 = [-0.62, -0.78];
+
 const len = (x: number, y: number) => Math.hypot(x, y);
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
@@ -75,8 +85,9 @@ export class StrokeEngine {
   private tip: Vec2 = [0, 0];
   private width = 1;
   private press = 0;
+  /** 0…1: how far a hand with no force sensor has sunk the brush in by lingering (顿笔). */
+  private dwell = 0;
   private axis: Vec2 = [0, -1];
-  private travel: Vec2 = [0, 1];
   private speed = 0;
   private lastTime = 0;
   private startTime = 0;
@@ -85,6 +96,9 @@ export class StrokeEngine {
   private isPencil = false;
   private lastSample: BrushSample | null = null;
   private scratch = new Float32Array(STAMP_FLOATS);
+  /** The speed the hand had a moment ago: what carries the brush on as it lifts. */
+  private momentum = 0;
+  private heading: Vec2 = [0, 1];
 
   constructor(readonly brush: BrushState) {}
 
@@ -123,10 +137,24 @@ export class StrokeEngine {
       const gain = 0.6 + 1.3 * k + 0.25 * this.softness;
       return Math.min(1, Math.pow(Math.max(0, s.force) * gain, 1.9 - 0.7 * k));
     }
-    // No force sensor: slower movement presses harder, and the stroke eases in.
-    const ease = Math.min(1, (s.time - this.startTime) / 0.14);
-    const p = 0.62 - 0.42 * Math.min(1, this.speed / (this.pxPerCM * 45));
-    return Math.max(0.1, p) * (0.25 + 0.75 * ease);
+    // No force sensor: slower movement presses harder. The brush comes down as it sets off, so
+    // a stroke begins at a point (露锋), or settles where it stands if the hand waits.
+    const ease = Math.min(1, Math.max((s.time - this.startTime) / 0.3, this.distance / (0.35 * this.maxWidth)));
+    const p = Math.max(0.1, 0.56 - 0.3 * Math.min(1, this.speed / (this.pxPerCM * 45)));
+    // Holding the brush where it is presses it in, up to the full width.
+    return (p + (1 - p) * this.dwell) * (0.12 + 0.88 * ease);
+  }
+
+  /**
+   * Without a force sensor, staying put is the only way to press: the brush sinks in while it
+   * is held still, keeps its weight through a slow drag, and rises again as the hand speeds up.
+   */
+  private settle(dt: number) {
+    if (this.isPencil) return;
+    const cm = this.speed / this.pxPerCM;
+    const still = 1 - Math.min(1, cm / 2);
+    const hurry = clamp((cm - 5) / 25, 0, 1);
+    this.dwell = clamp(this.dwell + dt * (still / 0.9 - hurry / 0.3), 0, 1);
   }
 
   /** How far the pen is laid over: 0 at a normal writing angle, 1 when nearly flat. */
@@ -168,6 +196,8 @@ export class StrokeEngine {
     this.startTime = s.time;
     this.speed = 0;
     this.distance = 0;
+    this.dwell = 0;
+    this.momentum = 0;
     this._seed = seed ?? Math.random();
     this.press = this.targetPress(s) * 0.5;
     this.width = this.footprintWidth(this.press, this.tilt(s));
@@ -195,6 +225,7 @@ export class StrokeEngine {
     const kr = 1 - Math.exp(-dt / tau);
     const newRoot: Vec2 = [this.root[0] + (this.aim[0] - this.root[0]) * kr, this.root[1] + (this.aim[1] - this.root[1]) * kr];
 
+    this.settle(dt);
     this.press += (this.targetPress(s) - this.press) * (1 - Math.exp(-dt / 0.028));
     const tiltAmount = this.tilt(s);
     const newWidth = this.footprintWidth(this.press, tiltAmount);
@@ -212,11 +243,17 @@ export class StrokeEngine {
       const k = tiltAmount * (1 - Math.exp(-dt / 0.05));
       newTip = [newTip[0] + (rest[0] - newTip[0]) * k, newTip[1] + (rest[1] - newTip[1]) * k];
     }
+    if (!this.isPencil) {
+      // No telling how the brush is held: the hairs drift to where a right hand rests them, which
+      // cuts the head of a stroke at a slant and turns its end over when the hand pauses.
+      const k = 0.35 * (1 - Math.exp(-dt / 0.05));
+      newTip = [newTip[0] + (newRoot[0] + LEAN[0] * leash * 0.9 - newTip[0]) * k, newTip[1] + (newRoot[1] + LEAN[1] * leash * 0.9 - newTip[1]) * k];
+    }
 
     const sx = newRoot[0] - this.root[0], sy = newRoot[1] - this.root[1];
     const segLength = len(sx, sy);
     if (segLength > 0.25) {
-      this.travel = [sx / segLength, sy / segLength];
+      this.heading = [sx / segLength, sy / segLength];
       this.speed += (segLength / dt - this.speed) * 0.35;
       const spacing = Math.max(0.75, Math.min(this.width, newWidth) * 0.09);
       const count = Math.max(1, Math.ceil(segLength / spacing));
@@ -240,6 +277,51 @@ export class StrokeEngine {
       // Pressing down in place (顿笔) spreads the hairs over fresh paper.
       this.deposit(this.root, this.tip, this.width, 0);
     }
+    const last = LIFT_TIME + FLICK_TIME * this.flick;
+    this.momentum = Math.max(this.speed, this.momentum * Math.exp(-dt / last));
+  }
+
+  /** 0…1: how much the stroke is one that ends in a flick, those that leave to the left or upwards. */
+  private get flick() {
+    const f = clamp((Math.max(-this.heading[0], -this.heading[1]) - 0.2) / 0.4, 0, 1);
+    return f * f * (3 - 2 * f);
+  }
+
+  /**
+   * A pen says when it is lifting by its force; a finger or a mouse does not. So the brush is
+   * taken to leave the paper as the hand was moving: it runs on from where the hairs had got to,
+   * through where the hand left and as far again as its momentum carries, thinning to a point
+   * (出锋). A hand that stopped first has no momentum, and leaves a full end.
+   */
+  private flickOff(to: Vec2) {
+    const w = this.width;
+    const gx = to[0] - this.root[0], gy = to[1] - this.root[1];
+    const gap = len(gx, gy);
+    const carry = Math.min(1.6 * w, this.momentum * 0.035 * (1 + 1.8 * this.flick));
+    const span = gap + carry;
+    if (span < 1) return;
+    // The hairs run behind the hand: first to where it left, then straight on.
+    const along: Vec2 = gap > 0.3 * w ? [gx / gap, gy / gap] : this.heading;
+    // A brush lifted nearly where it stood leaves its whole footprint.
+    const sharp = Math.min(1, span / (0.5 * w));
+    const count = Math.max(2, Math.ceil(span / Math.max(0.75, w * 0.07)));
+    const stepLength = span / count;
+    const r: Vec2 = [...this.root];
+    let tp: Vec2 = [...this.tip];
+    for (let i = 1; i <= count; i++) {
+      const f = 1 - sharp * (1 - Math.max(0.07, Math.pow(1 - i / count, 1.15)));
+      const wi = w * f;
+      r[0] += along[0] * stepLength;
+      r[1] += along[1] * stepLength;
+      const bx = tp[0] - r[0], by = tp[1] - r[1];
+      const bl = len(bx, by);
+      const leash = wi * 0.85;
+      if (bl > leash) tp = [r[0] + (bx / bl) * leash, r[1] + (by / bl) * leash];
+      this.distance += stepLength;
+      this.deposit([...r], tp, wi, stepLength);
+    }
+    this.root = r;
+    this.tip = tp;
   }
 
   /**
@@ -275,24 +357,7 @@ export class StrokeEngine {
         this.move(h);
       }
     }
-    // A finger cannot ease off pressure, so finish the stroke with a short taper.
-    if (!this.isPencil && this.speed > this.pxPerCM * 2) {
-      let w = this.width;
-      const r: Vec2 = [...this.root];
-      let tp: Vec2 = [...this.tip];
-      for (let i = 0; i < 8; i++) {
-        const stepLength = w * 0.14;
-        r[0] += this.travel[0] * stepLength;
-        r[1] += this.travel[1] * stepLength;
-        w *= 0.74;
-        const bx = tp[0] - r[0], by = tp[1] - r[1];
-        const bl = len(bx, by);
-        const leash = w * 0.85;
-        if (bl > leash) tp = [r[0] + (bx / bl) * leash, r[1] + (by / bl) * leash];
-        this.distance += stepLength;
-        this.deposit([...r], tp, w, stepLength);
-      }
-    }
+    if (held && !this.isPencil) this.flickOff(held.position);
     this.isActive = false;
   }
 

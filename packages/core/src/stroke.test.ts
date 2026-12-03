@@ -38,6 +38,80 @@ describe('StrokeEngine', () => {
   });
 });
 
+describe('StrokeEngine without a force sensor', () => {
+  const touch = (x: number, time: number): BrushSample => ({ position: [x, 100], force: 0, altitude: Math.PI / 2, azimuth: [0, 0], time, isPencil: false });
+  const start = () => {
+    const brush = new BrushState();
+    brush.load = 0.7;
+    const engine = new StrokeEngine(brush);
+    engine.begin(touch(100, 0));
+    return engine;
+  };
+
+  it('presses the brush in while it is held still', () => {
+    const engine = start();
+    let t = 0;
+    for (let i = 0; i < 18; i++) engine.tick(1 / 60, (t += 1 / 60));
+    const early = engine.pose!;
+    for (let i = 0; i < 90; i++) engine.tick(1 / 60, (t += 1 / 60));
+    const late = engine.pose!;
+    expect(early.press).toBeLessThan(0.75);
+    expect(late.press).toBeGreaterThan(0.95);
+    expect(late.width).toBeGreaterThan(early.width * 1.3);
+  });
+
+  it('keeps the weight through a slow drag and loses it to a fast one', () => {
+    const run = (cmPerSecond: number) => {
+      const engine = start();
+      let t = 0;
+      for (let i = 0; i < 120; i++) engine.tick(1 / 60, (t += 1 / 60));
+      let x = 100;
+      for (let i = 0; i < 60; i++) engine.move(touch((x += (cmPerSecond * engine.pxPerCM) / 120), (t += 1 / 120)));
+      return engine.pose!.press;
+    };
+    expect(run(3)).toBeGreaterThan(0.9);
+    expect(run(40)).toBeLessThan(0.45);
+  });
+});
+
+describe('StrokeEngine lifting off without a force sensor', () => {
+  const touch = (x: number, time: number): BrushSample => ({ position: [x, 100], force: 0, altitude: Math.PI / 2, azimuth: [0, 0], time, isPencil: false });
+  /** Writes a line to the right at 15 cm/s, waits `hold` seconds, lifts, and returns the widths laid along it. */
+  const widths = (hold: number) => {
+    const brush = new BrushState();
+    brush.load = 0.7;
+    const engine = new StrokeEngine(brush);
+    engine.begin(touch(100, 0));
+    let t = 0;
+    let x = 100;
+    for (let i = 0; i < 60; i++) engine.move(touch((x += (15 * engine.pxPerCM) / 120), (t += 1 / 120)));
+    for (let held = 0; held < hold; held += 1 / 60) engine.tick(1 / 60, (t += 1 / 60));
+    engine.end();
+    const { contact } = engine.takeStamps();
+    const out: { x: number; w: number }[] = [];
+    for (let i = 0; i < contact.count; i++) out.push({ x: contact.data[i * STAMP_FLOATS + 2], w: contact.data[i * STAMP_FLOATS + 5] * 2 });
+    return out.sort((a, b) => a.x - b.x);
+  };
+  const body = (w: { w: number }[]) => w[Math.floor(w.length / 2)].w;
+
+  it('begins at a point', () => {
+    const w = widths(0);
+    expect(w[0].w).toBeLessThan(body(w) * 0.3);
+  });
+
+  it('thins to a point when the brush leaves in motion', () => {
+    const w = widths(0);
+    expect(w[w.length - 1].w).toBeLessThan(body(w) * 0.2);
+    // …and ends where the hand left.
+    expect(w[w.length - 1].x).toBeGreaterThan(100 + 0.5 * 15 * 36 - 3);
+  });
+
+  it('leaves a full end when the hand stops first', () => {
+    const w = widths(0.4);
+    expect(w[w.length - 1].w).toBeGreaterThan(body(w) * 0.9);
+  });
+});
+
 describe('BrushState', () => {
   it('dips up to full and scrapes back to the floor', () => {
     const b = new BrushState();
