@@ -22,6 +22,8 @@ final class CanvasController: ObservableObject {
     func redo() { view?.redo() }
     func clear() { view?.clearSheet() }
     func resetZoom() { view?.resetZoom(animated: true) }
+    /// Draws the whole sheet again, e.g. after it was hidden.
+    func redraw() { view?.redraw() }
     func setPaper(_ paper: PaperKind) { view?.setPaper(paper) }
     func setGuide(_ guide: GuideConfig) { view?.setGuide(guide) }
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
@@ -38,6 +40,13 @@ final class CanvasController: ObservableObject {
         let fine = renderer.fineData()
         view.syncHistory()
         return (ink, fine, view.recorder.recording, renderer.width, renderer.height, renderer.image(maxSide: 900))
+    }
+
+    /// Where the sheet lies on screen, in window coordinates.
+    var sheetFrame: CGRect? {
+        guard let view, view.window != nil else { return nil }
+        let r = view.sheetRect
+        return r.isEmpty ? nil : view.convert(r, to: nil)
     }
 
     /// How what is on the sheet now was written.
@@ -221,6 +230,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     func syncHistory() { syncController() }
 
+    func redraw() { wake() }
+
     func clearSheet() {
         guard player == nil else { return }
         renderer?.beginUndoStep(wholeSheet: true, tag: recorder.clear())
@@ -333,7 +344,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     // MARK: View transform
 
     /// Sheet rectangle in view points.
-    private var sheetRect: CGRect {
+    var sheetRect: CGRect {
         guard let renderer, renderer.width > 0 else { return .zero }
         let pad: CGFloat = 16
         let pw = CGFloat(renderer.width), ph = CGFloat(renderer.height)
