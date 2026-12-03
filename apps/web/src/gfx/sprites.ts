@@ -1,3 +1,5 @@
+import { ICONS } from './icons';
+
 // Text, icons and other small pictures, drawn once with Canvas 2D and kept as textures. Lettering
 // and icons are drawn in white and tinted when drawn, so one texture serves every colour.
 
@@ -30,45 +32,6 @@ const SERIF = '"Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", se
 const SANS = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif';
 
 export const fontOf = (s: TextStyle) => `${s.weight ?? 400} ${s.size}px ${s.serif ? SERIF : SANS}`;
-
-// Icons on a 24 grid, stroked. Circles are written as two arcs.
-const circle = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
-export const ICONS: Record<string, string> = {
-  back: 'M15 5l-7 7 7 7',
-  undo: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 010 11H11',
-  redo: 'M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 000 11H13',
-  share: 'M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 002 2h10a2 2 0 002-2v-6',
-  newSheet: 'M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8zM14 3v5h5M12 11v6M9 14h6',
-  desk: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5',
-  pen: 'M14.5 4.5l5 5L9 20H4v-5zM12.5 6.5l5 5',
-  palette:
-    'M12 3a9 9 0 100 18c1.1 0 1.7-.8 1.7-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H17a4 4 0 004-4c0-4.4-4-8.2-9-8.2z' +
-    circle(7.5, 11, 1) +
-    circle(10.5, 7, 1) +
-    circle(15, 7.5, 1),
-  refresh: 'M20 11a8 8 0 00-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0014.3 4.9L20 16M20 20v-4h-4',
-  shrink: 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7',
-  plus: 'M12 5v14M5 12h14',
-  minus: 'M5 12h14',
-  folder: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
-  folderPlus: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2zM12 10v6M9 13h6',
-  check: 'M5 12.5l4.5 4.5L19 7.5',
-  select: circle(12, 12, 9) + 'M8 12.5l3 3 5-6',
-  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3',
-  rename: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
-  out: 'M15 4H7a2 2 0 00-2 2v12a2 2 0 002 2h8M10 12h11M17 8l4 4-4 4',
-  more: circle(5, 12, 1.2) + circle(12, 12, 1.2) + circle(19, 12, 1.2),
-  eraser: 'M15.5 4.5l4 4a1.5 1.5 0 010 2.1L11.6 18.5H7.4l-3-3a1.5 1.5 0 010-2.1l9-8.9a1.5 1.5 0 012.1 0zM9 9.5l5.5 5.5M11.6 18.5H20',
-  duplicate: 'M9 9h10a1 1 0 011 1v10a1 1 0 01-1 1H9a1 1 0 01-1-1V10a1 1 0 011-1zM16 9V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3M14 12v6M11 15h6',
-  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
-  waterfall: 'M4 4h7v9H4zM13 4h7v5h-7zM4 15h7v5H4zM13 11h7v9h-7z',
-  tray: 'M3 13.5L6 5h12l3 8.5V19a1 1 0 01-1 1H4a1 1 0 01-1-1zM3 13.5h5l1.5 2.5h5l1.5-2.5h5',
-  close: 'M6 6l12 12M18 6L6 18',
-  play: 'M8 5.5v13l10.5-6.5z',
-  pause: 'M8.5 5.5v13M15.5 5.5v13',
-  restart: 'M6 5.5v13M18 5.5v13L8.5 12z',
-  replay: circle(12, 12, 9) + 'M10 8.5v7l5.5-3.5z',
-};
 
 interface Entry {
   sprite: Sprite;
@@ -196,20 +159,18 @@ export class SpriteCache {
     return { ...sprite, advance: m.width, ascent: m.ascent, descent: m.descent };
   }
 
-  /** A white stroked icon `size` px square. */
+  /** A white icon `size` px square. MingCute's icons come in one weight; `weight` is kept for callers. */
   icon(name: string, size: number, weight = 2): Sprite {
+    void weight;
     return this.get(
-      `i|${name}|${size}|${weight}`,
+      `i|${name}|${size}`,
       size,
       size,
       (ctx) => {
         const k = size / 24;
         ctx.scale(k, k);
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = weight;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.stroke(new Path2D(ICONS[name] ?? ''));
+        ctx.fillStyle = '#fff';
+        ctx.fill(new Path2D(ICONS[name] ?? ''));
       },
       1,
     );

@@ -71,7 +71,7 @@ export function glassButton(ui: UI, key: string, o: GlassButtonOpts) {
   const plain: C = o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82];
   const inverse: C = o.look.night ? [0.1, 0.1, 0.11, 1] : [1, 1, 1, 1];
   const ink = filled > 0.5 ? inverse : plain;
-  ui.icon(`${key}.icon`, o.icon, Math.round((size >= 40 ? 18 : 15) * scale), cx, cy, alpha(ink, o.disabled ? 0.35 : 1));
+  ui.icon(`${key}.icon`, o.icon, Math.round((size >= 40 ? 20 : 17) * scale), cx, cy, alpha(ink, o.disabled ? 0.35 : 1), 2.1);
   ui.region({
     id: key,
     x: o.x,
@@ -130,7 +130,9 @@ export interface PillOpts {
 export function pill(ui: UI, key: string, o: PillOpts) {
   const style = SERIF(16, 600);
   const tw = ui.sprites.measure(o.label, style).width;
-  const w = 18 + 16 + 8 + tw + 18, h = 44;
+  // Optical balance: the icon side sits a little tighter than the text side.
+  const padL = 15, icon = 18, gap = 7, padR = 20;
+  const w = padL + icon + gap + tw + padR, h = 44;
   if (o.dry) return w;
   const hovered = ui.hover === key && !o.disabled;
   const pressed = !!ui.pressing(key) && !o.disabled;
@@ -143,8 +145,8 @@ export function pill(ui: UI, key: string, o: PillOpts) {
     press: light > 0.002 ? { amount: light, x: finger.x, y: finger.y } : undefined,
   });
   const ink = alpha(o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.85], o.disabled ? 0.4 : 1);
-  ui.icon(`${key}.icon`, o.icon, 16, o.x + 18 + 8, cy, ink);
-  ui.text(`${key}.label`, o.label, style, o.x + 18 + 16 + 8, cy - 11, ink);
+  ui.icon(`${key}.icon`, o.icon, icon, o.x + padL + icon / 2, cy, ink, 2.2);
+  ui.text(`${key}.label`, o.label, style, o.x + padL + icon + gap, cy - 11, ink);
   ui.region({
     id: key,
     x: o.x,
