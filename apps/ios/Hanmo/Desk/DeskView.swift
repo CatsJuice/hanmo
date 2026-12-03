@@ -4,6 +4,7 @@ import SwiftUI
 struct DeskView: View {
     @EnvironmentObject private var store: ArtworkStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var artwork: Artwork
     /// Where the canvas sits on screen, for the zoom out of and back into the gallery.
     var onCanvasFrame: (CGRect) -> Void = { _ in }
@@ -24,6 +25,11 @@ struct DeskView: View {
     @State private var confirmingClear = false
     /// The writing being played back over the desk.
     @State private var replay: InkRecording?
+    /// The old sheet being thrown away and the new one unrolled; the live sheet hides meanwhile.
+    @State private var swap: PaperSwap?
+    @State private var sheetHidden = false
+    /// Where the dock lies on screen, for the basket to stand on in portrait.
+    @State private var dockFrame: CGRect = .zero
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -47,6 +53,10 @@ struct DeskView: View {
                 stack {
                     sheet
                     dock(landscape: landscape, size: geo.size)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dockFrame = $0 }
+                }
+                if let swap {
+                    PaperSwapOverlay(swap: swap).id(swap.id)
                 }
             }
         }
@@ -108,8 +118,7 @@ struct DeskView: View {
             DeskButton(symbol: "doc.badge.plus", label: "换一张新纸") { confirmingClear = true }
                 .confirmationDialog("换一张新纸？当前字迹会被清空", isPresented: $confirmingClear, titleVisibility: .visible) {
                     Button("换新纸", role: .destructive) {
-                        canvas.clear()
-                        markDirty()
+                        changeSheet { canvas.clear() }
                     }
                     Button("取消", role: .cancel) {}
                 }
@@ -158,6 +167,7 @@ struct DeskView: View {
 
     private var sheet: some View {
         PaperCanvas(controller: canvas, brush: session.brushState)
+            .opacity(sheetHidden ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onCanvasFrame($0) }
             .overlay(alignment: .top) { header }
     }
@@ -279,13 +289,50 @@ struct DeskView: View {
         .accessibilityLabel("纸：纸质、尺寸、辅助线")
         .popover(isPresented: panelBinding(.paper)) {
             PaperPanel(artwork: $artwork) { width, height in
-                artwork.widthCM = width
-                artwork.heightCM = height
-                canvas.layOut(widthCM: width, heightCM: height, ink: nil)
                 panel = nil
-                markDirty()
+                changeSheet {
+                    artwork.widthCM = width
+                    artwork.heightCM = height
+                    canvas.layOut(widthCM: width, heightCM: height, ink: nil)
+                }
             }
             .panelBackground()
+        }
+    }
+
+    /// Lays a new sheet with `lay`, crumpling the old one into the waste-paper basket on the way.
+    private func changeSheet(_ lay: @escaping () -> Void) {
+        let scale = UIScreen.main.scale
+        let side = { (r: CGRect) in Int(max(r.width, r.height) * scale) }
+        guard !reduceMotion, swap == nil, let from = canvas.sheetFrame,
+              let old = canvas.picture(guides: true, maxSide: side(from)) else {
+            lay()
+            canvas.resetZoom()
+            markDirty()
+            return
+        }
+        // Along the bottom in portrait, the dock: the basket stands on it.
+        let portrait = dockFrame.width > dockFrame.height
+        let next = PaperSwap(old: old, fresh: nil, from: from, to: from, floor: portrait ? dockFrame.minY : nil)
+        swap = next
+        sheetHidden = true
+        Task {
+            // The old sheet's picture is up first, then the sheet under it is changed: the
+            // emptied sheet is never seen flat.
+            try? await Task.sleep(for: .seconds(0.05))
+            lay()
+            canvas.resetZoom()
+            markDirty()
+            if let to = canvas.sheetFrame {
+                swap?.to = to
+                swap?.fresh = canvas.picture(guides: true, maxSide: side(to))
+            }
+            // Shown a little before the picture over it starts to fade, so it has drawn by then.
+            try? await Task.sleep(for: .seconds(SwapTiming.reveal - 0.25))
+            sheetHidden = false
+            canvas.redraw()
+            try? await Task.sleep(for: .seconds(SwapTiming.total - SwapTiming.reveal + 0.2))
+            if swap?.id == next.id { swap = nil }
         }
     }
 

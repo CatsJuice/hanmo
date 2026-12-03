@@ -10,6 +10,7 @@ import { DeskSession } from '../session';
 import { store } from '../store';
 import { brushMetrics } from './brushHead';
 import { PaperScene } from './paper';
+import { playPaperSwap, reducedMotion } from './paperSwap';
 import { brushPanel, brushSprite, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, sharePanel, type Content } from './panels';
 
 type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser';
@@ -69,6 +70,10 @@ export class DeskScreen {
   private lastSession = this.session.get();
   /** When the pen last wrote with a dry brush, for the "dip the brush" notice. */
   private dryAt = -Infinity;
+  /** The old sheet is being thrown away and the new one unrolled. */
+  private swapping = false;
+  /** The layout last drawn. */
+  private layout: DeskLayout | null = null;
 
   constructor(
     private gfx: Compositor,
@@ -170,6 +175,37 @@ export class DeskScreen {
     this.markDirty();
   }
 
+  /** Lays a new sheet with `lay`, crumpling the old one into the waste-paper basket on the way. */
+  private changeSheet(lay: () => void) {
+    const p = this.paper;
+    const from = { ...p.sheetRect };
+    const side = (r: Rect) => Math.round(Math.max(r.w, r.h) * Math.min(2, this.gfx.dpr));
+    const motion = !this.swapping && p.ready && this.showSheet && from.w > 0 && !reducedMotion();
+    const old = motion ? p.renderer.image(side(from), true) : null;
+    lay();
+    p.resetZoom();
+    this.markDirty();
+    const to = { ...p.sheetRect };
+    const fresh = old ? p.renderer.image(side(to), true) : null;
+    if (!old || !fresh) return;
+    this.swapping = true;
+    this.showSheet = false;
+    this.hooks.invalidate();
+    playPaperSwap({
+      old,
+      fresh,
+      from,
+      to,
+      // Along the bottom in portrait, the dock: the basket stands on it.
+      floor: this.layout && !this.layout.landscape ? this.layout.dock.y : undefined,
+      onReveal: () => {
+        this.showSheet = true;
+        this.hooks.invalidate();
+      },
+      onDone: () => (this.swapping = false),
+    });
+  }
+
   undo() {
     this.paper.undo();
     this.markDirty();
@@ -262,6 +298,7 @@ export class DeskScreen {
     const desk = currentDesk();
     const look = desk.look;
     const L = deskLayout(ui.width, ui.height);
+    this.layout = L;
     const s = this.session.get();
     this.paper.setArea(L.area);
 
@@ -659,8 +696,7 @@ export class DeskScreen {
           role: 'destructive',
           onClick: () => {
             this.confirmingClear = false;
-            this.paper.clearSheet();
-            this.markDirty();
+            this.changeSheet(() => this.paper.clearSheet());
           },
         },
       ],
@@ -680,9 +716,10 @@ export class DeskScreen {
             this.resizing = null;
             this.panel = null;
             this.pickedSize = null;
-            this.artwork = { ...this.artwork, widthCM: r.w, heightCM: r.h };
-            this.paper.layOut(r.w, r.h, null);
-            this.markDirty();
+            this.changeSheet(() => {
+              this.artwork = { ...this.artwork, widthCM: r.w, heightCM: r.h };
+              this.paper.layOut(r.w, r.h, null);
+            });
           },
         },
       ],
