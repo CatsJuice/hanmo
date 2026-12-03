@@ -1,9 +1,11 @@
 import { App } from './app';
+import { setupEmbed } from './embed';
 import './styles.css';
 
 const canvas = document.createElement('canvas');
 canvas.className = 'stage';
 document.body.appendChild(canvas);
+setupEmbed(canvas);
 try {
   new App(canvas);
 } catch (e) {

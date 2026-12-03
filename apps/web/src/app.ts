@@ -8,6 +8,7 @@ import { GalleryScreen, type Shade } from './gallery/gallery';
 import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
 import { UI } from './gfx/ui';
+import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
 import { onPrefsChange } from './prefs';
 import { store } from './store';
 
@@ -40,7 +41,7 @@ const lerpRect = (a: Rect, b: Rect, t: number): Rect => ({ x: lerp(a.x, b.x, t),
 
 /** The paper shader's shadow round the sheet on the desk (see shaders/paper.ts), as a drop shadow. */
 function deskShade(r: Rect): Shade {
-  const lift = r.h * 0.006 + 3 / Math.min(2, devicePixelRatio || 1);
+  const lift = r.h * 0.006 + 3 / pixelRatio();
   return { dy: 0.3 * lift, blur: lift, a: 0.18, radius: 0 };
 }
 
@@ -59,6 +60,8 @@ export class App {
   private playback: PlaybackScreen | null = null;
   private flight: Flight | null = null;
   private raf = 0;
+  /** The library has been read (and the samples added). */
+  private loaded = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.gfx = new Compositor(canvas);
@@ -78,6 +81,7 @@ export class App {
     // `?desk` opens (or creates) a sheet straight away, `?demo` also writes the reference strokes.
     const q = new URLSearchParams(location.search);
     void store.ready.then(() => {
+      this.loaded = true;
       if (q.has('desk') || q.has('demo')) {
         const work = store.works[0] ?? store.create('试笔', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
         this.showDesk(work);
@@ -96,14 +100,25 @@ export class App {
   private frame = (now: number) => {
     this.raf = 0;
     this.render(now / 1000);
+    if (EMBED) {
+      if (this.loaded && this.shownComplete()) tellReady();
+      tellScreen(this.playback ? 'playback' : this.desk ? 'desk' : 'gallery');
+    }
     const desk = this.desk;
     if (this.ui.wantsFrame || this.flight || (desk && desk.active) || this.playback?.active) this.invalidate();
   };
 
+  /** Whatever is on screen is fully drawn: the desk, or every card with its thumbnail. */
+  private shownComplete() {
+    if (this.flight || this.playback) return false;
+    if (this.desk) return this.desk.loaded;
+    return store.works.every((w) => this.gallery.thumbReady(w));
+  }
+
   private render(t: number) {
     const ui = this.ui, gfx = this.gfx;
     const W = innerWidth, H = innerHeight;
-    gfx.resize(W, H, Math.min(2, devicePixelRatio || 1));
+    gfx.resize(W, H, pixelRatio());
     if (this.playback) {
       this.playback.step();
       ui.begin(t, W, H);
@@ -273,6 +288,8 @@ export class App {
     c.addEventListener(
       'wheel',
       (e) => {
+        // Embedded and not yet tapped into, the wheel scrolls the page around it.
+        if (!engagedWithApp()) return;
         e.preventDefault();
         if (!blocked()) ui.wheel(e);
       },

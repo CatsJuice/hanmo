@@ -136,9 +136,53 @@ ${h.points.map(([b, text]) => `      <li><b>${b}</b>${text}</li>`).join('\n')}
 
 ${footer(ctx, [['privacy', t.privacy], ['support', t.support]])}
   </main>
+${liveApp(`${base}app/?embed`, t.siteName)}
 </body>
 </html>
 `;
+}
+
+// The iPad holds a picture of the gallery; once the page has loaded and the browser is idle, the
+// real web app loads behind it (app/?embed, laid out at iPad size and scaled to fit) and takes its
+// place when it has drawn its first screen. Without WebGL2, or on a data saver, the picture stays.
+function liveApp(src, title) {
+  return `  <script>
+    (() => {
+      const screen = document.querySelector('.screen');
+      const net = navigator.connection;
+      if (!screen || !window.WebGL2RenderingContext || (net && (net.saveData || /2g/.test(net.effectiveType)))) return;
+      const W = 1180, H = 820;
+      let frame;
+      const fit = () => {
+        frame.style.transform = \`scale(\${screen.clientWidth / W})\`;
+        // The app sizes its canvas by how large it is shown.
+        frame.contentWindow?.dispatchEvent(new Event('resize'));
+      };
+      const boot = () => {
+        if (frame) return;
+        frame = document.createElement('iframe');
+        frame.src = ${JSON.stringify(src)};
+        frame.title = ${JSON.stringify(title)};
+        frame.width = W;
+        frame.height = H;
+        frame.addEventListener('load', fit);
+        screen.insertBefore(frame, screen.querySelector('.status'));
+        new ResizeObserver(fit).observe(screen);
+      };
+      addEventListener('message', (e) => {
+        if (!frame || e.source !== frame.contentWindow) return;
+        if (e.data?.type === 'hanmo:ready') screen.classList.add('live');
+        // The desk and playback go full screen, under no status bar.
+        else if (e.data?.type === 'hanmo:screen') screen.classList.toggle('bare', e.data.name !== 'gallery');
+      });
+      const idle = window.requestIdleCallback || ((f) => setTimeout(f, 300));
+      const start = () => idle(boot, { timeout: 3000 });
+      if (document.readyState === 'complete') start();
+      else addEventListener('load', start, { once: true });
+      // Reaching for it boots it straight away.
+      screen.addEventListener('pointerenter', boot, { once: true });
+    })();
+  </script>`;
 }
 
 function privacy(ctx) {
