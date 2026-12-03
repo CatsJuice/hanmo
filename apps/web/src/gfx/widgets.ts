@@ -172,13 +172,16 @@ export function pill(ui: UI, key: string, o: PillOpts) {
 /** Lettering colours inside a glass panel. */
 export const panelInk = (look: Look): C => (look.night ? [0.95, 0.95, 0.95, 1] : [0.11, 0.11, 0.12, 1]);
 
+// Section titles and slider ends are SwiftUI's serif design on iOS, which for Chinese falls back
+// to the system sans (PingFang), so they are sans here too.
 export function sectionTitle(ui: UI, key: string, title: string, x: number, y: number, look: Look) {
-  ui.text(key, title, SERIF(13, 600), x, y, alpha(panelInk(look), 0.6));
-  return 18;
+  ui.text(key, title, SANS(13, 600), x, y, alpha(panelInk(look), 0.6));
+  return 21;
 }
 
 export function note(ui: UI, key: string, str: string, x: number, y: number, w: number, look: Look) {
-  return ui.paragraph(key, str, SANS(12), x, y, w, alpha(panelInk(look), 0.6));
+  // The system's line height for 12 pt text: about 14.5 pt.
+  return ui.paragraph(key, str, SANS(12), x, y, w, alpha(panelInk(look), 0.6), 1.2);
 }
 
 /** A soft highlight behind a row under the pointer or chosen. */
@@ -201,39 +204,112 @@ export interface SliderOpts {
   onChange: (v: number) => void;
 }
 
-/** Words at each end and a track with a knob between them. Height 28. */
+// The knob of a switch or slider as on iOS 26/27, measured frame by frame off the simulator: at
+// rest a plain white 37 x 24 capsule. It is one element throughout: pressed, over some 65 ms the
+// white thins into frosted glass and the glass clears as it swells into a 60 x 39.5 lens (see
+// GLASS_LENS_FS). Let go, it frosts over, shrinks back as it slides across and whitens into the
+// knob over 200 ms. A tap holds the lens for 200 ms, so a switch's knob crosses as a lens.
+const KNOB_W = 37, KNOB_H = 24, LENS_W = 60, LENS_H = 39.5;
+const GLASS_IN = 0.065, GLASS_OUT = 0.2, MIN_HOLD = 0.2;
+
+interface KnobState {
+  held: boolean;
+  /** When it was pressed, and how far it had swollen by then (picked up again on the way back). */
+  pressT: number;
+  m0: number;
+  /** Let go: when, and how it looked then. */
+  t0: number;
+  size: number;
+  frost: number;
+  solid: number;
+  from: number;
+  fromFrost: number;
+  fromSolid: number;
+}
+
+/** How the knob of `key` looks this frame: its size (0 knob … 1 lens), frost and solidity. */
+function knobLook(ui: UI, key: string, pressed: boolean) {
+  const st = ui.state(`${key}.glass`, (): KnobState => ({ held: false, pressT: 0, m0: 0, t0: 0, size: 0, frost: 1, solid: 1, from: 0, fromFrost: 1, fromSolid: 1 }));
+  if (pressed && !st.held) Object.assign(st, { held: true, pressT: ui.t, m0: 1 - Math.sqrt(Math.max(0, 1 - Math.min(1, st.size))) });
+  // A quick tap is held a little longer.
+  const held = pressed || (st.held && ui.t - st.pressT < MIN_HOLD);
+  if (held) {
+    const m = Math.min(1, st.m0 + (ui.t - st.pressT) / GLASS_IN);
+    ui.wantsFrame = true;
+    st.size = 1 - (1 - m) * (1 - m);
+    st.frost = 1 - smooth(0.2, 1, m);
+    st.solid = 1 - smooth(0, 0.4, m);
+    return { size: st.size, frost: st.frost, solid: st.solid };
+  }
+  if (st.held) Object.assign(st, { held: false, t0: ui.t, from: st.size, fromFrost: st.frost, fromSolid: st.solid });
+  const from = st.from;
+  if (from <= 0 && st.fromSolid >= 1) return { size: 0, frost: 1, solid: 1 };
+  const u = Math.min(1, (ui.t - st.t0) / GLASS_OUT);
+  if (u < 1) ui.wantsFrame = true;
+  st.size = from * shrink(u);
+  st.frost = Math.max(st.fromFrost, smooth(0, 0.4, u));
+  st.solid = Math.max(st.fromSolid, smooth(0.7, 1, u));
+  if (u >= 1) Object.assign(st, { from: 0, fromSolid: 1 });
+  return { size: st.size, frost: st.frost, solid: u < 1 ? st.solid : 1 };
+}
+
+function knob(ui: UI, key: string, cx: number, cy: number, held: boolean, look: Look, opts: { stretch?: number; shadow?: boolean; disabled?: boolean } = {}) {
+  const k = knobLook(ui, key, held && !opts.disabled);
+  const size = Math.max(0, k.size);
+  const st = (opts.stretch ?? 0) * Math.min(1, size);
+  const kw = (KNOB_W + (LENS_W - KNOB_W) * size) * (1 + st), kh = (KNOB_H + (LENS_H - KNOB_H) * size) * (1 - st * 0.4);
+  // The lens sits half a point below the knob's centre.
+  const r = { x: cx - kw / 2, y: cy - kh / 2 + 0.5 * size, w: kw, h: kh };
+  if (k.solid >= 0.999 && size < 0.001) {
+    // At rest: the same white knob the lens draws when solid, without the glass's cost.
+    ui.rect(`${key}.knob`, r, kh / 2, {
+      fill: [0.988, 0.988, 0.988, opts.disabled ? 0.7 : 1],
+      // The slider's knob casts a soft shadow; the switch's sits flat in its track.
+      shadow: opts.shadow ? { dx: 0, dy: 1, blur: 5, color: [0, 0, 0, 0.12] } : undefined,
+    });
+  } else {
+    ui.glass(`${key}.lens`, r, kh / 2, 'lens', look.night, { strength: 1, frost: k.frost, solid: k.solid, knobShadow: opts.shadow });
+  }
+  return size;
+}
+
+/** How lens-sized the knob still is, `u` of the way through letting go: within the first frames
+ * it drops to about half, holds near there while it slides across, then eases to knob size. */
+const shrink = (u: number) => (u < 0.15 ? 1 - 0.55 * smooth(0, 0.15, u) : 0.45 * (1 - smooth(0.15, 0.75, u)));
+
+const smooth = (a: number, b: number, v: number) => {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Words at each end and a track with a knob between them, as the iOS 26/27 slider. Height 28. */
 export function slider(ui: UI, key: string, o: SliderOpts) {
   const ink = panelInk(o.look);
-  const style = SERIF(13);
+  const style = SANS(13);
   const lw = o.left ? ui.sprites.measure(o.left, style).width : 0;
   const rw = o.right ? ui.sprites.measure(o.right, style).width : 0;
   const h = 28, cy = o.y + h / 2;
   ui.text(`${key}.l`, o.left, style, o.x, cy - 9, ink);
   ui.text(`${key}.r`, o.right, style, o.x + o.w - rw, cy - 9, ink);
-  const tx = o.x + lw + 14, tw = o.w - lw - rw - 28;
+  // SwiftUI's HStack spacing: 8 pt between the words and the track.
+  const tx = o.x + lw + 8, tw = o.w - lw - rw - 16;
   const min = o.min ?? 0, max = o.max ?? 1;
   const f = Math.min(1, Math.max(0, (o.value - min) / (max - min)));
-  ui.rect(`${key}.track`, { x: tx, y: cy - 2, w: tw, h: 4 }, 2, { fill: alpha(ink, 0.16) });
-  ui.rect(`${key}.fill`, { x: tx, y: cy - 2, w: tw * f, h: 4 }, 2, { fill: alpha(ink, 0.75) });
-  const held = !!ui.pressing(key);
-  const k = ui.spring(`${key}.knob`, held ? 1.15 : ui.hover === key ? 1.05 : 1, { stiffness: 600, damping: 30 });
-  const kr = 11 * k;
-  ui.rect(`${key}.knob`, { x: tx + tw * f - kr, y: cy - kr, w: 2 * kr, h: 2 * kr }, kr, {
-    fill: [1, 1, 1, 1],
-    stroke: [0, 0, 0, 0.06],
-    strokeWidth: 0.5,
-    shadow: { dx: 0, dy: 2, blur: 4, color: [0, 0, 0, 0.22] },
-  });
-  const set = (p: PEvent) => o.onChange(min + Math.min(1, Math.max(0, (p.x - tx) / tw)) * (max - min));
+  // A 6 pt track: system blue up to the knob's centre, a 10% shade after it. The knob keeps
+  // inside the track, its ends at the track's ends.
+  const kx = tx + KNOB_W / 2 + f * (tw - KNOB_W);
+  ui.rect(`${key}.track`, { x: tx, y: cy - 3, w: tw, h: 6 }, 3, { fill: o.look.night ? [1, 1, 1, 0.16] : [0, 0, 0, 0.1] });
+  ui.rect(`${key}.fill`, { x: tx, y: cy - 3, w: kx - tx, h: 6 }, 3, { fill: o.look.night ? [0.04, 0.52, 1, 1] : [0, 0.478, 1, 1] });
+  knob(ui, key, kx, cy, !!ui.pressing(key), o.look, { shadow: true });
+  const set = (p: PEvent) => o.onChange(min + Math.min(1, Math.max(0, (p.x - tx - KNOB_W / 2) / (tw - KNOB_W))) * (max - min));
   ui.region({ id: key, x: tx - 12, y: o.y, w: tw + 24, h, cursor: 'pointer', onDown: set, onMove: set });
   return h;
 }
 
-/** A line with a switch at its end. Returns its height (44). */
 /**
  * A line with a switch at its end, after the Liquid Glass switch of iOS 26/27: at rest a white
- * capsule on a coloured track; held, the knob swells into a clear glass lens the track shows
- * through, can be slid across, stretches as it moves, and settles back to white when let go.
+ * capsule on a coloured track; held, the knob swells into a glass lens the track shows through
+ * (smaller), can be slid across, stretches as it moves, and settles back to white when let go.
  * Returns its height (44).
  */
 export function toggle(ui: UI, key: string, x: number, y: number, w: number, label: string, on: boolean, look: Look, onChange: (v: boolean) => void, disabled = false) {
@@ -241,40 +317,31 @@ export function toggle(ui: UI, key: string, x: number, y: number, w: number, lab
   const h = 44;
   ui.text(`${key}.tx`, label, SANS(15), x, y + h / 2 - 10, alpha(ink, disabled ? 0.4 : 1));
 
-  // Track 64 x 28 with a 38 x 24 capsule inside it, as on iOS.
-  const tw = 64, th = 28, tx = x + w - tw, ty = y + (h - th) / 2;
-  const kw0 = 38, kh0 = 24, inset = 2;
-  const travel = tw - kw0 - 2 * inset;
+  // Track 63 x 28 with the 37 x 24 knob 2 pt in from its ends, as measured on iOS.
+  const tw = 63, th = 28, tx = x + w - tw, ty = y + (h - th) / 2;
+  const inset = 2;
+  const travel = tw - KNOB_W - 2 * inset;
   const st = ui.state(`${key}.hold`, () => ({ held: false, from: 0, at: null as number | null, lastK: on ? 1 : 0 }));
 
-  const press = ui.spring(`${key}.press`, st.held && !disabled ? 1 : 0, { stiffness: 380, damping: 26 });
-  // Where the knob is, 0 (off) to 1 (on): under the finger while it is slid, springing home after.
-  const k = ui.spring(`${key}.k`, st.at ?? (on ? 1 : 0), st.at !== null ? { stiffness: 1400, damping: 60 } : { stiffness: 420, damping: 30 });
+  // Where the knob is, 0 (off) to 1 (on): under the finger while it is slid; let go, it crosses
+  // in about 140 ms, as on iOS.
+  const k = ui.spring(`${key}.k`, st.at ?? (on ? 1 : 0), st.at !== null ? { stiffness: 1400, damping: 60 } : { stiffness: 450, damping: 42 });
   const speed = (k - st.lastK) / Math.max(ui.dt, 1 / 240);
   st.lastK = k;
 
-  // The track takes on the colour of the side the knob is nearest.
-  const offFill: C = look.night ? [1, 1, 1, 0.16] : [0.47, 0.47, 0.5, 0.2];
-  const onFill: C = [0.2, 0.78, 0.35, 1];
-  const mix = (a: number, b: number) => a + (b - a) * k;
-  ui.rect(`${key}.track`, { x: tx, y: ty, w: tw, h: th }, th / 2, {
-    fill: [mix(offFill[0], onFill[0]), mix(offFill[1], onFill[1]), mix(offFill[2], onFill[2]), mix(offFill[3], onFill[3]) * (disabled ? 0.45 : 1)],
-  });
+  // The track's colour follows behind the knob, easing into the new side's over about 300 ms;
+  // the green is laid over the grey, so halfway it is a pale green, as on iOS. Measured in this
+  // panel: off is a 34% shade of what is under it, on a full (0, 199, 71) green.
+  const c = Math.min(1, Math.max(0, ui.spring(`${key}.c`, st.at ?? (on ? 1 : 0), { stiffness: 160, damping: 26 })));
+  const offFill: C = look.night ? [1, 1, 1, 0.22] : [0, 0, 0, 0.34];
+  const onFill: C = look.night ? [0.19, 0.82, 0.35, 1] : [0, 0.78, 0.278, 1];
+  const track = { x: tx, y: ty, w: tw, h: th };
+  if (c < 0.999) ui.rect(`${key}.track`, track, th / 2, { fill: offFill, opacity: disabled ? 0.45 : 1 });
+  if (c > 0.001) ui.rect(`${key}.on`, track, th / 2, { fill: onFill, opacity: c * (disabled ? 0.45 : 1) });
 
-  // Held, the knob grows past the track; moving, it stretches along the way it goes and thins.
-  const stretch = Math.min(0.22, Math.abs(speed) * 0.018) * press;
-  const grow = 1 + 0.45 * press;
-  const kw = kw0 * grow * (1 + stretch), kh = kh0 * grow * (1 - stretch * 0.5);
-  const cx = tx + inset + kw0 / 2 + k * travel, cy = ty + th / 2;
-  const knob = { x: cx - kw / 2, y: cy - kh / 2, w: kw, h: kh };
-  if (press < 0.995) {
-    ui.rect(`${key}.knob`, knob, kh / 2, {
-      fill: [1, 1, 1, disabled ? 0.7 : 1],
-      opacity: 1 - press,
-      shadow: { dx: 0, dy: 1.5, blur: 3.5, color: [0, 0, 0, 0.18] },
-    });
-  }
-  if (press > 0.005) ui.glass(`${key}.lens`, knob, kh / 2, 'clear', look.night, { strength: press });
+  // Moving, the held knob stretches along the way it goes and thins.
+  const stretch = Math.min(0.16, Math.abs(speed) * 0.012);
+  knob(ui, key, tx + inset + KNOB_W / 2 + k * travel, ty + th / 2, st.held, look, { stretch, disabled });
 
   const clamp = (v: number) => Math.min(1, Math.max(0, v));
   ui.region({

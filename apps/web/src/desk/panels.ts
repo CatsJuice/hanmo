@@ -56,10 +56,10 @@ export function penPanel(ui: UI, key: string, session: DeskSession, look: Look):
     const s = session.get();
     let cy = y;
     cy += sectionTitle(ui, `${key}.t1`, '压感灵敏度', x, cy, look) + 8;
-    cy += slider(ui, `${key}.pressure`, { x, y: cy, w, value: s.pressure, left: '沉稳', right: '灵敏', look, onChange: (v) => session.setPressure(v) }) + 8;
+    cy += slider(ui, `${key}.pressure`, { x, y: cy, w, value: s.pressure, left: '沉稳', right: '灵敏', look, onChange: (v) => session.setPressure(v) }) + 10;
     cy += note(ui, `${key}.n1`, '越灵敏，越轻的力就能把笔按开；偏沉稳时要用力才会写粗。只对支持压感的手写笔生效。', x, cy, w, look) + 18;
     cy += sectionTitle(ui, `${key}.t2`, '防抖强度', x, cy, look) + 8;
-    cy += slider(ui, `${key}.stab`, { x, y: cy, w, value: s.stabilizer, left: '关', right: '强', look, onChange: (v) => session.setStabilizer(v) }) + 8;
+    cy += slider(ui, `${key}.stab`, { x, y: cy, w, value: s.stabilizer, left: '关', right: '强', look, onChange: (v) => session.setStabilizer(v) }) + 10;
     cy += note(ui, `${key}.n2`, '越强，线条越平滑、手抖越不明显，但笔迹会略微慢于手；写小字或快速转折时宜调低。', x, cy, w, look);
     return cy - y;
   };
