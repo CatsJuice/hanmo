@@ -53,6 +53,13 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     private var vel: [MTLTexture] = [], prs: [MTLTexture] = [], dye: [MTLTexture] = [], wave: [MTLTexture] = []
     private var dvg: MTLTexture?
     private var film: [MTLTexture] = []
+    // Each field starts cleared. Its equations preserve zero until a source
+    // acts on it. Once disturbed, it keeps the usual settling behaviour.
+    private var hasFlow = false
+    private var hasDye = false
+    private var hasRipples = false
+    private var hasWallFilm = false
+    private var needsRedraw = true
 
     // Brush over the stone, in uv (0…1, y down).
     private var tipUV = SIMD2<Float>(0.5, 0.5)
@@ -153,6 +160,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     }
 
     func wake() {
+        needsRedraw = true
         lastActivity = CACurrentMediaTime()
         if isPaused {
             lastFrame = 0
@@ -288,6 +296,14 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        if !needsRedraw && !hasFlow && !hasDye && !hasRipples && !hasWallFilm && !touching && !hovering && !tuftVisible {
+            let now = CACurrentMediaTime()
+            // Keep the same clock for the first dip while the resting vessel's
+            // existing image is already on screen.
+            lastFrame = now
+            if now - lastActivity > 6 { isPaused = true }
+            return
+        }
         guard let queue, let renderPSO, let dvg, !vel.isEmpty,
               let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
               let cb = queue.makeCommandBuffer() else { return }
@@ -328,25 +344,38 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         filmLevel = 0
         impulse = 0
 
-        run(cb, advectPSO, target: vel[1], textures: [vel[0]], uniforms: &u)
-        vel.swapAt(0, 1)
-        run(cb, divergencePSO, target: dvg, textures: [vel[0]], uniforms: &u)
-        for _ in 0..<14 {
-            run(cb, jacobiPSO, target: prs[1], textures: [prs[0], dvg], uniforms: &u)
-            prs.swapAt(0, 1)
+        if inPool && velocity != .zero { hasFlow = true }
+        if inPool && (water ? releasing : speed > 0) { hasDye = true }
+        if u.brushInk.w != 0 { hasRipples = true }
+        if onWall && u.film.x > 0.001 { hasWallFilm = true }
+        if hasFlow {
+            run(cb, advectPSO, target: vel[1], textures: [vel[0]], uniforms: &u)
+            vel.swapAt(0, 1)
+            run(cb, divergencePSO, target: dvg, textures: [vel[0]], uniforms: &u)
+            for _ in 0..<14 {
+                run(cb, jacobiPSO, target: prs[1], textures: [prs[0], dvg], uniforms: &u)
+                prs.swapAt(0, 1)
+            }
+            run(cb, projectPSO, target: vel[1], textures: [vel[0], prs[0]], uniforms: &u)
+            vel.swapAt(0, 1)
         }
-        run(cb, projectPSO, target: vel[1], textures: [vel[0], prs[0]], uniforms: &u)
-        vel.swapAt(0, 1)
-        run(cb, dyePSO, target: dye[1], textures: [dye[0], vel[0]], uniforms: &u)
-        dye.swapAt(0, 1)
-        run(cb, filmPSO, target: film[1], textures: [film[0]], uniforms: &u)
-        film.swapAt(0, 1)
-        run(cb, wavePSO, target: wave[1], textures: [wave[0]], uniforms: &u)
-        wave.swapAt(0, 1)
+        if hasDye {
+            run(cb, dyePSO, target: dye[1], textures: [dye[0], vel[0]], uniforms: &u)
+            dye.swapAt(0, 1)
+        }
+        if hasRipples {
+            run(cb, wavePSO, target: wave[1], textures: [wave[0]], uniforms: &u)
+            wave.swapAt(0, 1)
+        }
+        if hasWallFilm {
+            run(cb, filmPSO, target: film[1], textures: [film[0]], uniforms: &u)
+            film.swapAt(0, 1)
+        }
 
         if let enc = cb.makeRenderCommandEncoder(descriptor: pass) {
             encode(enc, renderPSO, [dye[0], wave[0], prs[0], film[0]], &u)
         }
+        needsRedraw = false
         cb.present(drawable)
         Perf.track(water ? "water" : "inkstone", cb)
         cb.commit()

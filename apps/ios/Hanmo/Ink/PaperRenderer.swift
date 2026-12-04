@@ -24,6 +24,8 @@ private struct CompositeUniforms {
     var misc: SIMD4<Float>
     var copy: SIMD4<Float>
     var copy2: SIMD4<Float>
+    var fineBounds: SIMD4<Float>
+    var strokeBounds: SIMD4<Float>
 }
 
 /// Owns the ink/water textures of one sheet and runs the simulation on them.
@@ -34,6 +36,7 @@ final class PaperRenderer {
     private let stampPSO: MTLRenderPipelineState
     private let layerPSO: MTLRenderPipelineState
     private let transferPSO: MTLRenderPipelineState
+    private let wetStepPSO: MTLComputePipelineState?
     private let stepPSO: MTLRenderPipelineState
     private let genPSO: MTLRenderPipelineState
     private let compositePSO: MTLRenderPipelineState
@@ -107,6 +110,8 @@ final class PaperRenderer {
     private let undoBudget = 480 << 20
     /// The sheet as it was when the step in progress began.
     private var base: (wet: MTLTexture, dry: MTLTexture)?
+    // Tiles that may differ from the previous stroke-start snapshot.
+    private var baseDirtyTiles: [Bool] = []
     private var stepOpen = false
     private var stepBox: Box?
     private var stepTag = 0
@@ -118,6 +123,10 @@ final class PaperRenderer {
     private var tilesX = 0
     private var tilesY = 0
     private var tileUntil: [CFTimeInterval] = []
+    // One word per 16×16 group. The GPU expands this footprint when water
+    // reaches a group edge, so untouched parts of a wet tile cost no texel I/O.
+    private var inkGroups: MTLBuffer?
+    private var groupsWide: Int { (width + 15) / 16 }
     private var liveCount = 0
     private var simClock: Double = 0
     /// 120 steps a second: half the passes of 240 for ink that looks the same.
@@ -178,6 +187,9 @@ final class PaperRenderer {
             }
         }
 
+        wetStepPSO = library.makeFunction(name: "wet_tile_step").flatMap {
+            try? device.makeComputePipelineState(function: $0)
+        }
         guard let stamp = pipeline("stamp_vert", "stamp_frag", [.rgba16Float, .rgba16Float], additive: true),
               let layerP = pipeline("stamp_vert", "stamp_layer_frag", [.rgba16Float], maximum: true),
               let transfer = pipeline("fs_vert", "transfer_frag", [.rgba16Float, .rgba16Float], additive: true),
@@ -243,9 +255,10 @@ final class PaperRenderer {
 
     // MARK: Sheet setup
 
-    private func makeTexture(_ format: MTLPixelFormat, _ w: Int, _ h: Int, storage: MTLStorageMode = .shared) -> MTLTexture {
+    private func makeTexture(_ format: MTLPixelFormat, _ w: Int, _ h: Int, storage: MTLStorageMode = .shared, writable: Bool = false) -> MTLTexture {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]
+        if writable { d.usage.insert(.shaderWrite) }
         d.storageMode = storage
         return device.makeTexture(descriptor: d)!
     }
@@ -266,8 +279,8 @@ final class PaperRenderer {
         fineContent = nil
         pendingFine = nil
         redoStack = []
-        wet = (0..<2).map { _ in makeTexture(.rgba16Float, w, h) }
-        dry = (0..<2).map { _ in makeTexture(.rgba16Float, w, h) }
+        wet = (0..<2).map { _ in makeTexture(.rgba16Float, w, h, storage: .private, writable: true) }
+        dry = (0..<2).map { _ in makeTexture(.rgba16Float, w, h, writable: true) }
         paperTex = makeTexture(.rgba8Unorm, w, h)
         layer = makeTexture(.rgba16Float, w, h)
         layerDone = makeTexture(.rgba16Float, w, h)
@@ -280,6 +293,8 @@ final class PaperRenderer {
         tilesX = (w + tileSize - 1) / tileSize
         tilesY = (h + tileSize - 1) / tileSize
         tileUntil = Array(repeating: 0, count: tilesX * tilesY)
+        baseDirtyTiles = Array(repeating: true, count: tileUntil.count)
+        inkGroups = device.makeBuffer(length: groupsWide * ((h + 15) / 16) * 4, options: .storageModePrivate)
         liveCount = 0
         clear()
         regeneratePaper()
@@ -298,16 +313,36 @@ final class PaperRenderer {
             cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
         }
         for tex in [fine, fineStroke].compactMap({ $0 }) { encodeClear(tex, into: cb) }
+        if let inkGroups, let blit = cb.makeBlitCommandEncoder() {
+            blit.fill(buffer: inkGroups, range: 0..<inkGroups.length, value: 0)
+            blit.endEncoding()
+        } else {
+            inkGroups = nil
+        }
+
         fineBox = nil
         fineContent = nil
         cb.commit()
         cb.waitUntilCompleted()
+        baseDirtyTiles = Array(repeating: true, count: tileUntil.count)
         for i in tileUntil.indices { tileUntil[i] = 0 }
         liveCount = 0
     }
 
     private func tileRect(_ tx0: Int, _ ty: Int, _ tx1: Int) -> Box {
         (tx0 * tileSize, ty * tileSize, min(width, tx1 * tileSize), min(height, (ty + 1) * tileSize))
+    }
+
+    /// Also wake the one-pixel perimeter: new water can cross a group boundary
+    /// on the very first simulation step after a stamp or a history restore.
+    private func markInkGroups(_ blit: MTLBlitCommandEncoder, _ box: Box) {
+        guard let inkGroups else { return }
+        let x0 = max(0, box.x0 - 1) / 16, x1 = min(width - 1, box.x1) / 16
+        let y0 = max(0, box.y0 - 1) / 16, y1 = min(height - 1, box.y1) / 16
+        for y in y0...y1 {
+            let start = (y * groupsWide + x0) * 4
+            blit.fill(buffer: inkGroups, range: start..<(start + (x1 - x0 + 1) * 4), value: 1)
+        }
     }
 
     /// Keeps the tiles under `box` simulating until `until`.
@@ -320,6 +355,7 @@ final class PaperRenderer {
         for ty in ty0...ty1 {
             for tx in tx0...tx1 {
                 let i = ty * tilesX + tx
+                baseDirtyTiles[i] = true
                 if tileUntil[i] == 0 { liveCount += 1 }
                 tileUntil[i] = max(tileUntil[i], until)
             }
@@ -445,6 +481,34 @@ final class PaperRenderer {
         }
     }
 
+    /// All pixels outside these tiles are already correct in the reusable base.
+    /// Coalesce neighbouring tiles so a local stroke is only two short blits.
+    private func refreshUndoBase(_ blit: MTLBlitCommandEncoder, wetBase: MTLTexture, dryBase: MTLTexture) {
+        let dirtyCount = baseDirtyTiles.reduce(0) { $0 + ($1 ? 1 : 0) }
+        if dirtyCount * 2 >= baseDirtyTiles.count {
+            blit.copy(from: wet[cur], to: wetBase)
+            blit.copy(from: dry[cur], to: dryBase)
+        } else if dirtyCount > 0 {
+            for i in baseDirtyTiles.indices where baseDirtyTiles[i] {
+                let x = i % tilesX, y = i / tilesX
+                var xEnd = x + 1, yEnd = y + 1
+                while xEnd < tilesX, baseDirtyTiles[y * tilesX + xEnd] { xEnd += 1 }
+                while yEnd < tilesY, (x..<xEnd).allSatisfy({ baseDirtyTiles[yEnd * tilesX + $0] }) {
+                    yEnd += 1
+                }
+                for row in y..<yEnd {
+                    for col in x..<xEnd { baseDirtyTiles[row * tilesX + col] = false }
+                }
+                let origin = (x * tileSize, y * tileSize)
+                let size = (min(width, xEnd * tileSize) - origin.0, min(height, yEnd * tileSize) - origin.1)
+                copyBox(blit, from: wet[cur], at: origin, size: size, to: wetBase, at: origin)
+                copyBox(blit, from: dry[cur], at: origin, size: size, to: dryBase, at: origin)
+            }
+        }
+        // Older wet tiles may continue diffusing while the new stroke is elsewhere.
+        for i in tileUntil.indices { baseDirtyTiles[i] = tileUntil[i] > 0 }
+    }
+
     /// Call before anything that should be undoable as one step (a stroke, clearing the sheet).
     /// `tag` names the step; `undo` and `redo` hand it back.
     func beginUndoStep(wholeSheet: Bool = false, tag: Int = 0) {
@@ -455,10 +519,7 @@ final class PaperRenderer {
         if base == nil {
             base = (makeTexture(.rgba16Float, width, height, storage: .private), makeTexture(.rgba16Float, width, height, storage: .private))
         }
-        if let base {
-            blit.copy(from: wet[cur], to: base.wet)
-            blit.copy(from: dry[cur], to: base.dry)
-        }
+        if let base { refreshUndoBase(blit, wetBase: base.wet, dryBase: base.dry) }
         if wholeSheet, let fine, let content = fineContent {
             pendingFine = (content, snapshot(blit, of: fine, content))
         }
@@ -488,6 +549,7 @@ final class PaperRenderer {
         var inverse = UndoEntry(x: entry.x, y: entry.y, w: entry.w, h: entry.h,
                                 wet: snapshot(blit, of: wet[cur], box), dry: snapshot(blit, of: dry[cur], box))
         inverse.tag = entry.tag
+        markInkGroups(blit, box)
         for i in 0..<2 {
             copyBox(blit, from: entry.wet, at: (0, 0), size: (entry.w, entry.h), to: wet[i], at: (entry.x, entry.y))
             copyBox(blit, from: entry.dry, at: (0, 0), size: (entry.w, entry.h), to: dry[i], at: (entry.x, entry.y))
@@ -612,6 +674,10 @@ final class PaperRenderer {
             }
         }
         cb.commit()
+        // Rubbing writes both pairs directly, including tiles that have already dried.
+        for y in (box.y0 / tileSize)...((box.y1 - 1) / tileSize) {
+            for x in (box.x0 / tileSize)...((box.x1 - 1) / tileSize) { baseDirtyTiles[y * tilesX + x] = true }
+        }
         if stepOpen { stepBox = Self.union(stepBox, box) }
         return box
     }
@@ -706,11 +772,17 @@ final class PaperRenderer {
         if !seep.isEmpty { drawStamps(enc, seep, pso: stampPSO) }
         enc.endEncoding()
 
-        if !contact.isEmpty, let blit = cb.makeBlitCommandEncoder() {
-            blit.copy(from: layer, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: bx0, y: by0, z: 0),
-                      sourceSize: MTLSize(width: bx1 - bx0, height: by1 - by0, depth: 1),
-                      to: layerDone, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: bx0, y: by0, z: 0))
+        if let blit = cb.makeBlitCommandEncoder() {
+            if !contact.isEmpty {
+                blit.copy(from: layer, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: bx0, y: by0, z: 0),
+                          sourceSize: MTLSize(width: bx1 - bx0, height: by1 - by0, depth: 1),
+                          to: layerDone, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: bx0, y: by0, z: 0))
+            }
+            // Direct seep stamps can feather outside the contact transfer box.
+            markInkGroups(blit, (bx0 - 12, by0 - 12, bx1 + 12, by1 + 12))
             blit.endEncoding()
+        } else {
+            inkGroups = nil
         }
 
         // Leave room for the ink to creep outwards.
@@ -784,16 +856,60 @@ final class PaperRenderer {
         }
         retiredRects = retired
         guard liveCount > 0 else { return }
-        let rects = liveRects()
         simClock += min(dt, 0.05)
         var steps = 0
         while simClock >= stepDT, steps < maxSteps {
             simClock -= stepDT
             steps += 1
-            encodeStep(cb, settle: false, rects: rects)
-            cur = 1 - cur
         }
         if steps == maxSteps { simClock = 0 }
+        guard steps > 0 else { return }
+        if !encodeWetTiles(into: cb, steps: steps) {
+            // Raster steps do not grow the group mask. Keep using this path
+            // until resize creates a fresh mask for a blank sheet.
+            inkGroups = nil
+            let rects = liveRects()
+            for _ in 0..<steps {
+                encodeStep(cb, settle: false, rects: rects)
+                cur = 1 - cur
+            }
+        }
+    }
+
+    private func encodeWetTiles(into cb: MTLCommandBuffer, steps: Int) -> Bool {
+        guard let wetStepPSO, let inkGroups else { return false }
+        var origins: [SIMD2<UInt16>] = []
+        origins.reserveCapacity(liveCount)
+        for i in tileUntil.indices where tileUntil[i] > 0 {
+            origins.append(SIMD2(UInt16((i % tilesX) * tileSize), UInt16((i / tilesX) * tileSize)))
+        }
+        // Each 96×96 wet tile is dispatched as 6×6 groups. Group Z indexes
+        // the tile list, so distant wet islands share a single dispatch.
+        guard let enc = cb.makeComputeCommandEncoder(dispatchType: .serial) else { return false }
+        defer { enc.endEncoding() }
+        enc.setComputePipelineState(wetStepPSO)
+        enc.setBuffer(inkGroups, offset: 0, index: 2)
+        let length = origins.count * MemoryLayout<SIMD2<UInt16>>.stride
+        if length <= 4096 {
+            enc.setBytes(origins, length: length, index: 1)
+        } else {
+            guard let buffer = device.makeBuffer(bytes: origins, length: length) else { return false }
+            enc.setBuffer(buffer, offset: 0, index: 1)
+        }
+        var u = stepUniforms(settle: false)
+        enc.setBytes(&u, length: MemoryLayout<StepUniforms>.stride, index: 0)
+        enc.setTexture(paperTex, index: 2)
+        let groups = MTLSize(width: tileSize / 16, height: tileSize / 16, depth: origins.count)
+        let threads = MTLSize(width: 16, height: 16, depth: 1)
+        for _ in 0..<steps {
+            enc.setTexture(wet[cur], index: 0)
+            enc.setTexture(dry[cur], index: 1)
+            enc.setTexture(wet[1 - cur], index: 3)
+            enc.setTexture(dry[1 - cur], index: 4)
+            enc.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
+            cur = 1 - cur
+        }
+        return true
     }
 
     func encodeComposite(into cb: MTLCommandBuffer, pass: MTLRenderPassDescriptor, rect: SIMD4<Float>, shadow: Bool, guides: Bool = true,
@@ -801,6 +917,15 @@ final class PaperRenderer {
         guard let paperTex, let fine, let fineStroke, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         let gold = paper.flecks > 0
         let shown: Copybook? = showCopybook && copyTex != nil && copybook?.isHidden == false ? copybook : nil
+        // Include every tap of the minification filter and the adjacent texel
+        // used by bilinear interpolation. Outside this box the layer is zero.
+        func sampleBounds(_ box: Box?) -> SIMD4<Float> {
+            guard let b = box else { return SIMD4(1, 1, -1, -1) }
+            let w = Float(fineWidth), h = Float(fineHeight)
+            let dx = 1 / w + 0.5 / rect.z, dy = 1 / h + 0.5 / rect.w
+            return SIMD4(Float(b.x0) / w - dx, Float(b.y0) / h - dy,
+                         Float(b.x1) / w + dx, Float(b.y1) / h + dy)
+        }
         var u = CompositeUniforms(
             rect: rect,
             tint: SIMD4(paper.tint.vec, Float(paper.fiber)),
@@ -809,7 +934,8 @@ final class PaperRenderer {
             hover: hover,
             misc: SIMD4(Float(paper.flecks), bare ? 2 : (shadow ? 1 : 0), Float(width) / Float(max(height, 1)), guides ? 1 : 0),
             copy: shown.map { SIMD4(Float($0.cx), Float($0.cy), Float($0.width), Float($0.width * $0.aspect)) } ?? SIMD4(0, 0, 1, 1),
-            copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0))
+            copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0),
+            fineBounds: sampleBounds(fineContent), strokeBounds: sampleBounds(fineBox))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
@@ -859,6 +985,7 @@ final class PaperRenderer {
 
     func loadInk(_ data: Data) {
         guard data.count == width * height * 8 else { return }
+        baseDirtyTiles = Array(repeating: true, count: tileUntil.count)
         data.withUnsafeBytes { raw in
             for tex in dry {
                 tex.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,

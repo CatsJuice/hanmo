@@ -66,15 +66,20 @@ final class StrokeEngine {
     private var maxWidth: Float { max(2, brush.maxWidthCM * pxPerCM) }
     private var softness: Float { Float(brush.kind.softness) }
 
-    func takeStamps() -> (contact: [StampInstance], seep: [StampInstance], min: SIMD2<Float>, max: SIMD2<Float>) {
-        defer {
-            stamps.removeAll(keepingCapacity: true)
-            seepStamps.removeAll(keepingCapacity: true)
-            boundsMin = SIMD2(repeating: .greatestFiniteMagnitude)
-            boundsMax = SIMD2(repeating: -.greatestFiniteMagnitude)
-        }
-        return (stamps, seepStamps, boundsMin, boundsMax)
+    typealias PendingStamps = (contact: [StampInstance], seep: [StampInstance], min: SIMD2<Float>, max: SIMD2<Float>)
+
+    /// The renderer uploads the stamps synchronously. Clear after the upload so both
+    /// arrays can keep their storage for the next frame.
+    func withPendingStamps<Result>(_ consume: (PendingStamps) -> Result) -> Result {
+        let result = consume((stamps, seepStamps, boundsMin, boundsMax))
+        if !stamps.isEmpty { stamps.removeAll(keepingCapacity: true) }
+        if !seepStamps.isEmpty { seepStamps.removeAll(keepingCapacity: true) }
+        boundsMin = SIMD2(repeating: .greatestFiniteMagnitude)
+        boundsMax = SIMD2(repeating: -.greatestFiniteMagnitude)
+        return result
     }
+
+    func takeStamps() -> PendingStamps { withPendingStamps { $0 } }
 
     // MARK: Sensor mapping
 
@@ -308,9 +313,10 @@ final class StrokeEngine {
         let pigment = 2.6 * (0.55 + 0.45 * min(1, load / 0.3))
         // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
         let water = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin / (1 + 0.5 * speedN)
-        stamps.append(instance(root: r, tip: tp, width: w, pigment: pigment, water: water))
+        let stamp = instance(root: r, tip: tp, width: w, pigment: pigment, water: water)
+        stamps.append(stamp)
         // A dry brush only touches here and there, so it gives up its last ink slowly.
-        let touching = max(0.2, 1 - 0.8 * currentDryness)
+        let touching = max(0.2, 1 - 0.8 * stamp.radii.z)
         consume(area: stepLength * w * (0.45 + 1.1 * load) * touching)
     }
 

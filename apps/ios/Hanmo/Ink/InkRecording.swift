@@ -248,10 +248,19 @@ final class InkRecorder {
     }
 
     var isReplayable: Bool {
-        let live = ops.filter { !undone.contains($0.tag) }
-        let lastClear = live.lastIndex { $0.op.kind == .clear }
-        let after = lastClear.map { live[($0 + 1)...] } ?? live[...]
-        return (fromBlank || lastClear != nil) && after.contains { $0.op.kind == .stroke }
+        // Check the most recent live ops first. A stroke on a sheet started blank can
+        // answer immediately; a legacy sheet needs a clear before its first replayable ink.
+        var hasStroke = false
+        for item in ops.reversed() where !undone.contains(item.tag) {
+            switch item.op.kind {
+            case .stroke:
+                if fromBlank { return true }
+                hasStroke = true
+            case .clear: return hasStroke
+            case .erase: continue
+            }
+        }
+        return false
     }
 }
 
