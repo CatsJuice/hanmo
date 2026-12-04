@@ -1,3 +1,4 @@
+import CoreMotion
 import MetalKit
 import SwiftUI
 import simd
@@ -13,6 +14,84 @@ private struct InkUniforms {
     var poolInk = SIMD4<Float>()
     var px = SIMD4<Float>()
     var wash = SIMD4<Float>()
+    var sway = SIMD4<Float>()
+}
+
+/// The device being shaken or tipped, for the liquid in the vessels to slosh with.
+///
+/// One feed of device motion (gyroscope and accelerometer fused) serves every vessel. Only
+/// changes count: a device lying still, or held steadily at any angle, reads as zero, and the
+/// vessels are woken only when the jolt clears a threshold, so they sleep as before otherwise.
+final class DeskMotion {
+    static let shared = DeskMotion()
+
+    /// Which way the liquid is thrown, in the device's own axes (x right, y up in portrait), in g.
+    private(set) var sway = SIMD2<Float>()
+    /// A stroke is being written on the paper.
+    var writing = false {
+        didSet { if !writing { quietUntil = CACurrentMediaTime() + 0.4 } }
+    }
+
+    private let manager = CMMotionManager()
+    private let vessels = NSHashTable<InkstoneView>.weakObjects()
+    private var rest = SIMD2<Float>()
+    private var primed = false
+    private var quietUntil: CFTimeInterval = 0
+    private var fake: Timer?
+
+    func attach(_ vessel: InkstoneView) {
+        vessels.add(vessel)
+        if Perf.sway {
+            if fake == nil {
+                let began = CACurrentMediaTime()
+                fake = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                    let t = (CACurrentMediaTime() - began).truncatingRemainder(dividingBy: 5)
+                    let jolt = t < 0.5 ? Float(sin(t * 4 * .pi)) * 0.6 : 0
+                    self?.feed(SIMD2(jolt, jolt * 0.4))
+                }
+            }
+            return
+        }
+        guard !manager.isDeviceMotionActive, manager.isDeviceMotionAvailable,
+              !UIAccessibility.isReduceMotionEnabled else { return }
+        primed = false
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let motion else { return }
+            // The liquid runs towards whichever side is tipped down, and is left behind when
+            // the device is jerked away from under it.
+            self?.feed(SIMD2(Float(motion.gravity.x - motion.userAcceleration.x),
+                             Float(motion.gravity.y - motion.userAcceleration.y)))
+        }
+    }
+
+    func detach(_ vessel: InkstoneView) {
+        vessels.remove(vessel)
+        if vessels.count == 0 {
+            manager.stopDeviceMotionUpdates()
+            fake?.invalidate()
+            fake = nil
+            sway = .zero
+        }
+    }
+
+    private func feed(_ pull: SIMD2<Float>) {
+        if !primed {
+            rest = pull
+            primed = true
+        }
+        // What the liquid has had time to level against.
+        rest += (pull - rest) * 0.04
+        let change = pull - rest
+        let size = simd_length(change)
+        let live = min(1.2, size - 0.04)
+        guard live > 0, !writing, CACurrentMediaTime() > quietUntil else {
+            sway = .zero
+            return
+        }
+        sway = change * (live / size)
+        for vessel in vessels.allObjects { vessel.shake() }
+    }
 }
 
 struct InkstoneCanvas: UIViewRepresentable {
@@ -81,6 +160,11 @@ final class InkstoneView: MTKView, MTKViewDelegate {
 
     private var lastFrame: CFTimeInterval = 0
     private var lastActivity: CFTimeInterval = 0
+    private var lastShake: CFTimeInterval = 0
+    /// The body of liquid swinging in the vessel: how far it has gone to one side, and how fast.
+    /// It rings at the rate a dish this size does, so shaking in time with it builds it up.
+    private var slosh = SIMD2<Float>()
+    private var sloshSpeed = SIMD2<Float>()
     private let start = CACurrentMediaTime()
 
     init(brush: BrushState, water: Bool = false) {
@@ -165,6 +249,32 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         if isPaused {
             lastFrame = 0
             isPaused = false
+        }
+    }
+
+    /// The device was jolted: the surface has to be stepped, but nothing else is disturbed.
+    fileprivate func shake() {
+        lastShake = CACurrentMediaTime()
+        if isPaused {
+            lastFrame = 0
+            isPaused = false
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { DeskMotion.shared.attach(self) } else { DeskMotion.shared.detach(self) }
+    }
+
+    /// The sway turned from the device's axes into the view's (y down), as it is held now.
+    private func swayUV() -> SIMD2<Float> {
+        let s = DeskMotion.shared.sway
+        if s == .zero { return s }
+        switch window?.windowScene?.interfaceOrientation {
+        case .portraitUpsideDown: return SIMD2(-s.x, s.y)
+        case .landscapeRight: return SIMD2(-s.y, -s.x)
+        case .landscapeLeft: return SIMD2(s.y, s.x)
+        default: return SIMD2(s.x, -s.y)
         }
     }
 
@@ -296,7 +406,11 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        if !needsRedraw && !hasFlow && !hasDye && !hasRipples && !hasWallFilm && !touching && !hovering && !tuftVisible {
+        let sway = swayUV()
+        let swinging = simd_length_squared(slosh) + simd_length_squared(sloshSpeed) * 0.005 > 0.0004
+        if swinging { lastShake = CACurrentMediaTime() }
+        if !swinging && !needsRedraw && !hasFlow && !hasDye && !hasRipples && !hasWallFilm && !touching && !hovering && !tuftVisible
+            && sway == .zero {
             let now = CACurrentMediaTime()
             // Keep the same clock for the first dip while the resting vessel's
             // existing image is already on screen.
@@ -341,14 +455,30 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         u.poolInk = water ? SIMD4(brush.waterMurk, 1) : SIMD4(brush.poolPigment, 0)
         u.wash = SIMD4(brush.pigment, releasing ? 1 : 0)
         u.px = SIMD4(Float(drawableSize.width), Float(drawableSize.height), 1 / Float(Self.grid), 1 / Float(Self.grid))
+        // How hard a pull of 1 g tilts the surface, per step.
+        let ring: Float = 2 * .pi * 2.2
+        for _ in 0..<2 {
+            let h = dt / 2
+            sloshSpeed += (sway * 5 * ring * ring - slosh * ring * ring - sloshSpeed * 0.26 * ring) * h
+            slosh += sloshSpeed * h
+        }
+        if !swinging && sway == .zero {
+            slosh = .zero
+            sloshSpeed = .zero
+        }
+        u.sway = SIMD4(sway.x * 0.03, sway.y * 0.03, slosh.x, slosh.y)
         filmLevel = 0
         impulse = 0
 
+        // Past this the view used to be asleep with these fields frozen as they were. If only a
+        // shaken surface keeps it awake, they stay frozen and just the ripples are stepped.
+        let settled = now - lastActivity > 6
+        if sway != .zero { hasRipples = true }
         if inPool && velocity != .zero { hasFlow = true }
         if inPool && (water ? releasing : speed > 0) { hasDye = true }
         if u.brushInk.w != 0 { hasRipples = true }
         if onWall && u.film.x > 0.001 { hasWallFilm = true }
-        if hasFlow {
+        if hasFlow && !settled {
             run(cb, advectPSO, target: vel[1], textures: [vel[0]], uniforms: &u)
             vel.swapAt(0, 1)
             run(cb, divergencePSO, target: dvg, textures: [vel[0]], uniforms: &u)
@@ -359,15 +489,20 @@ final class InkstoneView: MTKView, MTKViewDelegate {
             run(cb, projectPSO, target: vel[1], textures: [vel[0], prs[0]], uniforms: &u)
             vel.swapAt(0, 1)
         }
-        if hasDye {
+        if hasDye && !settled {
             run(cb, dyePSO, target: dye[1], textures: [dye[0], vel[0]], uniforms: &u)
             dye.swapAt(0, 1)
         }
         if hasRipples {
-            run(cb, wavePSO, target: wave[1], textures: [wave[0]], uniforms: &u)
-            wave.swapAt(0, 1)
+            // The surface is stepped per sixtieth of a second, so ripples travel as fast at
+            // the settling frame rate as they do under the brush.
+            for step in 0..<(dt > 1.0 / 45.0 ? 2 : 1) {
+                if step > 0 { u.brushInk.w = 0 }
+                run(cb, wavePSO, target: wave[1], textures: [wave[0]], uniforms: &u)
+                wave.swapAt(0, 1)
+            }
         }
-        if hasWallFilm {
+        if hasWallFilm && !settled {
             run(cb, filmPSO, target: film[1], textures: [film[0]], uniforms: &u)
             film.swapAt(0, 1)
         }
@@ -387,6 +522,6 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         let rate = touching || hovering ? 60 : 30
         if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
         // Let the ripples and the film settle before sleeping.
-        if now - lastActivity > 6 { isPaused = true }
+        if settled && now - lastShake > 5 { isPaused = true }
     }
 }

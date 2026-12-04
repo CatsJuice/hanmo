@@ -132,7 +132,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
-    private var drawingTouch: UITouch?
+    private var drawingTouch: UITouch? {
+        // Writing jolts the device too; the vessels stay asleep through it.
+        didSet { DeskMotion.shared.writing = drawingTouch != nil }
+    }
     fileprivate var hasDrawingTouch: Bool { drawingTouch != nil }
     private var pencilSeen = false
     private var strokeHasSnapshot = false

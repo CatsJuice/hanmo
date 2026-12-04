@@ -25,11 +25,15 @@ struct InkU {
     float4 poolInk;  // pigment strength of the pool, w = 1 for the bowl of clear water
     float4 px;       // view px.xy, sim texel.xy
     float4 wash;     // water bowl: pigment coming off the brush, how fast (0 = nothing)
+    float4 sway;     // xy = tilt a shaken vessel pushes the surface towards, per step; zw = how far the
+                     // body of liquid has swung to one side
 };
 
 static constant float RP = 0.60; // edge of the ink
 static constant float RI = 0.80; // top of the wall
 static constant float RO = 0.95; // outer edge
+// How readily the waterline follows the height of the surface at the wall.
+static constant float HEAVE = 8.0;
 
 static float ihash(float2 p) {
     float3 p3 = fract(float3(p.xyx) * 0.1031);
@@ -188,14 +192,23 @@ fragment float4 ink_film(FSOut in [[stage_in]], texture2d<float> film [[texture(
 fragment float4 ink_wave(FSOut in [[stage_in]], texture2d<float> wave [[texture(0)]], sampler s [[sampler(0)]],
                          constant InkU &u [[buffer(0)]]) {
     float2 t = u.px.zw;
-    float2 hc = wave.sample(s, in.uv).rg;
-    float lap = wave.sample(s, in.uv - float2(t.x, 0)).r + wave.sample(s, in.uv + float2(t.x, 0)).r
-              + wave.sample(s, in.uv - float2(0, t.y)).r + wave.sample(s, in.uv + float2(0, t.y)).r - 4.0 * hc.r;
+    float2 c = in.uv * 2.0 - 1.0;
+    float r = length(c);
+    float2 e = r > 1e-4 ? c / r : float2(0.0);
+    // The wall reflects. A texel beyond it repeats the surface at the wall, so a ripple arrives
+    // there at full height and the water rides up and down the porcelain instead of being
+    // pinned level at the edge.
+    float rc = min(r, RP - 2.0 * t.x);
+    float2 p = e * rc * 0.5 + 0.5;
+    float2 hc = wave.sample(s, p).rg;
+    float lap = wave.sample(s, p - float2(t.x, 0)).r + wave.sample(s, p + float2(t.x, 0)).r
+              + wave.sample(s, p - float2(0, t.y)).r + wave.sample(s, p + float2(0, t.y)).r - 4.0 * hc.r;
     float h = hc.r + (hc.r - hc.g) * 0.975 + 0.23 * lap;
-    h += brushFalloff(in.uv, u.brush.xy, u.brushB.z * 0.5) * u.brushInk.w;
+    h += brushFalloff(p, u.brush.xy, u.brushB.z * 0.5) * u.brushInk.w;
     h *= 0.996;
-    float r = length(in.uv * 2.0 - 1.0);
-    h *= 1.0 - smoothstep(RP - 0.02, RP + 0.01, r);
+    // A shaken vessel throws the liquid to one side: the whole surface is pushed towards a
+    // tilt, smoothly, so it sloshes as one body rather than in fronts off the wall.
+    h += dot(p * 2.0 - 1.0, u.sway.xy);
     return float4(h, hc.r, 0, 1);
 }
 
@@ -260,9 +273,23 @@ fragment float4 ink_render(FSOut in [[stage_in]],
 
     float streak = dye.sample(s, uv).r;
 
+    // Where the surface stands high at the wall the liquid has climbed the slope a little, and
+    // where it is low the porcelain shows. Every pixel out along a radius reads the same stretch
+    // of the edge, so the waterline stays one clean curve, and it eases off rather than stopping
+    // dead when the stirring gets rough.
+    float2 t = u.px.zw;
+    float2 edge = e * (RP - 3.0 * t.x) * 0.5 + 0.5;
+    float2 along = float2(-e.y, e.x) * t.x * 1.5;
+    float he = (wave.sample(s, edge + along).r + wave.sample(s, edge - along).r) * 0.5 * HEAVE;
+    // The liquid swung to one side stands up the wall there and draws back opposite.
+    he += dot(e, u.sway.zw);
+    float rp = RP + 0.032 * he / (1.0 + abs(he));
+    float hl = wave.sample(s, uv - float2(t.x, 0)).r, hr = wave.sample(s, uv + float2(t.x, 0)).r;
+    float hu = wave.sample(s, uv - float2(0, t.y)).r, hd = wave.sample(s, uv + float2(0, t.y)).r;
+
     // Ink is thin where it climbs the wall and opaque in the well.
-    float depth = 1.0 - smoothstep(RP - 0.11, RP + 0.012, r);
-    float liquid = 1.0 - smoothstep(RP - 0.004, RP + 0.012, r);
+    float depth = 1.0 - smoothstep(rp - 0.11, rp + 0.012, r);
+    float liquid = 1.0 - smoothstep(rp - 0.004, rp + 0.012, r);
     // A film dries darkest along its edges, and a standing bead is nearly opaque.
     float rimDark = saturate(length(gf) * 5.0) * (1.0 - wetFilm);
     float thick = depth * 8.0 + (film * 3.2 + rimDark * 0.3 + wetFilm * film * 4.0) * (1.0 - liquid);
@@ -270,7 +297,7 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     if (water) {
         // Shallow water over white porcelain: what tints it is the ink washed into it, and the
         // wisps still curling off the brush.
-        thick = depth * (0.9 + 0.5 * smoothstep(RP, 0.0, r));
+        thick = depth * (0.9 + 0.5 * smoothstep(rp, 0.0, r));
         porcelain *= mix(float3(1.0), float3(0.90, 0.955, 0.965), depth);
         // A cobalt line round the rim tells the bowl from the inkstone.
         float line = exp(-pow((r - 0.875) / 0.007, 2.0));
@@ -284,14 +311,12 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     col += gloss * wetFilm * (1.0 - liquid);
 
     // Liquid surface: ripples and the pressure of the stirred flow bend what it mirrors.
-    float2 t = u.px.zw;
-    float2 gh = float2(wave.sample(s, uv + float2(t.x, 0)).r - wave.sample(s, uv - float2(t.x, 0)).r,
-                       wave.sample(s, uv + float2(0, t.y)).r - wave.sample(s, uv - float2(0, t.y)).r);
+    float2 gh = float2(hr - hl, hd - hu);
     float2 gp = float2(prs.sample(s, uv + float2(t.x, 0)).r - prs.sample(s, uv - float2(t.x, 0)).r,
                        prs.sample(s, uv + float2(0, t.y)).r - prs.sample(s, uv - float2(0, t.y)).r);
     float2 gs = float2(dye.sample(s, uv + float2(t.x, 0)).r - dye.sample(s, uv - float2(t.x, 0)).r,
                        dye.sample(s, uv + float2(0, t.y)).r - dye.sample(s, uv - float2(0, t.y)).r);
-    float2 slope = gh * 2.2 + gp * 9.0 + gs * 0.25;
+    float2 slope = gh * 2.2 + gp * 9.0 + gs * 0.25 + u.sway.zw * 0.03;
     float3 ns = normalize(float3(-slope, 1.0));
 
     // The room above: a soft pool of daylight from the upper left that falls off smoothly,
@@ -340,7 +365,7 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     float3 reflected = warm * (light + bounce) * (1.0 - mirror) + sky * (1.0 - 0.6 * mirror) + mirrorTint + glint + ring;
     col += liquid * (reflected + swirl * (0.4 + 0.6 * depth));
     // Meniscus: a thin bright line where the ink climbs the porcelain, on the side facing the light.
-    float men = exp(-pow((r - RP) / 0.007, 2.0));
+    float men = exp(-pow((r - rp) / 0.007, 2.0));
     col += men * (0.05 + 0.13 * saturate(-dot(e, L.xy) * 1.4));
 
     float body = 1.0 - smoothstep(RO - aa, RO + aa, r);

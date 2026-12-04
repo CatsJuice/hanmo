@@ -10,6 +10,8 @@ final class Perf {
     static let noDamp = ProcessInfo.processInfo.arguments.contains("-perfNoDamp")
     static let noFine = ProcessInfo.processInfo.arguments.contains("-perfNoFine")
     static let awake = ProcessInfo.processInfo.arguments.contains("-perfAwake")
+    // A jolt every few seconds in place of the motion sensors, which the simulator lacks.
+    static let sway = ProcessInfo.processInfo.arguments.contains("-perfSway")
     // Switches for what the system's compositor has to do with the canvas: plain fills in place
     // of glass and materials over it, and a canvas layer nothing shows through.
     static let noGlass = ProcessInfo.processInfo.arguments.contains("-perfNoGlass")

@@ -26,6 +26,8 @@ uniform vec4 uWash;     // water bowl: pigment coming off the brush, how fast
 uniform vec4 uOrigin;   // the view's lower left corner in the framebuffer (gl px)
 
 const float RP = 0.60; // edge of the ink
+// How readily the waterline follows the height of the surface at the wall.
+const float HEAVE = 8.0;
 const float RI = 0.80; // top of the wall
 const float RO = 0.95; // outer edge
 
@@ -188,14 +190,19 @@ export const WAVE_FS = HEAD + /* glsl */ `
 uniform sampler2D uWave;
 void main() {
   vec2 t = uPx.zw;
-  vec2 hc = texture(uWave, vUV).rg;
-  float lap = texture(uWave, vUV - vec2(t.x, 0)).r + texture(uWave, vUV + vec2(t.x, 0)).r
-            + texture(uWave, vUV - vec2(0, t.y)).r + texture(uWave, vUV + vec2(0, t.y)).r - 4.0 * hc.r;
+  vec2 c = vUV * 2.0 - 1.0;
+  float r = length(c);
+  vec2 e = r > 1e-4 ? c / r : vec2(0.0);
+  // The wall reflects. A texel beyond it repeats the surface at the wall, so a ripple arrives
+  // there at full height and the water rides up and down the porcelain instead of being
+  // pinned level at the edge.
+  vec2 p = e * min(r, RP - 2.0 * t.x) * 0.5 + 0.5;
+  vec2 hc = texture(uWave, p).rg;
+  float lap = texture(uWave, p - vec2(t.x, 0)).r + texture(uWave, p + vec2(t.x, 0)).r
+            + texture(uWave, p - vec2(0, t.y)).r + texture(uWave, p + vec2(0, t.y)).r - 4.0 * hc.r;
   float h = hc.r + (hc.r - hc.g) * 0.975 + 0.23 * lap;
-  h += brushFalloff(vUV, uBrush.xy, uBrushB.z * 0.5) * uBrushInk.w;
+  h += brushFalloff(p, uBrush.xy, uBrushB.z * 0.5) * uBrushInk.w;
   h *= 0.996;
-  float r = length(vUV * 2.0 - 1.0);
-  h *= 1.0 - smoothstep(RP - 0.02, RP + 0.01, r);
   outColor = vec4(h, hc.r, 0, 1);
 }`;
 
@@ -254,13 +261,22 @@ void main() {
 
   float streak = texture(uDye, uv).r;
 
-  float depth = 1.0 - smoothstep(RP - 0.11, RP + 0.012, r);
-  float liquid = 1.0 - smoothstep(RP - 0.004, RP + 0.012, r);
+  // Where the surface stands high at the wall the liquid has climbed the slope a little, and
+  // where it is low the porcelain shows. Every pixel out along a radius reads the same stretch
+  // of the edge, so the waterline stays one clean curve.
+  vec2 t = uPx.zw;
+  vec2 edge = e * (RP - 3.0 * t.x) * 0.5 + 0.5;
+  vec2 along = vec2(-e.y, e.x) * t.x * 1.5;
+  float he = (texture(uWave, edge + along).r + texture(uWave, edge - along).r) * 0.5 * HEAVE;
+  float rp = RP + 0.013 * he / (1.0 + abs(he));
+
+  float depth = 1.0 - smoothstep(rp - 0.11, rp + 0.012, r);
+  float liquid = 1.0 - smoothstep(rp - 0.004, rp + 0.012, r);
   float rimDark = saturate(length(gf) * 5.0) * (1.0 - wetFilm);
   float thick = depth * 8.0 + (film * 3.2 + rimDark * 0.3 + wetFilm * film * 4.0) * (1.0 - liquid);
   bool water = uPoolInk.w > 0.5;
   if (water) {
-    thick = depth * (0.9 + 0.5 * smoothstep(RP, 0.0, r));
+    thick = depth * (0.9 + 0.5 * smoothstep(rp, 0.0, r));
     porcelain *= mix(vec3(1.0), vec3(0.90, 0.955, 0.965), depth);
     // A cobalt line round the rim tells the bowl from the inkstone.
     float line = exp(-pow((r - 0.875) / 0.007, 2.0));
@@ -273,7 +289,6 @@ void main() {
   col += gloss * wetFilm * (1.0 - liquid);
 
   // Liquid surface: ripples and the pressure of the stirred flow bend what it mirrors.
-  vec2 t = uPx.zw;
   vec2 gh = vec2(texture(uWave, uv + vec2(t.x, 0)).r - texture(uWave, uv - vec2(t.x, 0)).r,
                  texture(uWave, uv + vec2(0, t.y)).r - texture(uWave, uv - vec2(0, t.y)).r);
   vec2 gp = vec2(texture(uPrs, uv + vec2(t.x, 0)).r - texture(uPrs, uv - vec2(t.x, 0)).r,
@@ -324,7 +339,7 @@ void main() {
   vec3 swirl = water ? vec3(0.0) : mix(vec3(0.42, 0.42, 0.44), exp(-uPoolInk.rgb * 0.35), 0.5) * streak * 0.22;
   vec3 reflected = warm * (light + bounce) * (1.0 - mirror) + sky * (1.0 - 0.6 * mirror) + mirrorTint + glint + ring;
   col += liquid * (reflected + swirl * (0.4 + 0.6 * depth));
-  float men = exp(-pow((r - RP) / 0.007, 2.0));
+  float men = exp(-pow((r - rp) / 0.007, 2.0));
   col += men * (0.05 + 0.13 * saturate(-dot(e, L.xy) * 1.4));
 
   float body = 1.0 - smoothstep(RO - aa, RO + aa, r);
