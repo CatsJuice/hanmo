@@ -14,6 +14,9 @@ struct PaperSwap: Identifiable {
     /// The top of the dock along the bottom, in portrait, in global coordinates: the basket
     /// stands on it and slides in from the side instead of rising from the bottom edge.
     var floor: CGFloat?
+    /// The right edge of a dock running down the left side, in global coordinates: the basket
+    /// rises beside it rather than behind it.
+    var wall: CGFloat?
     let start = Date()
     let seed = Float.random(in: 0..<10)
 }
@@ -44,7 +47,8 @@ struct PaperSwapOverlay: View {
                 scene(t: context.date.timeIntervalSince(swap.start), size: geo.size,
                       from: swap.from.offsetBy(dx: -origin.x, dy: -origin.y),
                       to: swap.to.offsetBy(dx: -origin.x, dy: -origin.y),
-                      floor: swap.floor.map { $0 - origin.y })
+                      floor: swap.floor.map { $0 - origin.y },
+                      wall: swap.wall.map { $0 - origin.x })
             }
         }
         .ignoresSafeArea()
@@ -53,8 +57,8 @@ struct PaperSwapOverlay: View {
         .accessibilityHidden(true)
     }
 
-    private func scene(t: Double, size: CGSize, from: CGRect, to: CGRect, floor: CGFloat?) -> some View {
-        let basket = BasketPose(t: t, screen: size, floor: floor)
+    private func scene(t: Double, size: CGSize, from: CGRect, to: CGRect, floor: CGFloat?, wall: CGFloat?) -> some View {
+        let basket = BasketPose(t: t, screen: size, floor: floor, wall: wall)
         return ZStack(alignment: .topLeading) {
             Color.clear
             unroll(t: t, to: to)
@@ -173,11 +177,11 @@ private struct BasketPose {
     var squash: CGFloat = 0
     var tilt: Double = 0
 
-    init(t: Double, screen: CGSize, floor: CGFloat?) {
+    init(t: Double, screen: CGSize, floor: CGFloat?, wall: CGFloat?) {
         let k: CGFloat = min(screen.width, screen.height) < 600 ? 0.8 : 1
         size = CGSize(width: 120 * k, height: 128 * k)
         let bottom = floor.map { $0 - 8 } ?? screen.height - 24
-        frame = CGRect(x: 28, y: bottom - size.height, width: size.width, height: size.height)
+        frame = CGRect(x: (wall ?? 0) + 28, y: bottom - size.height, width: size.width, height: size.height)
 
         let r = t - SwapTiming.rise
         let spring = r <= 0 ? 0 : 1 - exp(-7 * r) * cos(11 * r)

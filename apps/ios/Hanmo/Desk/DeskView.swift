@@ -823,9 +823,12 @@ struct DeskView: View {
             markDirty()
             return
         }
-        // Along the bottom in portrait, the dock: the basket stands on it.
+        // Along the bottom in portrait, the dock: the basket stands on it. Down the left side
+        // (the Duo held sideways), the basket rises beside it rather than behind it.
         let portrait = dockFrame.width > dockFrame.height
-        let next = PaperSwap(old: old, fresh: nil, from: from, to: from, floor: portrait ? dockFrame.minY : nil)
+        let onLeft = !portrait && dockFrame.minX < (canvas.sheetFrame?.minX ?? 0)
+        let next = PaperSwap(old: old, fresh: nil, from: from, to: from,
+                             floor: portrait ? dockFrame.minY : nil, wall: onLeft ? dockFrame.maxX : nil)
         swap = next
         sheetHidden = true
         Task {
