@@ -60,11 +60,18 @@ interface Linked {
 // desk opens) finds its shaders already built. Whoever uses a program sets every uniform it reads.
 const linked = new WeakMap<GL, Map<string, Linked>>();
 
-function link(gl: GL, vs: string, fs: string): Linked {
-  let known = linked.get(gl);
-  if (!known) linked.set(gl, (known = new Map()));
-  const key = `${vs}\u0000${fs}`;
-  const had = known.get(key);
+interface Started {
+  program: WebGLProgram;
+  parts: [WebGLShader, string][];
+}
+
+// Programs handed to the driver but not yet asked about (see `prebuild`).
+const started = new WeakMap<GL, Map<string, Started>>();
+
+function begin(gl: GL, vs: string, fs: string, key: string): Started {
+  let m = started.get(gl);
+  if (!m) started.set(gl, (m = new Map()));
+  const had = m.get(key);
   if (had) return had;
   const p = gl.createProgram()!;
   const parts: [WebGLShader, string][] = [
@@ -73,6 +80,19 @@ function link(gl: GL, vs: string, fs: string): Linked {
   ];
   for (const [s] of parts) gl.attachShader(p, s);
   gl.linkProgram(p);
+  const made = { program: p, parts };
+  m.set(key, made);
+  return made;
+}
+
+function link(gl: GL, vs: string, fs: string): Linked {
+  let known = linked.get(gl);
+  if (!known) linked.set(gl, (known = new Map()));
+  const key = `${vs}\u0000${fs}`;
+  const had = known.get(key);
+  if (had) return had;
+  const { program: p, parts } = begin(gl, vs, fs, key);
+  started.get(gl)!.delete(key);
   // One question for the whole program: every answer makes the page wait for the GPU process
   // (most of all in Safari), so the shaders are asked only when the link has failed.
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
@@ -87,6 +107,26 @@ function link(gl: GL, vs: string, fs: string): Linked {
   const made = { program: p, uniforms: new Map<string, WebGLUniformLocation | null>() };
   known.set(key, made);
   return made;
+}
+
+/**
+ * Builds a program without holding the page up. Where the browser compiles in the background
+ * (KHR_parallel_shader_compile), it is asked whether the build is done, which answers at once,
+ * until it is; only then is it asked whether it worked, which then answers at once too. Without
+ * the extension this is `new Program`. Throws as `new Program` does when the build fails.
+ */
+export async function prebuild(gl: GL, vs: string, fs: string): Promise<void> {
+  const key = `${vs}\u0000${fs}`;
+  if (linked.get(gl)?.has(key)) return;
+  const { program } = begin(gl, vs, fs, key);
+  const ext = gl.getExtension('KHR_parallel_shader_compile');
+  if (ext) {
+    while (!gl.isContextLost() && !gl.getProgramParameter(program, ext.COMPLETION_STATUS_KHR)) {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+  }
+  if (gl.isContextLost()) return;
+  link(gl, vs, fs);
 }
 
 export class Program {

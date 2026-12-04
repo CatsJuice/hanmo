@@ -2,7 +2,7 @@
 // per-work blobs (gzip-compressed ink layers and recording, and a JPEG thumbnail).
 import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
 import { firstEngaged } from './embed';
-import { rebuildInk } from './rebuild';
+import { rebuildInk, releaseRebuildContext } from './rebuild';
 
 /** Everything a work keeps in the blob store, by key suffix. */
 const BLOBS = ['ink', 'fine', 'strokes', 'thumb', 'copybook'];
@@ -49,6 +49,11 @@ export class ArtworkStore {
   /** Works whose ink is still being written from their recording, with how far along (0…1).
    *  They cannot be opened until it is done. */
   preparing = new Map<string, number>();
+  /** Works waiting for their ink, in the order they will get it. */
+  private queue: Artwork[] = [];
+  /** The work the visitor tapped while its ink was being written: it goes next, and until it is
+   *  done the ink is written at full speed. */
+  private wanted: string | null = null;
   private db!: IDBDatabase;
   private listeners = new Set<Listener>();
   private version = 0;
@@ -142,16 +147,27 @@ export class ArtworkStore {
     }
     if (!todo.length) return;
     for (const w of todo) this.preparing.set(w.id, 0);
+    this.queue = todo;
     this.emit();
-    for (const w of todo) {
+    for (let w = this.queue.shift(); w; w = this.queue.shift()) {
       try {
         await this.rebuild(w);
       } catch (e) {
         console.warn('Could not write the ink of', w.title, e);
       }
       this.preparing.delete(w.id);
+      if (this.wanted === w.id) this.wanted = null;
       this.emit();
     }
+    releaseRebuildContext();
+  }
+
+  /** The visitor wants a work whose ink is still being written: it is written next, and quickly. */
+  hurry(id: string) {
+    if (!this.preparing.has(id)) return;
+    this.wanted = id;
+    const i = this.queue.findIndex((w) => w.id === id);
+    if (i > 0) this.queue.unshift(...this.queue.splice(i, 1));
   }
 
   private async rebuild(work: Artwork) {
@@ -170,6 +186,8 @@ export class ArtworkStore {
         this.emit();
       },
       gone,
+      // The visitor waits on this work, or on one queued behind it.
+      () => this.wanted !== null,
     );
     if (!result || gone()) return;
     // The fine layer first: the ink is what says the work is ready.

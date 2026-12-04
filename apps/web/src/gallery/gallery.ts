@@ -517,6 +517,8 @@ export class GalleryScreen {
           this.selection = next;
         } else if (!store.preparing.has(w.id)) {
           this.hooks.open(w, img);
+        } else {
+          store.hurry(w.id);
         }
       },
       onContext: (p) => {
