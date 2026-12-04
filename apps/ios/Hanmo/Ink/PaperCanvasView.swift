@@ -34,6 +34,12 @@ final class CanvasController: ObservableObject {
     func redo() { view?.redo() }
     func clear() { view?.clearSheet() }
     func resetZoom() { view?.resetZoom(animated: true) }
+    /// Eases the sheet back to rest and returns once it is there; at once if it already was.
+    func unzoom() async {
+        guard let view, isZoomed else { return }
+        let duration = view.resetZoom(animated: true)
+        if duration > 0 { try? await Task.sleep(for: .seconds(duration)) }
+    }
     /// Draws the whole sheet again, e.g. after it was hidden.
     func redraw() { view?.redraw() }
     func setPaper(_ paper: PaperKind) { view?.setPaper(paper) }
@@ -137,6 +143,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
+    /// The sheet easing back to rest: where it set out from, and when.
+    private var zoomBack: (zoom: CGFloat, pan: CGPoint, start: CFTimeInterval)?
+    private static let zoomBackDuration: CFTimeInterval = 0.35
     private var drawingTouch: UITouch? {
         // Writing jolts the device too; the vessels stay asleep through it.
         didSet { DeskMotion.shared.writing = drawingTouch != nil }
@@ -265,6 +274,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if let fine { renderer.loadFine(fine) }
         recorder.reset(width: size.width, height: size.height, continuing: recording, blank: ink == nil)
         engine.pxPerCM = Float(size.pxPerCM)
+        zoomBack = nil
         zoom = 1
         pan = .zero
         syncController()
@@ -593,11 +603,39 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if zoom <= 1.001 { pan = .zero }
     }
 
-    func resetZoom(animated: Bool) {
-        zoom = 1
-        pan = .zero
-        syncController()
+    /// Returns how long the sheet takes to get back to rest, 0 when it is there at once.
+    @discardableResult
+    func resetZoom(animated: Bool) -> CFTimeInterval {
+        let zoomed = abs(zoom - 1) > 0.01 || pan != .zero
+        guard animated, zoomed, window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            zoomBack = nil
+            zoom = 1
+            pan = .zero
+            syncController()
+            wake()
+            return 0
+        }
+        zoomBack = (zoom, pan, CACurrentMediaTime())
         wake()
+        return Self.zoomBackDuration
+    }
+
+    /// Moves the sheet a frame further back to rest.
+    private func stepZoomBack(now: CFTimeInterval) {
+        guard let back = zoomBack else { return }
+        let t = min(1, max(0, (now - back.start) / Self.zoomBackDuration))
+        let e = CGFloat(1 - pow(1 - t, 3))
+        zoom = back.zoom + (1 - back.zoom) * e
+        pan = CGPoint(x: back.pan.x * (1 - e), y: back.pan.y * (1 - e))
+        needsFull = true
+        lastActivity = now
+        lastInput = now
+        if t >= 1 {
+            zoomBack = nil
+            zoom = 1
+            pan = .zero
+            syncController()
+        }
     }
 
     @objc private func handleUndoTap() {
@@ -627,6 +665,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         switch g.state {
         case .began:
+            // The fingers take the sheet from wherever it was easing back to.
+            zoomBack = nil
             lastPinchPoint = point
         case .changed:
             let before = sheetRect
@@ -659,6 +699,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             return
         }
         switch g.state {
+        case .began:
+            zoomBack = nil
         case .changed:
             let d = g.translation(in: self)
             g.setTranslation(.zero, in: self)
@@ -870,6 +912,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         #endif
         defer { Perf.time("draw", since: now) }
         lastFrame = now
+        stepZoomBack(now: now)
         // The copybook's frame follows it, and the sheet as it is zoomed and slid about.
         if placing { showCopybookFrame() }
 

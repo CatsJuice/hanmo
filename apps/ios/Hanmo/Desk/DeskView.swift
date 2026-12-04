@@ -804,7 +804,16 @@ struct DeskView: View {
     }
 
     /// Lays a new sheet with `lay`, crumpling the old one into the waste-paper basket on the way.
+    /// A zoomed sheet first eases back to rest, so it is the whole sheet that is thrown away.
     private func changeSheet(_ lay: @escaping () -> Void) {
+        guard canvas.isZoomed, !reduceMotion, swap == nil else { throwAwaySheet(lay); return }
+        Task {
+            await canvas.unzoom()
+            throwAwaySheet(lay)
+        }
+    }
+
+    private func throwAwaySheet(_ lay: @escaping () -> Void) {
         let scale = UIScreen.main.scale
         let side = { (r: CGRect) in Int(max(r.width, r.height) * scale) }
         guard !reduceMotion, swap == nil, let from = canvas.sheetFrame,
