@@ -17,6 +17,8 @@ final class CanvasController: ObservableObject {
     @Published var playLength: Double = 0
     @Published var isPlaying = false
     var onStrokeEnd: (() -> Void)?
+    /// The pen is writing with a brush that has no ink left on it.
+    var onDry: (() -> Void)?
     var hasDrawingTouch: Bool { view?.hasDrawingTouch == true }
     /// 字帖: the copybook is being placed, so the pen moves it about instead of writing.
     @Published fileprivate(set) var placingCopybook = false
@@ -729,6 +731,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         // A dry brush leaves no mark, so there is nothing to undo.
         strokeHasSnapshot = engine.brush.load > 0.003
+        if !strokeHasSnapshot { reportDry() }
         let first = sample(touch)
         let seed = Float.random(in: 0...1)
         if strokeHasSnapshot {
@@ -761,7 +764,19 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             engine.move(s)
             if strokeHasSnapshot { recorder.add(s) }
         }
+        // Ran dry partway through and still writing.
+        if engine.brush.load <= 0.003 { reportDry() }
         wake(full: false)
+    }
+
+    /// When the dry brush was last reported, so a dry stroke does not report every touch.
+    private var dryReportedAt: TimeInterval = -.infinity
+
+    private func reportDry() {
+        let now = CACurrentMediaTime()
+        guard now - dryReportedAt > 0.5 else { return }
+        dryReportedAt = now
+        controller?.onDry?()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
