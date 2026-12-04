@@ -21,6 +21,7 @@
 		3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */; };
 		51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E7100B3E836BB080BB13B0 /* DeskObjects.swift */; };
 		55F9D92F82AAF3C93B3F1989 /* Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDEF695C7C1FDD84ECB1B270 /* Device.swift */; };
+		584E4B41059BEB3D74DBE339 /* ReplayProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A972A6088EA4A0CBBABD5CBB /* ReplayProbe.swift */; };
 		6192D4801B54A91B71D0D733 /* Glass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */; };
 		626FD03F1BD263A04769B394 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BB19C27D27F685BBE90BA20 /* Models.swift */; };
 		64A3D05E90B971357B3AFF66 /* PlaybackVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */; };
@@ -77,6 +78,7 @@
 		9A525DF8BBF5BA80BFB9AC91 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		A5BFDFFE8970149E7CDF9116 /* Surfaces.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Surfaces.metal; sourceTree = "<group>"; };
 		A5CC2533A19B62A45DDE112B /* Hanmo.storekit */ = {isa = PBXFileReference; path = Hanmo.storekit; sourceTree = "<group>"; };
+		A972A6088EA4A0CBBABD5CBB /* ReplayProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplayProbe.swift; sourceTree = "<group>"; };
 		ADF4F7EA2F35F508EF286530 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B93708C4BE94A5C24F75E217 /* InkRebuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkRebuild.swift; sourceTree = "<group>"; };
@@ -188,6 +190,7 @@
 				0AB708716B6FD36D592BAD2B /* PaperCanvasView.swift */,
 				CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */,
 				E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */,
+				A972A6088EA4A0CBBABD5CBB /* ReplayProbe.swift */,
 				363AB205774D602DDBA85F8F /* StrokeEngine.swift */,
 			);
 			path = Ink;
@@ -351,6 +354,7 @@
 				64A3D05E90B971357B3AFF66 /* PlaybackVideo.swift in Sources */,
 				F1BC72C5FCEC19B835FD7420 /* PlaybackView.swift in Sources */,
 				FA0911FFBF91042B6BB92C45 /* ProStore.swift in Sources */,
+				584E4B41059BEB3D74DBE339 /* ReplayProbe.swift in Sources */,
 				8F6F120B0E826326121D2831 /* SampleBaker.swift in Sources */,
 				A99650E49CB88A01A7BCF445 /* SettingsView.swift in Sources */,
 				25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */,

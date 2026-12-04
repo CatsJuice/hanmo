@@ -129,6 +129,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var playbackPaused = false
     var playbackSpeed: Double = 1
     private var lastPlayheadSync: CFTimeInterval = 0
+    #if DEBUG
+    private lazy var probe = ReplayProbe.make()
+    #endif
 
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
@@ -511,6 +514,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         renderer.clear()
         player = InkPlayer(recording: recording)
         playbackPaused = false
+        #if DEBUG
+        if let probe {
+            playbackSpeed = probe.speed
+            print("REPLAYPROBE play ops=\(recording.ops.count) duration=\(player?.duration ?? 0)")
+        }
+        #endif
         controller?.playLength = player?.duration ?? 0
         syncPlayhead()
         wake()
@@ -840,7 +849,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func draw(in view: MTKView) {
         guard let renderer, renderer.width > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
         let now = CACurrentMediaTime()
-        let dt = lastFrame > 0 ? min(0.1, now - lastFrame) : 1.0 / 60.0
+        var dt = lastFrame > 0 ? min(0.1, now - lastFrame) : 1.0 / 60.0
+        #if DEBUG
+        if let probe, player != nil { dt = probe.frameDT(real: dt) }
+        #endif
         defer { Perf.time("draw", since: now) }
         lastFrame = now
         // The copybook's frame follows it, and the sheet as it is zoomed and slid about.
@@ -930,6 +942,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             cp.colorAttachments[0].loadAction = needsFull ? .dontCare : .load
             cp.colorAttachments[0].storeAction = .store
             renderer.encodeComposite(into: cb, pass: cp, rect: rect, shadow: true, scissors: needsFull ? nil : scissors)
+            #if DEBUG
+            if let probe, player != nil { probe.capture(cb: cb, renderer: renderer, cache: cache, rect: rect) }
+            #endif
         }
         needsFull = false
         let asked = CACurrentMediaTime()
@@ -946,7 +961,13 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             needsFull = true
         }
         Perf.track("paper", cb)
+        #if DEBUG
+        if let probe, let player { probe.schedule(cb: cb, clock: player.clock, op: player.opIndex) }
+        #endif
         cb.commit()
+        #if DEBUG
+        if let probe, let player, player.isFinished, player.clock >= player.duration, probe.loopFinished() { restart() }
+        #endif
 
         // Stop the display link once the ink has dried and nothing is moving.
         if engine.isActive || renderer.isWet { lastActivity = now }

@@ -302,6 +302,8 @@ final class InkPlayer {
     }
 
     var isFinished: Bool { index >= recording.ops.count }
+    /// The op being played.
+    var opIndex: Int { index }
 
     /// Moves the clock on by `dt` and feeds the engine and the renderer what happened meanwhile.
     /// Returns areas the rubber changed, and whether the whole sheet changed.
