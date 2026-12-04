@@ -29,8 +29,14 @@ struct DeskView: View {
     /// The old sheet being thrown away and the new one unrolled; the live sheet hides meanwhile.
     @State private var swap: PaperSwap?
     @State private var sheetHidden = false
+    /// The "dip the brush" notice, shown for a while after the pen writes with a dry brush.
+    @State private var dryShown = false
+    @State private var dryTask: Task<Void, Never>?
     /// Where the dock lies on screen, for the basket to stand on in portrait.
     @State private var dockFrame: CGRect = .zero
+    /// The radius of the screen's (or the window's) corners, once read: the dock's corners run
+    /// concentric with them, its margin in.
+    @State private var screenCorner: CGFloat?
     @State private var canvasFrame: CGRect = .zero
     /// How tall the brushes stand, which can set the height of the dock along the bottom.
     @State private var brushHeight: CGFloat = 0
@@ -176,6 +182,7 @@ struct DeskView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { deskSize = $0 }
         .background { HingeReader(partlyOpen: $hingeBent) }
+        .background { ScreenCornerReader(radius: $screenCorner).ignoresSafeArea() }
         .animation(.spring(duration: 0.45, bounce: 0.12), value: folded)
         .ignoresSafeArea(.container, edges: [.top, .bottom])
     }
@@ -185,7 +192,7 @@ struct DeskView: View {
     /// `height`, when the hinge is bent: the whole of the half below the crease, the bowls and
     /// the brushes grown into it.
     private func tallDock(width: CGFloat, height: CGFloat? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
+        let corner: CGFloat = 34
         let padding: CGFloat = 20
         let brushWidth: CGFloat = height == nil ? 230 : 200
         let left = width - 24 - 2 * padding - brushWidth - 16
@@ -214,10 +221,7 @@ struct DeskView: View {
         }
         .padding(padding)
         .frame(width: width - 24, height: height.map { $0 - 12 })
-        .clipShape(shape)
-        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
-        .contentShape(shape)
-        .deskClearGlass(in: shape)
+        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
@@ -467,6 +471,43 @@ struct DeskView: View {
             }
             .onChanged(of: restFrame) { onCanvasFrame($0) }
             .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar.padding(.bottom, insets.bottom) } }
+            .overlay(alignment: .top) {
+                if dryShown {
+                    dryNotice
+                        .padding(.top, insets.top + 16)
+                        .padding(.leading, insets.leading)
+                        .padding(.trailing, insets.trailing)
+                        .transition(.opacity.combined(with: .offset(y: -10)))
+                }
+            }
+            .animation(.spring(duration: 0.3), value: dryShown)
+    }
+
+    /// Tells the writer the brush has no ink left on it. It takes no touches, so the pen can go
+    /// on over it.
+    private var dryNotice: some View {
+        Text("笔上已经没有墨了，先去蘸墨吧")
+            .font(.system(size: 15, weight: .semibold, design: .serif))
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(minHeight: 40)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+            .environment(\.colorScheme, desk.isLight ? .light : .dark)
+            .padding(.horizontal, 12)
+            .allowsHitTesting(false)
+            .accessibilityAddTraits(.isStaticText)
+    }
+
+    private func showDry() {
+        dryShown = true
+        dryTask?.cancel()
+        dryTask = Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            if !Task.isCancelled { dryShown = false }
+        }
     }
 
     /// While the copybook is being placed: what the hand can do, and the way out.
@@ -564,7 +605,7 @@ struct DeskView: View {
     /// The tools, on a floating glass dock: down the right in landscape, along the bottom in
     /// portrait. Inkstone and water bowl are the same size; the paper settings come last.
     private func dock(landscape: Bool, size: CGSize) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        let corner: CGFloat = 30
         let spacing: CGFloat = landscape ? 10 : 12
         let stack = landscape ? AnyLayout(VStackLayout(spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
         // Along the bottom everything has to fit across the screen, so the bowls take what the
@@ -608,10 +649,7 @@ struct DeskView: View {
         .frame(minHeight: landscape ? nil : bowl + 64)
         .fixedSize(horizontal: false, vertical: !landscape)
         .frame(maxWidth: landscape ? nil : size.width - 24)
-        .clipShape(shape)
-        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
-        .contentShape(shape)
-        .deskClearGlass(in: shape)
+        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding(landscape ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 12) : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
     }
@@ -619,7 +657,7 @@ struct DeskView: View {
     /// The iPhone's dock, along the bottom: the two bowls side by side, the gauge and the paper
     /// under them, and the brushes down the right.
     private func phoneDock(size: CGSize) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let corner: CGFloat = 28
         let brushWidth: CGFloat = 178
         let left = max(120, size.width - 24 - 24 - brushWidth - 10)
         let bowl = (left - 10) / 2
@@ -640,10 +678,7 @@ struct DeskView: View {
         }
         .padding(12)
         .frame(width: size.width - 24)
-        .clipShape(shape)
-        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
-        .contentShape(shape)
-        .deskClearGlass(in: shape)
+        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
@@ -756,6 +791,7 @@ struct DeskView: View {
         canvas.setCopybookImage(store.loadCopybook(for: artwork))
         canvas.onCopybook = { artwork.copybook = $0 }
         canvas.onStrokeEnd = { markDirty() }
+        canvas.onDry = { showDry() }
         if ProcessInfo.processInfo.arguments.contains("-demo") { canvas.view?.runDemo() }
         #if DEBUG
         showForScreenshot()
