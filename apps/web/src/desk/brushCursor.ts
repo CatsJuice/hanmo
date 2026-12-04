@@ -349,7 +349,8 @@ export class BrushCursor {
     const canvas = this.head?.canvas ?? document.createElement('canvas');
     canvas.width = Math.ceil(w * dpr);
     canvas.height = Math.ceil(h * dpr);
-    const c = canvas.getContext('2d')!;
+    // Read back straight after drawing: kept on the CPU, the read does not wait on a busy GPU.
+    const c = canvas.getContext('2d', { willReadFrequently: true })!;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawBrushHead(c, kind, w, h, { ink: look.ink, load, scale });
     // How wide the head is at each column, for pressing it out to the width of the stroke.

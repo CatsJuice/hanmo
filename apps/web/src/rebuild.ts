@@ -2,7 +2,7 @@
 // off screen, and hands back the settled ink. This is how the sample works get their ink: only
 // their recordings come with the site, and the ink is written the first time it is opened.
 import { BrushState, findPaper, InkPlayer, simulationSize, StrokeEngine, type Artwork, type InkRecording } from '@hanmo/core';
-import { createContext, PaperRenderer } from '@hanmo/render';
+import { createContext, PaperRenderer, paperShaders, prebuild, type GL } from '@hanmo/render';
 import { whenIdle } from './activity';
 import { WEB_SIM_PIXELS } from './desk/paper';
 
@@ -13,21 +13,57 @@ export interface RebuiltInk {
   height: number;
 }
 
-/** Lets the page breathe between slices of work, and waits out whatever the visitor is doing: a
- *  slice holds the thread and the GPU for a frame's worth, which a scroll or a stroke would feel. */
-const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => whenIdle());
+// One context for every work written, kept until `releaseRebuildContext`: each new context would
+// build all the sheet's shaders again.
+let shared: GL | null = null;
 
-/**
- * Plays `recording` on a sheet the size of `work` as fast as the page allows, a slice at a time
- * so the page stays responsive. `progress` is told how far along it is, 0…1, now and then.
- * `cancelled` stops it early (the work was deleted).
- */
-export async function rebuildInk(work: Artwork, recording: InkRecording, progress?: (p: number) => void, cancelled?: () => boolean): Promise<RebuiltInk | null> {
+async function context(): Promise<GL> {
+  if (shared && !shared.isContextLost()) return shared;
   // A context of its own, so nothing here disturbs the page's drawing state.
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const gl = createContext(canvas);
+  for (const [vs, fs] of paperShaders()) await prebuild(gl, vs, fs);
+  shared = gl;
+  return gl;
+}
+
+/** Lets go of the context once there is nothing more to write. */
+export function releaseRebuildContext() {
+  shared?.getExtension('WEBGL_lose_context')?.loseContext();
+  shared = null;
+}
+
+/** Just after the page has handed over a frame: what is done now has until the next to finish. */
+const afterFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+/** Resolves once the GPU has done all `gl` was given, without holding the page up meanwhile. */
+async function drained(gl: GL) {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.flush();
+  if (!sync) return;
+  while (!gl.isContextLost() && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((resolve) => setTimeout(resolve, 1));
+  gl.deleteSync(sync);
+}
+
+/**
+ * Plays `recording` on a sheet the size of `work`, a slice each display frame while the page is
+ * left alone. The GPU is shared with the page, so a slice is sized by how long the GPU takes over
+ * it, not by how long it takes to hand it over: handed over in one go, a few hundred steps of the
+ * simulation keep the GPU, and so the page, busy for a good part of a second. `progress` is told
+ * how far along it is, 0…1, now and then. `cancelled` stops it early (the work was deleted).
+ * `urgent` (the visitor is waiting for this work) gives it bigger slices and no pauses.
+ */
+export async function rebuildInk(
+  work: Artwork,
+  recording: InkRecording,
+  progress?: (p: number) => void,
+  cancelled?: () => boolean,
+  urgent?: () => boolean,
+): Promise<RebuiltInk | null> {
+  const gl = await context();
   const renderer = new PaperRenderer(gl);
+  let inFlight: WebGLSync | null = null;
   try {
     renderer.fineBudget = 8_000_000;
     renderer.paper = findPaper(work.paperID);
@@ -49,29 +85,64 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       renderer.simulate(dt, clock);
       clock += dt;
     };
+
+    // How many calls of `step` go into a slice. Left alone, one slice goes to the GPU each display
+    // frame and the next waits until it is done: when it is not done by the next frame the GPU had
+    // too much (the page's frame waits behind it), so slices shrink; when it is, they grow a little.
+    // Waiting for the visitor, slices are timed instead and may hold the GPU for a few frames.
+    let budget = 2;
+    const slice = async (more: () => boolean, dt: number) => {
+      let hurry = false;
+      for (;;) {
+        hurry = urgent?.() ?? false;
+        if (hurry) {
+          // Everything before the new fence is done once it is, the last slice too.
+          if (inFlight) {
+            await drained(gl);
+            if (!gl.isContextLost()) gl.deleteSync(inFlight);
+            inFlight = null;
+          }
+          break;
+        }
+        await afterFrame();
+        await whenIdle();
+        if (gl.isContextLost() || !inFlight) break;
+        if (gl.clientWaitSync(inFlight, 0, 0) === gl.TIMEOUT_EXPIRED) {
+          budget = Math.max(1, budget * 0.7);
+          continue;
+        }
+        gl.deleteSync(inFlight);
+        inFlight = null;
+        budget = Math.min(200, budget * 1.1 + 0.5);
+        break;
+      }
+      const began = performance.now();
+      const n = Math.max(1, Math.round(budget));
+      for (let i = 0; i < n && more(); i++) step(dt);
+      if (hurry) {
+        await drained(gl);
+        const took = performance.now() - began;
+        budget = Math.min(200, Math.max(1, budget * Math.min(2, Math.max(0.5, 40 / Math.max(took, 1)))));
+      } else {
+        inFlight = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+    };
+
     const dt = 1 / 60;
     // Drying takes the last fifth of the bar.
     while (player.clock < player.duration) {
-      const until = performance.now() + 14;
-      while (player.clock < player.duration && performance.now() < until) step(dt);
+      await slice(() => player.clock < player.duration, dt);
       progress?.((0.8 * player.clock) / Math.max(player.duration, 0.01));
-      // Wait for the GPU, or it queues up work faster than it does it.
-      gl.finish();
-      await yieldToPage();
-      if (cancelled?.()) return null;
+      if (cancelled?.() || gl.isContextLost()) return null;
     }
     // Let every last drop settle and dry.
-    let waited = 0;
-    while (renderer.isWet && waited < 150) {
-      const until = performance.now() + 14;
-      while (renderer.isWet && waited < 150 && performance.now() < until) {
-        step(0.05);
-        waited += 0.05;
-      }
-      progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
-      gl.finish();
-      await yieldToPage();
-      if (cancelled?.()) return null;
+    const dryFrom = clock;
+    const drying = () => renderer.isWet && clock - dryFrom < 150;
+    while (drying()) {
+      await slice(drying, 0.05);
+      progress?.(0.8 + 0.2 * Math.min(1, (clock - dryFrom) / 30));
+      if (cancelled?.() || gl.isContextLost()) return null;
     }
     const reading = renderer.inkData();
     if (!reading) return null;
@@ -79,7 +150,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     progress?.(1);
     return { ink, fine, width: renderer.width, height: renderer.height };
   } finally {
+    if (inFlight && !gl.isContextLost()) gl.deleteSync(inFlight);
     renderer.dispose();
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }
