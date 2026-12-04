@@ -136,24 +136,71 @@ private struct Checkerboard: View {
 struct ShareAnchor: UIViewRepresentable {
     @MainActor
     final class Box {
-        fileprivate weak var view: UIView?
+        /// Every view made for this anchor. SwiftUI may build more than one, and a view put
+        /// behind a bar button is not always the one on screen: on iPadOS 27 it never reaches a
+        /// window at all.
+        private let views = NSHashTable<UIView>.weakObjects()
+
+        /// Where the panel that asked for the share was pointing, taken while it goes away.
+        private var source: (item: UIPopoverPresentationControllerSourceItem?, view: UIView?, rect: CGRect)?
+
+        fileprivate func add(_ view: UIView) { views.add(view) }
+
+        /// The anchor's view that is in a window now.
+        private var shownView: UIView? {
+            views.allObjects.first { $0.window != nil && !$0.isHidden }
+        }
 
         /// Brings up the system share sheet for `url`, once whatever is on top has gone away.
         func present(_ url: URL, attempt: Int = 0) {
-            guard let view, view.window != nil else { return }
+            if attempt == 0 { source = nil }
+            let view = shownView
+            guard let window = view?.window ?? Self.keyWindow else { return }
             // The controller the button belongs to, so that inside a full-screen cover the sheet
             // goes over the cover, not the screen under it.
             var responder: UIResponder? = view
             while let r = responder, !(r is UIViewController) { responder = r.next }
-            guard let root = (responder as? UIViewController) ?? view.window?.rootViewController else { return }
-            if root.presentedViewController != nil, attempt < 30 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.present(url, attempt: attempt + 1) }
-                return
+            guard let base = (responder as? UIViewController) ?? window.rootViewController else { return }
+
+            var top = base
+            while let next = top.presentedViewController { top = next }
+            if top !== base {
+                // The panel the button opened is still going away. It knows where the button
+                // is, which the anchor may not.
+                if source == nil, let popover = top.presentationController as? UIPopoverPresentationController {
+                    source = (popover.sourceItem, popover.sourceView, popover.sourceRect)
+                }
+                if attempt < 30 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.present(url, attempt: attempt + 1) }
+                    return
+                }
             }
+
             let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            sheet.popoverPresentationController?.sourceView = view
-            sheet.popoverPresentationController?.sourceRect = view.bounds
-            root.present(sheet, animated: true)
+            if let popover = sheet.popoverPresentationController {
+                if let view {
+                    popover.sourceView = view
+                    popover.sourceRect = view.bounds
+                } else if let source, source.item != nil || source.view?.window != nil {
+                    if let item = source.item {
+                        popover.sourceItem = item
+                    } else {
+                        popover.sourceView = source.view
+                        popover.sourceRect = source.rect
+                    }
+                } else {
+                    // Nothing to point at: the top corner, where the bar keeps the button.
+                    popover.sourceView = window
+                    popover.sourceRect = CGRect(x: window.bounds.maxX - 60, y: window.safeAreaInsets.top, width: 1, height: 1)
+                }
+            }
+            top.present(sheet, animated: true)
+        }
+
+        private static var keyWindow: UIWindow? {
+            UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+                .first
         }
     }
 
@@ -162,9 +209,9 @@ struct ShareAnchor: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.isUserInteractionEnabled = false
-        anchor.view = view
+        anchor.add(view)
         return view
     }
 
-    func updateUIView(_ view: UIView, context: Context) { anchor.view = view }
+    func updateUIView(_ view: UIView, context: Context) { anchor.add(view) }
 }
