@@ -753,6 +753,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Another finger joined a finger stroke: that is a pinch starting, not a dry brush.
+        if let drawingTouch, drawingTouch.type != .pencil { dropPendingDry() }
         guard player == nil, drawingTouch == nil, let renderer, renderer.width > 0 else { return }
         if isPlacing {
             // Alone on the sheet, a finger or the pen takes hold of the copybook; two fingers
@@ -782,7 +784,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         // A dry brush leaves no mark, so there is nothing to undo.
         strokeHasSnapshot = engine.brush.load > 0.003
-        if !strokeHasSnapshot { reportDry() }
+        if !strokeHasSnapshot { reportDry(for: touch) }
         let first = sample(touch)
         let seed = Float.random(in: 0...1)
         if strokeHasSnapshot {
@@ -816,7 +818,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             if strokeHasSnapshot { recorder.add(s) }
         }
         // Ran dry partway through and still writing.
-        if engine.brush.load <= 0.003 { reportDry() }
+        if engine.brush.load <= 0.003 {
+            // A second finger on the glass means a pinch is on its way, not writing.
+            if touch.type != .pencil, (event?.allTouches?.count ?? 1) > 1 { dropPendingDry() } else { reportDry(for: touch) }
+        }
         wake(full: false)
     }
 
@@ -828,6 +833,35 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         guard now - dryReportedAt > 0.5 else { return }
         dryReportedAt = now
         controller?.onDry?()
+    }
+
+    /// A dry finger stroke waiting to be reported.
+    private var pendingDry: DispatchWorkItem?
+
+    /// The pen is reported at once. A finger may only be the first of a pinch, so it is reported
+    /// once it has gone on alone for a moment, or lifted without a second finger joining it.
+    private func reportDry(for touch: UITouch) {
+        if touch.type == .pencil { reportDry(); return }
+        guard pendingDry == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingDry = nil
+            if self.drawingTouch === touch { self.reportDry() }
+        }
+        pendingDry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func dropPendingDry() {
+        pendingDry?.cancel()
+        pendingDry = nil
+    }
+
+    /// The finger lifted on its own: it was writing after all.
+    private func flushPendingDry() {
+        guard pendingDry != nil else { return }
+        dropPendingDry()
+        reportDry()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -844,6 +878,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             wake(full: false)
             return
         }
+        flushPendingDry()
         let last = sample(touch)
         engine.move(last)
         engine.end()
@@ -870,6 +905,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             return
         }
         // A second finger arrived (pinch) or the palm was rejected: take the stroke back.
+        dropPendingDry()
         engine.cancel()
         recorder.abandon()
         drawingTouch = nil
