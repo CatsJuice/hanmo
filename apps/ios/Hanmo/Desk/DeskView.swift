@@ -48,6 +48,11 @@ struct DeskView: View {
     /// buttons, none where they stand in a column of their own down the side and only the title
     /// is left up there. The dock is laid over the bar, so the bar does not take its touches.
     private var topClearance: CGFloat { bars.trailing > 0 ? 0 : bars.top }
+    /// The opened-out Duo held sideways: the bar's buttons stand in the system's column down the
+    /// right. A panel cannot hang on them there: they have no size, and a popover pointing at one
+    /// has nothing to point at (UIKit throws). The panels hang on a spot of the desk beside the
+    /// column instead.
+    private var barInColumn: Bool { !compact && !tall && bars.trailing > 0 }
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -89,6 +94,9 @@ struct DeskView: View {
                         Color.clear.popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
                         Color.clear.modifier(clearConfirmation)
                     }
+                }
+                .overlay(alignment: .trailing) {
+                    if barInColumn { columnAnchors }
                 }
                 // The desk runs on under the bar.
                 .toolbarBackground(.hidden, for: .navigationBar)
@@ -200,12 +208,15 @@ struct DeskView: View {
                 brushDock
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -padding)
+                    .touchesInside()
             }
             if height != nil { Spacer(minLength: 0) }
         }
         .padding(padding)
         .frame(width: width - 24, height: height.map { $0 - 12 })
         .clipShape(shape)
+        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
+        .contentShape(shape)
         .deskClearGlass(in: shape)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
@@ -367,8 +378,8 @@ struct DeskView: View {
             Button { panel = .share } label: {
                 Label("分享或保存图片", systemImage: "square.and.arrow.up")
             }
-            .background { if !compact && !tall { ShareAnchor(anchor: shareAnchor) } }
-            .popover(isPresented: panelBinding(.share, shown: !compact && !tall)) { sharePanel }
+            .background { if !compact && !tall && !barInColumn { ShareAnchor(anchor: shareAnchor) } }
+            .popover(isPresented: panelBinding(.share, shown: !compact && !tall && !barInColumn)) { sharePanel }
             Button {
                 save()
                 replay = canvas.recording
@@ -388,15 +399,31 @@ struct DeskView: View {
                 narrowButtons
             } else {
                 Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
-                    .modifier(clearConfirmation)
+                    .modifier(ClearConfirmation(shown: barInColumn ? .constant(false) : $confirmingClear) { changeSheet { canvas.clear() } })
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
-                    .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+                    .popover(isPresented: panelBinding(.copybook, shown: !barInColumn)) { copybookPanel }
                 Button { panel = .desk } label: { Label("书桌：桌面材质", systemImage: "square.stack.3d.down.right") }
-                    .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
+                    .popover(isPresented: panelBinding(.desk, shown: !barInColumn)) { DeskPanel().panelBackground() }
                 Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
-                    .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+                    .popover(isPresented: panelBinding(.pen, shown: !barInColumn)) { PenPanel(session: session).panelBackground() }
             }
         }
+    }
+
+    /// Where the bar's panels hang while its buttons stand in the column down the right: a spot
+    /// at the desk's right edge, beside the column, each panel on a view of its own (two popovers
+    /// on one view do not both present).
+    private var columnAnchors: some View {
+        ZStack {
+            ShareAnchor(anchor: shareAnchor)
+                .popover(isPresented: panelBinding(.share), arrowEdge: .trailing) { sharePanel }
+            Color.clear.popover(isPresented: panelBinding(.copybook), arrowEdge: .trailing) { copybookPanel }
+            Color.clear.popover(isPresented: panelBinding(.desk), arrowEdge: .trailing) { DeskPanel().panelBackground() }
+            Color.clear.popover(isPresented: panelBinding(.pen), arrowEdge: .trailing) { PenPanel(session: session).panelBackground() }
+            Color.clear.modifier(clearConfirmation)
+        }
+        .frame(width: 1, height: 1)
+        .allowsHitTesting(false)
     }
 
     private var sharePanel: some View {
@@ -560,6 +587,7 @@ struct DeskView: View {
                 brushDock
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, -14)
+                    .touchesInside()
                 Spacer(minLength: 0)
                 paperCorner(landscape: true).frame(width: bowl)
             } else {
@@ -570,6 +598,7 @@ struct DeskView: View {
                 brushDock
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -14)
+                    .touchesInside()
             }
         }
         .padding(14)
@@ -580,6 +609,8 @@ struct DeskView: View {
         .fixedSize(horizontal: false, vertical: !landscape)
         .frame(maxWidth: landscape ? nil : size.width - 24)
         .clipShape(shape)
+        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
+        .contentShape(shape)
         .deskClearGlass(in: shape)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding(landscape ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 12) : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
@@ -605,10 +636,13 @@ struct DeskView: View {
             brushDock
                 .frame(width: brushWidth, alignment: .leading)
                 .padding(.trailing, -12)
+                .touchesInside()
         }
         .padding(12)
         .frame(width: size.width - 24)
         .clipShape(shape)
+        // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
+        .contentShape(shape)
         .deskClearGlass(in: shape)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
@@ -781,6 +815,14 @@ struct DeskView: View {
         store.saveInk(export.ink, fine: export.fine, recording: export.recording, thumbnail: export.thumbnail, for: artwork)
         artwork.replayable = export.recording?.isReplayable ?? false
     }
+}
+
+private extension View {
+    /// Takes touches only inside its own frame. The brushes run on past the dock's edge, cut off
+    /// there, but where they are cut off is not where they stop taking touches: on the opened-out
+    /// Duo held sideways the bar's buttons stand in a column just past the dock, and a finger
+    /// meant for them would pick up a brush instead.
+    func touchesInside() -> some View { contentShape(Rectangle()) }
 }
 
 /// "Lay a new sheet? The writing will be lost."
