@@ -17,6 +17,7 @@ final class CanvasController: ObservableObject {
     @Published var playLength: Double = 0
     @Published var isPlaying = false
     var onStrokeEnd: (() -> Void)?
+    var hasDrawingTouch: Bool { view?.hasDrawingTouch == true }
     /// 字帖: the copybook is being placed, so the pen moves it about instead of writing.
     @Published fileprivate(set) var placingCopybook = false
     /// The copybook was moved, sized or turned by hand on the sheet.
@@ -132,6 +133,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
     private var drawingTouch: UITouch?
+    fileprivate var hasDrawingTouch: Bool { drawingTouch != nil }
     private var pencilSeen = false
     private var strokeHasSnapshot = false
     private var demo: DemoPlayer?
@@ -488,10 +490,15 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     private func syncController() {
-        controller?.canUndo = renderer?.canUndo ?? false
-        controller?.canRedo = renderer?.canRedo ?? false
-        controller?.isZoomed = abs(zoom - 1) > 0.01 || pan != .zero
-        controller?.canReplay = player == nil && recorder.isReplayable
+        guard let controller else { return }
+        let canUndo = renderer?.canUndo ?? false
+        let canRedo = renderer?.canRedo ?? false
+        let isZoomed = abs(zoom - 1) > 0.01 || pan != .zero
+        let canReplay = player == nil && recorder.isReplayable
+        if controller.canUndo != canUndo { controller.canUndo = canUndo }
+        if controller.canRedo != canRedo { controller.canRedo = canRedo }
+        if controller.isZoomed != isZoomed { controller.isZoomed = isZoomed }
+        if controller.canReplay != canReplay { controller.canReplay = canReplay }
     }
 
     // MARK: Playback
@@ -858,8 +865,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         } else if engine.isActive {
             engine.tick(dt: Float(dt), now: uptime)
         }
-        let pending = engine.takeStamps()
-        renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: now)
+        let stampBounds = engine.withPendingStamps { pending -> (min: SIMD2<Float>, max: SIMD2<Float>)? in
+            guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
+            let bounds = (min: pending.min, max: pending.max)
+            renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: bounds, into: cb, now: now)
+            return bounds
+        }
         if !Perf.noSim { renderer.encodeSimulation(into: cb, dt: dt, now: now) }
 
         let scale = drawableSize.width / max(bounds.width, 1)
@@ -884,8 +895,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         frameCount += 1
         var boxes: [PaperRenderer.Box] = []
         if !needsFull {
-            if !(pending.contact.isEmpty && pending.seep.isEmpty) {
-                boxes.append((Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24))
+            if let b = stampBounds {
+                boxes.append((Int(b.min.x) - 24, Int(b.min.y) - 24, Int(b.max.x) + 24, Int(b.max.y) + 24))
             }
             boxes += renderer.retiredRects
             boxes += rubbedBoxes

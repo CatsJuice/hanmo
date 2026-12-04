@@ -759,6 +759,12 @@ struct DeskView: View {
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(for: .seconds(10))
+            // Export settles the ink and closes the undo step. A long stroke can still
+            // be down when the preceding edit's timer fires. A cancelled or dry stroke
+            // may never mark the work dirty again, so keep the pending save alive.
+            while !Task.isCancelled && canvas.hasDrawingTouch {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             if !Task.isCancelled { save() }
         }
     }

@@ -158,6 +158,15 @@ static float stampContact(Stamp s, float2 p, float4 pt, float edge) {
     float feather = s.extra.x;
     float cov = 1.0 - smoothstep(-edge - feather * 0.35, edge + feather, d + s.misc.x * ((grain - 0.5) * 4.0 + (pt.r - 0.4) * 3.0));
 
+    // Coverage thins steadily with dryness. At 1 the wettest hairs still draw unbroken tracks,
+    // so a fast dry stroke stays a stroke; only past that does the brush stop marking.
+    float dry = s.radii.z;
+    float t = 0.24 + 0.4 * dry - 0.55 * (1.0 - smoothstep(0.0, 0.12, dry));
+    float soft = 0.035 + 0.03 * saturate(dry);
+    // With no contact the mark is empty. With its entire mask below zero,
+    // every hair carries ink: both grain and the original bristle noise are nonnegative.
+    if (cov == 0.0 || t + soft < -1e-4) return cov;
+
     // Bristles: the tuft is many hairs, each carrying its own amount of ink. Their tracks stay
     // coherent along the stroke, and break up into 飞白 as the brush runs dry or moves fast.
     float2 axis = s.misc.zw;
@@ -170,11 +179,6 @@ static float stampContact(Stamp s, float2 p, float4 pt, float edge) {
     float bfine = vnoise(float2(lat * hairs * 3.3 + s.misc.y * 11.0, along * 0.02));
     float carry = 0.6 * bn + 0.4 * bfine;
 
-    // Coverage thins steadily with dryness. At 1 the wettest hairs still draw unbroken tracks,
-    // so a fast dry stroke stays a stroke; only past that does the brush stop marking.
-    float dry = s.radii.z;
-    float t = 0.24 + 0.4 * dry - 0.55 * (1.0 - smoothstep(0.0, 0.12, dry));
-    float soft = 0.035 + 0.03 * saturate(dry);
     // The drier the brush, the more the hairs rather than the paper decide where ink lands.
     float hairShare = 0.62 + 0.2 * saturate(dry);
     float mask = smoothstep(t - soft, t + soft, hairShare * carry + (1.0 - hairShare) * grain);
@@ -281,15 +285,23 @@ struct StepOut {
     float4 dry [[color(1)]];
 };
 
-fragment StepOut step_frag(FSOut in [[stage_in]],
-                           texture2d<float> wetT [[texture(0)]],
-                           texture2d<float> dryT [[texture(1)]],
-                           texture2d<float> paper [[texture(2)]],
-                           constant StepU &u [[buffer(0)]]) {
-    int2 p = int2(in.pos.xy);
+static StepOut stepPixel(int2 p, texture2d<float> wetT, texture2d<float> dryT,
+                         texture2d<float> paper, constant StepU &u) {
     int2 hi = int2(wetT.get_width() - 1, wetT.get_height() - 1);
     float4 c = wetT.read(uint2(p));
     float4 dr = dryT.read(uint2(p));
+    // Wet tiles include a halo for diffusion. An empty pixel can only receive
+    // water from a neighbour above fibre capacity. Four gathers cover its 3×3
+    // neighbourhood, including the clamped edges, without reading the fibres.
+    if (all(c == 0.0)) {
+        constexpr sampler waterSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
+        float2 uv = float2(p) / float2(hi + 1);
+        float4 top = max(wetT.gather(waterSampler, uv, int2(0, 0), component::w),
+                         wetT.gather(waterSampler, uv, int2(1, 0), component::w));
+        float4 bottom = max(wetT.gather(waterSampler, uv, int2(0, 1), component::w),
+                            wetT.gather(waterSampler, uv, int2(1, 1), component::w));
+        if (all(max(top, bottom) <= u.a.z)) return { float4(0.0), dr };
+    }
     float permC = paper.read(uint2(p)).r * 1.5;
 
     float K = u.a.x, mob = u.a.y, cap = u.a.z;
@@ -333,6 +345,40 @@ fragment StepOut step_frag(FSOut in [[stage_in]],
     return o;
 }
 
+fragment StepOut step_frag(FSOut in [[stage_in]], texture2d<float> wetT [[texture(0)]],
+                           texture2d<float> dryT [[texture(1)]], texture2d<float> paper [[texture(2)]],
+                           constant StepU &u [[buffer(0)]]) {
+    return stepPixel(int2(in.pos.xy), wetT, dryT, paper, u);
+}
+
+kernel void wet_tile_step(texture2d<float> wetT [[texture(0)]], texture2d<float> dryT [[texture(1)]],
+                          texture2d<float> paper [[texture(2)]],
+                          texture2d<float, access::write> nextWet [[texture(3)]],
+                          texture2d<float, access::write> nextDry [[texture(4)]],
+                          constant StepU &u [[buffer(0)]], constant ushort2 *origins [[buffer(1)]],
+                          device atomic_uint *inkGroups [[buffer(2)]],
+                          uint3 id [[thread_position_in_grid]]) {
+    uint2 p = uint2(origins[id.z]) + id.xy;
+    uint2 size = uint2(wetT.get_width(), wetT.get_height());
+    if (any(p >= size)) return;
+    uint stride = (size.x + 15) / 16;
+    uint2 group = p / 16;
+    if (atomic_load_explicit(&inkGroups[group.y * stride + group.x], memory_order_relaxed) == 0) return;
+    StepOut out = stepPixel(int2(p), wetT, dryT, paper, u);
+    nextWet.write(out.wet, p);
+    nextDry.write(out.dry, p);
+    // Water moves at most one texel per step. Admit adjacent groups before
+    // the next step reads this output. Flags only grow between sheet clears.
+    uint2 lane = p % 16;
+    if (out.wet.a > 0.0 && (any(lane == 0) || any(lane == 15))) {
+        uint2 lo = (max(p, uint2(1)) - 1) / 16, hi = min(p + 1, size - 1) / 16;
+        for (uint y = lo.y; y <= hi.y; y++)
+            for (uint x = lo.x; x <= hi.x; x++)
+                if (x != group.x || y != group.y)
+                    atomic_store_explicit(&inkGroups[y * stride + x], 1u, memory_order_relaxed);
+    }
+}
+
 // MARK: Presenting the sheet
 
 struct CompU {
@@ -344,6 +390,7 @@ struct CompU {
     float4 misc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
     float4 copy;       // 字帖: centre uv.xy, size.xy in sheet widths
     float4 copy2;      // cos, sin of its turn, opacity (0 = none)
+    float4 fineBounds, strokeBounds; // UV bounds that can sample nonzero detail
 };
 
 static float lineMask(float dist, float halfWidth) {
@@ -447,14 +494,20 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     float2 ratio = float2(fineT.get_width(), fineT.get_height()) / u.rect.zw;
     int taps = clamp(int(ceil(max(ratio.x, ratio.y) - 0.25)), 1, 4);
     float3 fine = float3(0.0);
-    for (int j = 0; j < taps; j++) {
-        for (int i = 0; i < taps; i++) {
-            float2 o = (float2(i, j) + 0.5) / float(taps) - 0.5;
-            float2 q = uv + o / u.rect.zw;
-            fine += fineT.sample(smp, q).rgb + strokeT.sample(smp, q).rgb;
+    bool hasFine = all(uv >= u.fineBounds.xy) && all(uv <= u.fineBounds.zw);
+    bool hasStroke = all(uv >= u.strokeBounds.xy) && all(uv <= u.strokeBounds.zw);
+    if (hasFine || hasStroke) {
+        for (int j = 0; j < taps; j++) {
+            for (int i = 0; i < taps; i++) {
+                float2 o = (float2(i, j) + 0.5) / float(taps) - 0.5;
+                float2 q = uv + o / u.rect.zw;
+                float3 fixed = hasFine ? fineT.sample(smp, q).rgb : float3(0.0);
+                float3 current = hasStroke ? strokeT.sample(smp, q).rgb : float3(0.0);
+                fine += fixed + current;
+            }
         }
+        fine /= float(taps * taps);
     }
-    fine /= float(taps * taps);
     float3 density = dry + fine + wet.rgb * 1.12;
     // Ink piles up to an opaque film rather than darkening without limit.
     float peak = max(density.r, max(density.g, density.b));
