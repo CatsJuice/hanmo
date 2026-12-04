@@ -46,7 +46,7 @@ struct GalleryView: View {
         NavigationStack {
             content
                 .background { WoodSurface().ignoresSafeArea() }
-                .toolbarBackground(.hidden, for: .navigationBar)
+                .galleryBarEdge()
                 .navigationTitle(navTitle)
                 .toolbarTitleDisplayMode(.inlineLarge)
                 .modifier(Subtitle(text: selecting ? nil : Text("\(shownWorks.count) 件作品")))
@@ -647,6 +647,20 @@ struct NewWorkSheet: View {
                     .fontWeight(.semibold)
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// The bar over the gallery has no fill of its own, so the wood runs up under the title.
+    /// Where the system can, sheets scrolling up under it soften into a progressive blur
+    /// instead of running sharp into the title and buttons.
+    @ViewBuilder
+    func galleryBarEdge() -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            toolbarBackground(.hidden, for: .navigationBar)
         }
     }
 }
