@@ -29,10 +29,13 @@ extension View {
         }
     }
 
-    /// The dock's outline, clip, hit shape and glass: corners of `radius`, or `fallback` until
-    /// the screen's own corner is known.
-    func dockSurface(radius: CGFloat?, fallback: CGFloat, light: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius ?? fallback, style: .continuous)
+    /// The dock's outline, clip, hit shape and glass: corners of `radii`, or `fallback` until
+    /// the screen's own corners are known.
+    func dockSurface(radii: RectangleCornerRadii?, fallback: CGFloat, light: Bool) -> some View {
+        let shape = UnevenRoundedRectangle(
+            cornerRadii: radii ?? RectangleCornerRadii(topLeading: fallback, bottomLeading: fallback,
+                                                       bottomTrailing: fallback, topTrailing: fallback),
+            style: .continuous)
         return clipShape(shape)
             // Nothing cut off at the dock's edge takes a touch: past it are the bar's buttons.
             .contentShape(shape)
@@ -67,16 +70,37 @@ enum DockTint {
     static func opacity(light: Bool) -> Double { light ? 0.55 : 0.6 }
 }
 
-/// Reads the radius of the corners of the window the desk is in: the screen's own corners when
+/// The radius of each of the window's four corners, and its size: a screen's corners need not
+/// all be alike (the outside of an iPhone Duo is rounded less along the hinge).
+struct ScreenCorners: Equatable {
+    var size: CGSize
+    var topLeft: CGFloat, topRight: CGFloat, bottomLeft: CGFloat, bottomRight: CGFloat
+
+    /// Corners for a shape lying at `frame` in the window, `margin` in from its edges: each the
+    /// radius of the window's corner nearest to it, less the margin, so it runs concentric.
+    func radii(for frame: CGRect, margin: CGFloat = 12) -> RectangleCornerRadii {
+        func near(_ p: CGPoint) -> CGFloat {
+            let left = p.x < size.width / 2, top = p.y < size.height / 2
+            let r = top ? (left ? topLeft : topRight) : (left ? bottomLeft : bottomRight)
+            return max(DisplayCorner.minimum, r - margin)
+        }
+        return RectangleCornerRadii(topLeading: near(CGPoint(x: frame.minX, y: frame.minY)),
+                                    bottomLeading: near(CGPoint(x: frame.minX, y: frame.maxY)),
+                                    bottomTrailing: near(CGPoint(x: frame.maxX, y: frame.maxY)),
+                                    topTrailing: near(CGPoint(x: frame.maxX, y: frame.minY)))
+    }
+}
+
+/// Reads the radii of the corners of the window the desk is in: the screen's own corners when
 /// the app fills it, the window's where it floats (iPad). Lay it over the whole window.
 struct ScreenCornerReader: UIViewRepresentable {
-    @Binding var radius: CGFloat?
+    @Binding var corners: ScreenCorners?
 
     func makeUIView(context: Context) -> ReaderView {
         let view = ReaderView()
         view.isUserInteractionEnabled = false
         view.report = { value in
-            if radius != value { radius = value }
+            if corners != value { corners = value }
         }
         return view
     }
@@ -84,7 +108,7 @@ struct ScreenCornerReader: UIViewRepresentable {
     func updateUIView(_ view: ReaderView, context: Context) {}
 
     final class ReaderView: UIView {
-        var report: ((CGFloat?) -> Void)?
+        var report: ((ScreenCorners?) -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -101,14 +125,18 @@ struct ScreenCornerReader: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.report?(value) }
         }
 
-        private func measure() -> CGFloat? {
+        private func measure() -> ScreenCorners? {
             guard window != nil else { return nil }
             if #available(iOS 26, *) {
-                let corners: [UIRectCorner] = [.topLeft, .topRight, .bottomLeft, .bottomRight]
-                let largest = corners.map { effectiveRadius(corner: $0) }.max() ?? 0
-                if largest > 0 { return largest }
+                let found = ScreenCorners(size: bounds.size,
+                                          topLeft: effectiveRadius(corner: .topLeft),
+                                          topRight: effectiveRadius(corner: .topRight),
+                                          bottomLeft: effectiveRadius(corner: .bottomLeft),
+                                          bottomRight: effectiveRadius(corner: .bottomRight))
+                if max(found.topLeft, found.topRight, found.bottomLeft, found.bottomRight) > 0 { return found }
             }
-            return DisplayCorner.radius ?? 0
+            let r = DisplayCorner.radius ?? 0
+            return ScreenCorners(size: bounds.size, topLeft: r, topRight: r, bottomLeft: r, bottomRight: r)
         }
     }
 }
@@ -117,12 +145,6 @@ struct ScreenCornerReader: UIViewRepresentable {
 enum DisplayCorner {
     /// Square-cornered screens (home button) still get a softly rounded dock.
     static let minimum: CGFloat = 16
-
-    /// The dock's radius, `margin` in from a screen corner of `screen`.
-    static func dock(screen: CGFloat?, margin: CGFloat = 12) -> CGFloat? {
-        guard let screen else { return nil }
-        return max(minimum, screen - margin)
-    }
 
     @MainActor static var radius: CGFloat? {
         // The key is put together so it does not sit in the binary as one string.

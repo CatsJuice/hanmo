@@ -34,9 +34,11 @@ struct DeskView: View {
     @State private var dryTask: Task<Void, Never>?
     /// Where the dock lies on screen, for the basket to stand on in portrait.
     @State private var dockFrame: CGRect = .zero
-    /// The radius of the screen's (or the window's) corners, once read: the dock's corners run
-    /// concentric with them, its margin in.
-    @State private var screenCorner: CGFloat?
+    /// The radii of the screen's (or the window's) corners, once read: the dock's corners run
+    /// concentric with the nearest of them, its margin in.
+    @State private var screenCorners: ScreenCorners?
+    /// The dock's corners, each concentric with the screen corner nearest to it.
+    private var dockRadii: RectangleCornerRadii? { screenCorners?.radii(for: dockFrame) }
     @State private var canvasFrame: CGRect = .zero
     /// How tall the brushes stand, which can set the height of the dock along the bottom.
     @State private var brushHeight: CGFloat = 0
@@ -48,17 +50,21 @@ struct DeskView: View {
                       height: max(1, canvasFrame.height - i.top - i.bottom))
     }
     /// What the bars cover of the desk: the top bar, and on an iPhone Duo the column down the
-    /// right that holds the status bar and the buttons.
+    /// right that holds the status bar.
     @State private var bars = EdgeInsets()
-    /// How much of the top the sheet and the dock keep clear of at rest: all the bar where it has
-    /// buttons, none where they stand in a column of their own down the side and only the title
-    /// is left up there. The dock is laid over the bar, so the bar does not take its touches.
-    private var topClearance: CGFloat { bars.trailing > 0 ? 0 : bars.top }
-    /// The opened-out Duo held sideways: the bar's buttons stand in the system's column down the
-    /// right. A panel cannot hang on them there: they have no size, and a popover pointing at one
-    /// has nothing to point at (UIKit throws). The panels hang on a spot of the desk beside the
-    /// column instead.
-    private var barInColumn: Bool { !compact && !tall && bars.trailing > 0 }
+    /// How much of the top the dock keeps clear of at rest: all the bar, none where the desk draws
+    /// its own buttons. The dock is laid over the bar, so the bar does not take its touches.
+    private var topClearance: CGFloat { ownBar ? 0 : bars.top }
+    /// A phone screen with the system's column down the right, as both screens of an iPhone Duo
+    /// have but for the inside held upright: there the desk has no bar of the system's. The
+    /// canvas runs under the column; back, undo and redo stand in it, below the status bar, and
+    /// the other buttons along the top, in the middle.
+    private var ownBar: Bool { Device.isPhone && !tall && bars.trailing > 0 }
+    /// How far down the column its buttons start, below the status bar: the outside screen has
+    /// the camera above it as well.
+    /// Where the desk's own buttons along the top end: 10 down, 44 tall.
+    private static let topButtonsBottom: CGFloat = 54
+    private var columnTop: CGFloat { deskSize.width > deskSize.height ? 120 : 170 }
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -90,7 +96,7 @@ struct DeskView: View {
                 // Where the bars are, which the layout itself runs under.
                 .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { bars = $0 }
                 .background {
-                    if compact {
+                    if compact && !ownBar {
                         // The share sheet needs a view on screen to come from; the button may be
                         // in the overflow menu.
                         ShareAnchor(anchor: shareAnchor)
@@ -101,11 +107,9 @@ struct DeskView: View {
                         Color.clear.modifier(clearConfirmation)
                     }
                 }
-                .overlay(alignment: .trailing) {
-                    if barInColumn { columnAnchors }
-                }
                 // The desk runs on under the bar.
                 .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar(ownBar ? .hidden : .automatic, for: .navigationBar)
                 .navigationTitle($artwork.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarRole(.editor)
@@ -114,6 +118,19 @@ struct DeskView: View {
                 .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
         .overlay { dockLayer }
+        .overlay {
+            if ownBar {
+                ZStack(alignment: .topTrailing) {
+                    Color.clear.allowsHitTesting(false)
+                    // Under the status bar's time and signal, which stand 48 in from the screen's
+                    // edge, not in the middle of the column: as the system's own bar put them.
+                    columnButtons
+                        .padding(.trailing, 24)
+                        .padding(.top, columnTop)
+                }
+                .ignoresSafeArea()
+            }
+        }
         .task { open() }
         .onChanged(of: artwork.paperID) { _ in
             canvas.setPaper(artwork.paper)
@@ -133,6 +150,7 @@ struct DeskView: View {
         // closes rather than open again later from somewhere else.
         .onChanged(of: tall) { _ in panel = nil }
         .onChanged(of: compact) { _ in panel = nil }
+        .onChanged(of: ownBar) { _ in panel = nil }
         .onChanged(of: session.ink.drying) { _ in canvas.setEvaporation(session.ink.evaporation) }
         .onChanged(of: scenePhase) { phase in
             if phase != .active { save() }
@@ -156,8 +174,9 @@ struct DeskView: View {
                 PaperSwapOverlay(swap: swap).id(swap.id)
             }
         }
-        // The desk runs on under the bar and over the home indicator.
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        // The desk runs on under the bar and over the home indicator, and under the column down
+        // the side where there is one.
+        .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
     }
 
     /// The dock, floating over the canvas and over the navigation bar too: where it runs up
@@ -165,7 +184,9 @@ struct DeskView: View {
     private var dockLayer: some View {
         GeometryReader { geo in
             let landscape = !compact && !tall && dockDownTheSide(in: geo.size)
-            ZStack(alignment: landscape ? .trailing : .bottom) {
+            // With the column down the right, the dock down the side goes to the left instead.
+            let onLeft = landscape && ownBar
+            ZStack(alignment: landscape ? (onLeft ? .leading : .trailing) : .bottom) {
                 Color.clear.allowsHitTesting(false)
                 Group {
                     if tall {
@@ -173,18 +194,31 @@ struct DeskView: View {
                     } else if compact {
                         phoneDock(size: geo.size)
                     } else {
-                        dock(landscape: landscape, size: CGSize(width: geo.size.width, height: geo.size.height - topClearance))
+                        dock(landscape: landscape, onLeft: onLeft, size: CGSize(width: geo.size.width, height: geo.size.height - topClearance))
                             .padding(.top, landscape ? topClearance : 0)
                     }
                 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { dockFrame = $0 }
             }
+            .overlay(alignment: .top) {
+                if ownBar {
+                    // In the middle of what the dock leaves of the top.
+                    topButtons
+                        .frame(maxWidth: .infinity)
+                        .padding(.leading, onLeft ? max(0, dockFrame.maxX - geo.frame(in: .global).minX) : 0)
+                        // The layer runs under the column; the buttons keep to the left of it.
+                        .padding(.trailing, bars.trailing)
+                        .padding(.top, 10)
+                }
+            }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { deskSize = $0 }
         .background { HingeReader(partlyOpen: $hingeBent) }
-        .background { ScreenCornerReader(radius: $screenCorner).ignoresSafeArea() }
+        .background { ScreenCornerReader(corners: $screenCorners).ignoresSafeArea() }
         .animation(.spring(duration: 0.45, bounce: 0.12), value: folded)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        // Beside the column down the right, the dock along the bottom runs on under it, to the
+        // screen's edge.
+        .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
     }
 
     /// The Duo's upright dock: the bar's buttons along its top, then the inkstone and the water
@@ -221,7 +255,7 @@ struct DeskView: View {
         }
         .padding(padding)
         .frame(width: width - 24, height: height.map { $0 - 12 })
-        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
+        .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
@@ -230,47 +264,85 @@ struct DeskView: View {
     /// the right, each opening its panel from where it stands.
     private var tallButtons: some View {
         HStack(spacing: 0) {
-            tallButton("返回作品集", "chevron.left") {
-                save()
-                onClose()
-            }
-            tallButton("撤销", "arrow.uturn.backward", enabled: canvas.canUndo) {
-                canvas.undo()
-                markDirty()
-            }
-            tallButton("重做", "arrow.uturn.forward", enabled: canvas.canRedo) {
-                canvas.redo()
-                markDirty()
-            }
+            backButtons(width: 46)
             Spacer(minLength: 8)
-            if canvas.isZoomed {
-                tallButton("还原缩放", "arrow.down.right.and.arrow.up.left") { canvas.resetZoom() }
-            }
-            tallButton("分享或保存图片", "square.and.arrow.up") { panel = .share }
-                .background { ShareAnchor(anchor: shareAnchor) }
-                .popover(isPresented: panelBinding(.share, shown: tall)) { sharePanel }
-            tallButton("书写回放", "play.circle", enabled: canvas.canReplay) {
-                save()
-                replay = canvas.recording
-            }
-            tallButton("换一张新纸", "doc.badge.plus") { confirmingClear = true }
-                .modifier(clearConfirmation)
-            tallButton("字帖：铺一张图片照着写", "photo") { panel = .copybook }
-                .popover(isPresented: panelBinding(.copybook, shown: tall)) { copybookPanel }
-            tallButton("书桌：桌面材质", "square.stack.3d.down.right") { panel = .desk }
-                .popover(isPresented: panelBinding(.desk, shown: tall)) { DeskPanel().panelBackground() }
-            tallButton("笔：压感灵敏度、防抖", "pencil.tip") { panel = .pen }
-                .popover(isPresented: panelBinding(.pen, shown: tall)) { PenPanel(session: session).panelBackground() }
+            otherButtons(width: 46)
         }
         .padding(.top, -4)
     }
 
-    private func tallButton(_ label: LocalizedStringKey, _ symbol: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    /// Back, undo and redo, in a glass capsule down the column on the right, where the system's
+    /// own bar would have put them.
+    private var columnButtons: some View {
+        VStack(spacing: 2) {
+            backButtons(width: 48)
+        }
+        .padding(.vertical, 6)
+        .deskGlass(in: Capsule(), interactive: false)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+    }
+
+    /// The other buttons, in a glass capsule along the top.
+    private var topButtons: some View {
+        HStack(spacing: 0) {
+            otherButtons(width: compact ? 42 : 46)
+        }
+        .padding(.horizontal, 6)
+        .deskGlass(in: Capsule(), interactive: false)
+        // The capsule springs wider or narrower as the zoom reset comes and goes.
+        .animation(.spring(duration: 0.45, bounce: 0.35), value: canvas.isZoomed)
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+    }
+
+    /// Back to the gallery, undo and redo.
+    @ViewBuilder
+    private func backButtons(width: CGFloat) -> some View {
+        tallButton("返回作品集", "chevron.left", width: width) {
+            save()
+            onClose()
+        }
+        tallButton("撤销", "arrow.uturn.backward", enabled: canvas.canUndo, width: width) {
+            canvas.undo()
+            markDirty()
+        }
+        tallButton("重做", "arrow.uturn.forward", enabled: canvas.canRedo, width: width) {
+            canvas.redo()
+            markDirty()
+        }
+    }
+
+    /// The rest of the bar's buttons, drawn by the desk itself (on the Duo's upright dock, or
+    /// along the top beside the column): each opens its panel from where it stands. Only one
+    /// layout shows them at a time.
+    @ViewBuilder
+    private func otherButtons(width: CGFloat) -> some View {
+        if canvas.isZoomed {
+            tallButton("还原缩放", "arrow.down.right.and.arrow.up.left", width: width) { canvas.resetZoom() }
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
+        }
+        tallButton("分享或保存图片", "square.and.arrow.up", width: width) { panel = .share }
+            .background { ShareAnchor(anchor: shareAnchor) }
+            .popover(isPresented: panelBinding(.share)) { sharePanel }
+        tallButton("书写回放", "play.circle", enabled: canvas.canReplay, width: width) {
+            save()
+            replay = canvas.recording
+        }
+        tallButton("换一张新纸", "doc.badge.plus", width: width) { confirmingClear = true }
+            .modifier(clearConfirmation)
+        tallButton("字帖：铺一张图片照着写", "photo", width: width) { panel = .copybook }
+            .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+        tallButton("书桌：桌面材质", "square.stack.3d.down.right", width: width) { panel = .desk }
+            .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
+        tallButton("笔：压感灵敏度、防抖", "pencil.tip", width: width) { panel = .pen }
+            .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+    }
+
+    private func tallButton(_ label: LocalizedStringKey, _ symbol: String, enabled: Bool = true, width: CGFloat = 46, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(desk.textColor.opacity(enabled ? 0.9 : 0.28))
-                .frame(width: 46, height: 44)
+                .frame(width: width, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -282,6 +354,7 @@ struct DeskView: View {
     /// sheet, fitted as it is when not zoomed, the larger on screen.
     private func dockDownTheSide(in size: CGSize) -> Bool {
         let aspect = CGFloat(artwork.widthCM / max(artwork.heightCM, 0.01))
+        // The desk's own buttons along the top float over the sheet: they take no room from it.
         let height = size.height - topClearance
         // How much each dock takes, as dock(landscape:size:) lays it out, margins included.
         let sideBowl = sideBowl(height: size.height - topClearance)
@@ -296,7 +369,9 @@ struct DeskView: View {
             let fw = max(0, min(w - 32, (h - 32) * aspect))
             return fw * fw / aspect
         }
-        return shown(size.width - side, height) > shown(size.width, height - bottom)
+        // The sheet at rest keeps clear of the column down the right, which the dock runs under.
+        let width = size.width - (ownBar ? bars.trailing : 0)
+        return shown(width - side, height) > shown(width, height - bottom)
     }
 
     /// The bowls' size down the side, in a space `height` tall: a sixth of it, or less where the
@@ -310,7 +385,9 @@ struct DeskView: View {
     /// What covers the canvas's edges, in screen terms (leading is the left edge): the bar
     /// where it takes the top, and the dock along the bottom or down one side.
     private var sheetInsets: EdgeInsets {
-        var insets = EdgeInsets(top: topClearance, leading: 0, bottom: 0, trailing: 0)
+        // The canvas runs under the column down the right, but the sheet at rest keeps clear of
+        // it: only zoomed does it reach in there.
+        var insets = EdgeInsets(top: topClearance, leading: 0, bottom: 0, trailing: ownBar ? bars.trailing : 0)
         let canvas = canvasFrame, dock = dockFrame
         guard canvas.width > 1, dock.width > 1 else { return insets }
         if dock.width < canvas.width * 0.6 {
@@ -343,8 +420,9 @@ struct DeskView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        // On the Duo held upright the buttons are on the dock instead; only the title stays.
-        if !tall {
+        // On the Duo held upright the buttons are on the dock instead; only the title stays. Beside
+        // the column down the right the desk draws them itself, and there is no bar.
+        if !tall && !ownBar {
             barItems
         }
     }
@@ -382,8 +460,8 @@ struct DeskView: View {
             Button { panel = .share } label: {
                 Label("分享或保存图片", systemImage: "square.and.arrow.up")
             }
-            .background { if !compact && !tall && !barInColumn { ShareAnchor(anchor: shareAnchor) } }
-            .popover(isPresented: panelBinding(.share, shown: !compact && !tall && !barInColumn)) { sharePanel }
+            .background { if !compact { ShareAnchor(anchor: shareAnchor) } }
+            .popover(isPresented: panelBinding(.share, shown: !compact)) { sharePanel }
             Button {
                 save()
                 replay = canvas.recording
@@ -403,31 +481,15 @@ struct DeskView: View {
                 narrowButtons
             } else {
                 Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
-                    .modifier(ClearConfirmation(shown: barInColumn ? .constant(false) : $confirmingClear) { changeSheet { canvas.clear() } })
+                    .modifier(clearConfirmation)
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
-                    .popover(isPresented: panelBinding(.copybook, shown: !barInColumn)) { copybookPanel }
+                    .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
                 Button { panel = .desk } label: { Label("书桌：桌面材质", systemImage: "square.stack.3d.down.right") }
-                    .popover(isPresented: panelBinding(.desk, shown: !barInColumn)) { DeskPanel().panelBackground() }
+                    .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
                 Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
-                    .popover(isPresented: panelBinding(.pen, shown: !barInColumn)) { PenPanel(session: session).panelBackground() }
+                    .popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
             }
         }
-    }
-
-    /// Where the bar's panels hang while its buttons stand in the column down the right: a spot
-    /// at the desk's right edge, beside the column, each panel on a view of its own (two popovers
-    /// on one view do not both present).
-    private var columnAnchors: some View {
-        ZStack {
-            ShareAnchor(anchor: shareAnchor)
-                .popover(isPresented: panelBinding(.share), arrowEdge: .trailing) { sharePanel }
-            Color.clear.popover(isPresented: panelBinding(.copybook), arrowEdge: .trailing) { copybookPanel }
-            Color.clear.popover(isPresented: panelBinding(.desk), arrowEdge: .trailing) { DeskPanel().panelBackground() }
-            Color.clear.popover(isPresented: panelBinding(.pen), arrowEdge: .trailing) { PenPanel(session: session).panelBackground() }
-            Color.clear.modifier(clearConfirmation)
-        }
-        .frame(width: 1, height: 1)
-        .allowsHitTesting(false)
     }
 
     private var sharePanel: some View {
@@ -474,7 +536,8 @@ struct DeskView: View {
             .overlay(alignment: .top) {
                 if dryShown {
                     dryNotice
-                        .padding(.top, insets.top + 16)
+                        // Below the desk's own buttons along the top, which float over the sheet.
+                        .padding(.top, insets.top + (ownBar ? Self.topButtonsBottom + 10 : 16))
                         .padding(.leading, insets.leading)
                         .padding(.trailing, insets.trailing)
                         .transition(.opacity.combined(with: .offset(y: -10)))
@@ -602,9 +665,10 @@ struct DeskView: View {
             }
     }
 
-    /// The tools, on a floating glass dock: down the right in landscape, along the bottom in
-    /// portrait. Inkstone and water bowl are the same size; the paper settings come last.
-    private func dock(landscape: Bool, size: CGSize) -> some View {
+    /// The tools, on a floating glass dock: down the right in landscape (the left, `onLeft`,
+    /// where the system's column takes the right), along the bottom in portrait. Inkstone and
+    /// water bowl are the same size; the paper settings come last.
+    private func dock(landscape: Bool, onLeft: Bool = false, size: CGSize) -> some View {
         let corner: CGFloat = 30
         let spacing: CGFloat = landscape ? 10 : 12
         let stack = landscape ? AnyLayout(VStackLayout(spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
@@ -649,9 +713,10 @@ struct DeskView: View {
         .frame(minHeight: landscape ? nil : bowl + 64)
         .fixedSize(horizontal: false, vertical: !landscape)
         .frame(maxWidth: landscape ? nil : size.width - 24)
-        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
+        .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
-        .padding(landscape ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 12) : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
+        .padding(landscape ? EdgeInsets(top: 12, leading: onLeft ? 12 : 0, bottom: 12, trailing: onLeft ? 0 : 12)
+                           : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
     }
 
     /// The iPhone's dock, along the bottom: the two bowls side by side, the gauge and the paper
@@ -678,7 +743,7 @@ struct DeskView: View {
         }
         .padding(12)
         .frame(width: size.width - 24)
-        .dockSurface(radius: DisplayCorner.dock(screen: screenCorner), fallback: corner, light: desk.isLight)
+        .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
