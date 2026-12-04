@@ -66,6 +66,15 @@ const FLICK_TIME = 0.16;
  * the left, as in a right hand.
  */
 const LEAN: Vec2 = [-0.62, -0.78];
+/** A pen's way into a stroke (露锋): the brush is fully down after this many seconds held still… */
+const ENTRY_TIME = 0.12;
+/** …or after travelling this share of the brush's full width. */
+const ENTRY_LENGTH = 0.3;
+/**
+ * How far a pen's hairs run on past where it left the glass, against a finger's. The pen has
+ * already told how it lifted, so they need not guess as far.
+ */
+const PEN_CARRY = 0.6;
 
 const len = (x: number, y: number) => Math.hypot(x, y);
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -99,6 +108,12 @@ export class StrokeEngine {
   /** The speed the hand had a moment ago: what carries the brush on as it lifts. */
   private momentum = 0;
   private heading: Vec2 = [0, 1];
+  /**
+   * 0…1: how far a pen has come into the stroke (露锋). A brush lands on the very point of its
+   * hairs, so the footprint opens from nothing over the first stretch however hard the pen hits
+   * the glass; held still, it opens in place instead.
+   */
+  private entry = 1;
 
   constructor(readonly brush: BrushState) {}
 
@@ -164,7 +179,14 @@ export class StrokeEngine {
   }
 
   private footprintWidth(press: number, tilt: number) {
-    return this.maxWidth * (0.045 + 0.955 * press) * (1 + 0.6 * tilt);
+    return this.maxWidth * (0.045 + 0.955 * press) * (1 + 0.6 * tilt) * this.entry;
+  }
+
+  /** See `entry`. A finger has its own way in, through `targetPress`. */
+  private entryAt(time: number) {
+    if (!this.isPencil) return 1;
+    const e = clamp(Math.max((time - this.startTime) / ENTRY_TIME, this.distance / (ENTRY_LENGTH * this.maxWidth)), 0, 1);
+    return e * (2 - e);
   }
 
   // MARK: Stroke lifecycle
@@ -199,6 +221,7 @@ export class StrokeEngine {
     this.dwell = 0;
     this.momentum = 0;
     this._seed = seed ?? Math.random();
+    this.entry = this.entryAt(s.time);
     this.press = this.targetPress(s) * 0.5;
     this.width = this.footprintWidth(this.press, this.tilt(s));
     const al = len(s.azimuth[0], s.azimuth[1]);
@@ -226,7 +249,13 @@ export class StrokeEngine {
     const newRoot: Vec2 = [this.root[0] + (this.aim[0] - this.root[0]) * kr, this.root[1] + (this.aim[1] - this.root[1]) * kr];
 
     this.settle(dt);
-    this.press += (this.targetPress(s) - this.press) * (1 - Math.exp(-dt / 0.028));
+    this.entry = this.entryAt(s.time);
+    // The pen knocks against the glass as it lands: on the way in, pressure builds more slowly,
+    // so the jolt does not swell the head of the stroke. Easing off, the hairs spring back
+    // together quicker than pressing spreads them, so a stroke thins as soon as the hand lightens.
+    const target = this.targetPress(s);
+    const lag = target > this.press ? 0.028 + 0.05 * (1 - this.entry) : 0.018;
+    this.press += (target - this.press) * (1 - Math.exp(-dt / lag));
     const tiltAmount = this.tilt(s);
     const newWidth = this.footprintWidth(this.press, tiltAmount);
     const leash = newWidth * (0.85 + 1.3 * tiltAmount) * (0.8 + 0.4 * this.softness);
@@ -293,11 +322,12 @@ export class StrokeEngine {
    * through where the hand left and as far again as its momentum carries, thinning to a point
    * (出锋). A hand that stopped first has no momentum, and leaves a full end.
    */
-  private flickOff(to: Vec2) {
+  private flickOff(to: Vec2, endWidth = 0, carryScale = 1) {
     const w = this.width;
     const gx = to[0] - this.root[0], gy = to[1] - this.root[1];
     const gap = len(gx, gy);
-    const carry = Math.min(1.6 * w, this.momentum * 0.035 * (1 + 1.8 * this.flick));
+    // Pressure still on as it lifts holds the hairs together: they carry on less far.
+    const carry = Math.min(1.6 * w, this.momentum * 0.035 * (1 + 1.8 * this.flick)) * carryScale * (1 - endWidth);
     const span = gap + carry;
     if (span < 1) return;
     // The hairs run behind the hand: first to where it left, then straight on.
@@ -309,7 +339,7 @@ export class StrokeEngine {
     const r: Vec2 = [...this.root];
     let tp: Vec2 = [...this.tip];
     for (let i = 1; i <= count; i++) {
-      const f = 1 - sharp * (1 - Math.max(0.07, Math.pow(1 - i / count, 1.15)));
+      const f = 1 - sharp * (1 - endWidth) * (1 - Math.max(0.07, Math.pow(1 - i / count, 1.15)));
       const wi = w * f;
       r[0] += along[0] * stepLength;
       r[1] += along[1] * stepLength;
@@ -338,7 +368,8 @@ export class StrokeEngine {
     const absorb = this.paper.absorbency;
     const still = Math.max(0, 1 - this.speed / (this.pxPerCM * 6));
     if (still <= 0.01) return;
-    const rate = dt * still * this.brush.load;
+    // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
+    const rate = dt * still * this.brush.load * clamp((now - this.startTime) / 0.15, 0, 1);
     this.seep(this.root, this.tip, this.width, rate * (0.6 + 1.2 * absorb), rate * (0.5 + 3.0 * absorb));
     this.consume(this.width * this.width * rate * 1.5);
     this.speed *= 0.8;
@@ -357,7 +388,17 @@ export class StrokeEngine {
         this.move(h);
       }
     }
-    if (held && !this.isPencil) this.flickOff(held.position);
+    if (held) {
+      if (this.isPencil) {
+        // The hairs trail the pen, so they are still short of where it left the glass: run them
+        // on to there, letting the footprint go as the pressure went. A pen eased off as it
+        // flew leaves a point (出锋); one lifted where it stood, still pressing, its full end.
+        const press = this.targetPress(held);
+        this.flickOff(held.position, Math.min(1, press / Math.max(0.02, this.press)), PEN_CARRY);
+      } else {
+        this.flickOff(held.position);
+      }
+    }
     this.isActive = false;
   }
 
@@ -391,7 +432,8 @@ export class StrokeEngine {
     // The tone holds while there is ink to spare, then greys a little as the hairs dry out.
     const pigment = 2.6 * (0.55 + 0.45 * Math.min(1, load / 0.3));
     // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
-    const water = ((0.06 + 1.4 * load * load + 3.2 * Math.max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin) / (1 + 0.5 * this.speedN);
+    // The point of the hairs, the first to land, carries less water than the belly.
+    const water = ((0.06 + 1.4 * load * load + 3.2 * Math.max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin * (0.35 + 0.65 * this.entry)) / (1 + 0.5 * this.speedN);
     this.instance(r, tp, w, pigment, water, false);
     this.stamps.push(this.scratch);
     // A dry brush only touches here and there, so it gives up its last ink slowly.

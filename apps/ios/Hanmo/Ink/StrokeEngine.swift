@@ -58,6 +58,18 @@ final class StrokeEngine {
     /// Where the hairs come to rest from the root when nothing tells how the brush is held: up
     /// and to the left, as in a right hand.
     private static let lean = SIMD2<Float>(-0.62, -0.78)
+    /// A Pencil's way into a stroke (露锋): the brush is fully down after this many seconds held
+    /// still…
+    private static let entryTime: Float = 0.12
+    /// …or after travelling this share of the brush's full width.
+    private static let entryLength: Float = 0.3
+    /// How far a Pencil's hairs run on past where it left the glass, against a finger's. The
+    /// Pencil has already told how it lifted, so they need not guess as far.
+    private static let penCarry: Float = 0.6
+    /// 0…1: how far a Pencil has come into the stroke. A brush lands on the very point of its
+    /// hairs, so the footprint opens from nothing over the first stretch however hard the Pencil
+    /// hits the glass; held still, it opens in place instead.
+    private var entry: Float = 1
 
     init(brush: BrushState) {
         self.brush = brush
@@ -116,7 +128,14 @@ final class StrokeEngine {
     }
 
     private func footprintWidth(press: Float, tilt: Float) -> Float {
-        maxWidth * (0.045 + 0.955 * press) * (1 + 0.6 * tilt)
+        maxWidth * (0.045 + 0.955 * press) * (1 + 0.6 * tilt) * entry
+    }
+
+    /// See `entry`. A finger has its own way in, through `targetPress`.
+    private func entryAt(_ time: TimeInterval) -> Float {
+        guard isPencil else { return 1 }
+        let e = min(1, max(0, max(Float(time - startTime) / Self.entryTime, distance / (Self.entryLength * maxWidth))))
+        return e * (2 - e)
     }
 
     // MARK: Stroke lifecycle
@@ -136,6 +155,7 @@ final class StrokeEngine {
         dwell = 0
         momentum = 0
         seed = fixedSeed ?? Float.random(in: 0...1)
+        entry = entryAt(s.time)
         press = targetPress(s) * 0.5
         width = footprintWidth(press: press, tilt: tilt(s))
         axis = simd_length(s.azimuth) > 0.1 ? simd_normalize(s.azimuth) : SIMD2(0.5, 0.86)
@@ -157,7 +177,14 @@ final class StrokeEngine {
         let newRoot = root + (aim - root) * (1 - exp(-dt / tau))
 
         settle(dt)
-        press += (targetPress(s) - press) * (1 - exp(-dt / 0.028))
+        entry = entryAt(s.time)
+        // The Pencil knocks against the glass as it lands: on the way in, pressure builds more
+        // slowly, so the jolt does not swell the head of the stroke. Easing off, the hairs spring
+        // back together quicker than pressing spreads them, so a stroke thins as soon as the hand
+        // lightens.
+        let target = targetPress(s)
+        let lag: Float = target > press ? 0.028 + 0.05 * (1 - entry) : 0.018
+        press += (target - press) * (1 - exp(-dt / lag))
         let tiltAmount = tilt(s)
         let newWidth = footprintWidth(press: press, tilt: tiltAmount)
         let leash = newWidth * (0.85 + 1.3 * tiltAmount) * (0.8 + 0.4 * softness)
@@ -218,10 +245,13 @@ final class StrokeEngine {
     /// leave the paper as the hand was moving: it runs on from where the hairs had got to, through
     /// where the hand left and as far again as its momentum carries, thinning to a point (出锋).
     /// A hand that stopped first has no momentum, and leaves a full end.
-    private func flickOff(to end: SIMD2<Float>) {
+    /// `endWidth` is the share of the footprint still pressed down as it lifts: 0 runs out to a
+    /// point, 1 keeps the full end.
+    private func flickOff(to end: SIMD2<Float>, endWidth: Float = 0, carryScale: Float = 1) {
         let w = width
         let gap = simd_distance(end, root)
-        let carry = min(1.6 * w, momentum * 0.035 * (1 + 1.8 * flick))
+        // Pressure still on as it lifts holds the hairs together: they carry on less far.
+        let carry = min(1.6 * w, momentum * 0.035 * (1 + 1.8 * flick)) * carryScale * (1 - endWidth)
         let span = gap + carry
         guard span >= 1 else { return }
         // The hairs run behind the hand: first to where it left, then straight on.
@@ -233,7 +263,7 @@ final class StrokeEngine {
         var r = root
         var tp = tip
         for i in 1...count {
-            let f = 1 - sharp * (1 - max(0.07, pow(1 - Float(i) / Float(count), 1.15)))
+            let f = 1 - sharp * (1 - endWidth) * (1 - max(0.07, pow(1 - Float(i) / Float(count), 1.15)))
             let wi = w * f
             r += along * stepLength
             let back = tp - r
@@ -260,7 +290,8 @@ final class StrokeEngine {
         let absorb = Float(paper.absorbency)
         let still = max(0, 1 - speed / (pxPerCM * 6))
         guard still > 0.01 else { return }
-        let rate = dt * still * brush.load
+        // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
+        let rate = dt * still * brush.load * min(1, max(0, Float(now - startTime) / 0.15))
         seep(root: root, tip: tip, width: width, pigment: rate * (0.6 + 1.2 * absorb), water: rate * (0.5 + 3.0 * absorb))
         consume(area: width * width * rate * 1.5)
         speed *= 0.8
@@ -277,7 +308,18 @@ final class StrokeEngine {
                 move(held)
             }
         }
-        if let held = lastSample, !isPencil { flickOff(to: held.position) }
+        if let held = lastSample {
+            if isPencil {
+                // The hairs trail the Pencil, so they are still short of where it left the glass:
+                // run them on to there, letting the footprint go as the pressure went. A Pencil
+                // eased off as it flew leaves a point (出锋); one lifted where it stood, still
+                // pressing, its full end.
+                let endWidth = min(1, targetPress(held) / max(0.02, press))
+                flickOff(to: held.position, endWidth: endWidth, carryScale: Self.penCarry)
+            } else {
+                flickOff(to: held.position)
+            }
+        }
         isActive = false
     }
 
@@ -312,7 +354,9 @@ final class StrokeEngine {
         // The tone holds while there is ink to spare, then greys a little as the hairs dry out.
         let pigment = 2.6 * (0.55 + 0.45 * min(1, load / 0.3))
         // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
-        let water = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin / (1 + 0.5 * speedN)
+        // The point of the hairs, the first to land, carries less water than the belly.
+        let water = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin
+            * (0.35 + 0.65 * entry) / (1 + 0.5 * speedN)
         let stamp = instance(root: r, tip: tp, width: w, pigment: pigment, water: water)
         stamps.append(stamp)
         // A dry brush only touches here and there, so it gives up its last ink slowly.
