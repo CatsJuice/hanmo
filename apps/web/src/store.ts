@@ -45,7 +45,14 @@ export class ArtworkStore {
   folders: WorkFolder[] = [];
   /** Object URLs of thumbnails, by work id. */
   thumbnails = new Map<string, string>();
+  /** Resolves once the works' metadata has been read: enough to lay the gallery out. The
+   *  thumbnails (and, the first time, the sample works' files) come in after it. */
   ready: Promise<void>;
+  /** The metadata has been read (see `ready`). Until then the gallery shows a skeleton. */
+  loaded = false;
+  /** Works whose files are still on their way (the samples, the first time): they are laid out
+   *  from their metadata, but cannot be opened, moved or changed until everything is in. */
+  incoming = new Set<string>();
   /** Works whose ink is still being written from their recording, with how far along (0…1).
    *  They cannot be opened until it is done. */
   preparing = new Map<string, number>();
@@ -76,10 +83,10 @@ export class ArtworkStore {
 
   private async load() {
     this.db = await openDB();
-    await this.addSamplesOnce();
     const tx = this.db.transaction(['works', 'folders'], 'readonly');
     this.works = await request(tx.objectStore('works').getAll() as IDBRequest<Artwork[]>);
     this.folders = (await request(tx.objectStore('folders').getAll() as IDBRequest<WorkFolder[]>)).sort((a, b) => a.createdAt - b.createdAt);
+    const samples = await this.sampleMetas();
     this.sortWorks();
     // A work whose folder is gone belongs on the top level.
     const known = new Set(this.folders.map((f) => f.id));
@@ -89,13 +96,24 @@ export class ArtworkStore {
         void this.put('works', w);
       }
     }
+    // Laid out at once from their sizes; the pictures follow.
+    this.loaded = true;
+    this.emit();
+    void this.fill(samples);
+  }
+
+  /** Everything that is not needed to lay the gallery out: thumbnails, then the samples' files,
+   *  then (once the visitor uses the app) their ink. */
+  private async fill(samples: { dir: URL; meta: Artwork }[]) {
+    const own = this.works.filter((w) => !this.incoming.has(w.id));
     await Promise.all(
-      this.works.map(async (w) => {
+      own.map(async (w) => {
         const blob = await this.getBlob(`${w.id}/thumb`);
         if (blob) this.thumbnails.set(w.id, URL.createObjectURL(blob));
       }),
     );
     this.emit();
+    if (samples.length) await this.addSamples(samples);
     // On the home page, writing the samples' ink waits until the visitor uses the app, so it does
     // not take the page's main thread while it is being read.
     void firstEngaged.then(() => this.prepareInk());
@@ -104,32 +122,58 @@ export class ArtworkStore {
   // MARK: Samples
 
   /**
-   * The first time the library opens, the sample works go into it: their meta, recording and
-   * thumbnail. Their ink is written afterwards from the recording (see `prepareInk`).
+   * The first time the library opens, the sample works go into it. Their metadata is read first
+   * (all at once) so they can be laid out straight away; their recording and thumbnail follow in
+   * `addSamples`, and their ink is written from the recording afterwards (see `prepareInk`).
    */
-  private async addSamplesOnce() {
-    if (localStorage.getItem('hanmo.samplesAdded')) return;
+  private async sampleMetas(): Promise<{ dir: URL; meta: Artwork }[]> {
+    if (localStorage.getItem('hanmo.samplesAdded')) return [];
     try {
       const base = new URL('samples/', document.baseURI);
       const slugs = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
-      const known = new Set((await request(this.db.transaction('works', 'readonly').objectStore('works').getAllKeys())) as string[]);
-      for (const slug of slugs) {
-        const dir = new URL(`${slug}/`, base);
-        const [meta, strokes, thumb] = await Promise.all([
-          fetch(new URL('meta.json', dir)).then((r) => r.json() as Promise<Artwork>),
-          fetch(new URL('strokes.bin', dir)).then((r) => r.blob()),
-          fetch(new URL('thumb.jpg', dir)).then((r) => r.blob()),
-        ]);
-        if (known.has(meta.id)) continue;
-        await this.putBlob(`${meta.id}/strokes`, strokes);
-        await this.putBlob(`${meta.id}/thumb`, thumb);
-        await this.put('works', meta);
+      const known = new Set(this.works.map((w) => w.id));
+      const metas = await Promise.all(
+        slugs.map(async (slug) => {
+          const dir = new URL(`${slug}/`, base);
+          return { dir, meta: (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork };
+        }),
+      );
+      const fresh = metas.filter((m) => !known.has(m.meta.id));
+      // In the library for now, but not stored until their files are (see `addSamples`).
+      for (const { meta } of fresh) {
+        this.works.push(meta);
+        this.incoming.add(meta.id);
       }
-      localStorage.setItem('hanmo.samplesAdded', '1');
+      if (!fresh.length) localStorage.setItem('hanmo.samplesAdded', '1');
+      return fresh;
     } catch (e) {
       // Offline or the files are missing: try again next time.
       console.warn('Sample works not added', e);
+      return [];
     }
+  }
+
+  private async addSamples(samples: { dir: URL; meta: Artwork }[]) {
+    let failed = false;
+    await Promise.all(
+      samples.map(async ({ dir, meta }) => {
+        try {
+          const [strokes, thumb] = await Promise.all([fetch(new URL('strokes.bin', dir)).then((r) => r.blob()), fetch(new URL('thumb.jpg', dir)).then((r) => r.blob())]);
+          await this.putBlob(`${meta.id}/strokes`, strokes);
+          await this.putBlob(`${meta.id}/thumb`, thumb);
+          // The work last: once it is on record, it is never fetched again.
+          await this.put('works', meta);
+          this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
+        } catch (e) {
+          failed = true;
+          console.warn('Sample work not added', meta.title, e);
+          this.works = this.works.filter((w) => w.id !== meta.id);
+        }
+        this.incoming.delete(meta.id);
+        this.emit();
+      }),
+    );
+    if (!failed) localStorage.setItem('hanmo.samplesAdded', '1');
   }
 
   /** Writes the ink of every work that has a playable recording but no ink yet, one at a time. */

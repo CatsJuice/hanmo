@@ -9,7 +9,7 @@ import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
 import { UI } from './gfx/ui';
 import { inkstoneShaders, paperShaders, Program } from '@hanmo/render';
-import { noteActivity, whenIdle } from './activity';
+import { noteActivity, setAway, whenIdle } from './activity';
 import { frameMeter } from './perf';
 import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
 import { onPrefsChange } from './prefs';
@@ -126,7 +126,9 @@ export class App {
     const began = performance.now();
     this.render(now / 1000);
     this.meter?.(now, performance.now() - began);
-    // Background work stands back while something is being touched or is on the move.
+    // Background work stands back while something is being touched or is on the move, and stops
+    // altogether while the desk or the playback is up.
+    setAway(!!(this.desk || this.playback));
     if (this.ui.pointersDown || this.flight || (!this.desk && !this.playback && this.gallery.gliding)) noteActivity();
     if (EMBED) {
       if (this.loaded && this.shownComplete()) tellReady();

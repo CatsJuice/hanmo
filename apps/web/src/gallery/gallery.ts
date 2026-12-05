@@ -43,6 +43,24 @@ function formatDate(t: number) {
 
 const TOUCH = matchMedia('(hover: none)');
 
+/** One card of the skeleton shown before the library is read: its key (the card it stands in
+ *  for, so the real one takes its place without a jump) and its picture's width over height. */
+type Hint = [key: string, aspect: number];
+const HINT_KEY = 'hanmo.galleryHint';
+/** The skeleton for a first visit, before anything is known: a few sheets of usual shapes. */
+const FIRST_HINT: Hint[] = [0.5, 0.72, 1.4, 0.5, 0.72, 1, 0.5, 1.4].map((a, i) => [`skel.${i}`, a]);
+
+/** What the top level of the gallery looked like last time, to lay the skeleton out with. */
+function readHint(): Hint[] {
+  try {
+    const h = JSON.parse(localStorage.getItem(HINT_KEY) ?? 'null') as Hint[] | null;
+    if (Array.isArray(h) && h.every((x) => Array.isArray(x) && typeof x[0] === 'string' && x[1] > 0)) return h;
+  } catch {
+    // Unreadable: the first-visit skeleton will do.
+  }
+  return FIRST_HINT;
+}
+
 /**
  * Decodes thumbnails into bitmaps, once each. While a work's new thumbnail (after saving) is
  * being decoded, its previous one is shown, so the card never drops to a blank sheet.
@@ -132,6 +150,10 @@ export class GalleryScreen {
   readonly thumbShades = new Map<string, Shade>();
   /** A work not drawn in its place (it is in flight). */
   hidden: string | null = null;
+  /** The skeleton's layout until the library has been read, and the store version it was last
+   *  written back at. */
+  private hint = readHint();
+  private hintVersion = -1;
 
   constructor(private hooks: { invalidate: () => void; open: (work: Artwork, from: Rect | null) => void; replay: (work: Artwork, recording: InkRecording) => void }) {
     this.thumbs = new Thumbs(hooks.invalidate);
@@ -183,7 +205,29 @@ export class GalleryScreen {
   }
 
   thumbReady(work: Artwork) {
-    return this.thumbs.ready(store.thumbnails.get(work.id));
+    return !store.incoming.has(work.id) && this.thumbs.ready(store.thumbnails.get(work.id));
+  }
+
+  /** The work cannot be opened, moved or changed yet: its files are still coming in, or its ink is
+   *  still being written. */
+  private busy(work: Artwork) {
+    return store.incoming.has(work.id) || store.preparing.has(work.id);
+  }
+
+  /** The grey of a placeholder, breathing gently. */
+  private skeletonFill(ui: UI, look: Look, opacity = 1): [number, number, number, number] {
+    ui.wantsFrame = true;
+    const pulse = 0.5 + 0.5 * Math.sin((ui.t * 2 * Math.PI) / 1.6);
+    return alpha(look.deskInk, (0.09 + 0.06 * pulse) * opacity);
+  }
+
+  /** Remembers the shapes of the top level's cards, for the skeleton to take next time. */
+  private keepHint(items: { key: string; aspect: number }[]) {
+    const v = store.getVersion();
+    if (v === this.hintVersion) return;
+    this.hintVersion = v;
+    const hint = JSON.stringify(items.slice(0, 60).map((it) => [it.key, Math.round(it.aspect * 1000) / 1000]));
+    if (localStorage.getItem(HINT_KEY) !== hint) localStorage.setItem(HINT_KEY, hint);
   }
 
   build(ui: UI) {
@@ -210,7 +254,13 @@ export class GalleryScreen {
     // A card never grows past this, however wide the column.
     const cardW = Math.min(colW, 320);
     const thumbH = small ? 160 : 210;
-    const items = [...folders.map((f) => ({ folder: f as WorkFolder, work: null })), ...works.map((w) => ({ folder: null, work: w as Artwork }))];
+    type Item = { key: string; aspect: number; folder?: WorkFolder; work?: Artwork };
+    // Until the library has been read, a skeleton in the shape it had last time.
+    const loading = !store.loaded;
+    const items: Item[] = loading
+      ? this.hint.map(([key, aspect]) => ({ key, aspect }))
+      : [...folders.map((f) => ({ key: `folder.${f.id}`, aspect: 1, folder: f })), ...works.map((w) => ({ key: `card.${w.id}`, aspect: w.widthCM / w.heightCM, work: w }))];
+    if (!loading && !folder) this.keepHint(items);
     const gridTop = 34 + 52 + 34;
     const colX = (c: number) => padX + c * (colW + gapX) + (colW - cardW) / 2;
     const frames: Rect[] = [];
@@ -221,7 +271,7 @@ export class GalleryScreen {
       for (const it of items) {
         let c = 0;
         for (let i = 1; i < cols; i++) if (bottoms[i] < bottoms[c] - 0.5) c = i;
-        const h = it.work ? cardW / (it.work.widthCM / it.work.heightCM) : cardW;
+        const h = cardW / it.aspect;
         frames.push({ x: colX(c), y: bottoms[c], w: cardW, h });
         bottoms[c] += h + gapY;
       }
@@ -276,9 +326,10 @@ export class GalleryScreen {
     const titleStyle = SERIF(folder ? 34 : 40, 700);
     const tw = deskText(ui, 'title', folder ? folder.name : '翰墨', titleStyle, titleX, 30 + oy + (folder ? 4 : 0), look, { maxWidth: W * 0.45 });
     const count = this.selecting ? `已选 ${this.selection.size} 件` : `${works.length} 件作品`;
-    deskText(ui, 'count', count, SERIF(14), titleX + tw + 14, 52 + oy, look, { opacity: 0.55 });
+    if (loading) ui.rect('count.skel', { x: titleX + tw + 14, y: 53 + oy, w: 58, h: 14 }, 4, { fill: this.skeletonFill(ui, look) });
+    else deskText(ui, 'count', count, SERIF(14), titleX + tw + 14, 52 + oy, look, { opacity: 0.55 });
 
-    if (!items.length) {
+    if (!items.length && !loading) {
       const cx = W / 2, cy = H / 2;
       deskText(ui, 'empty.h', folder ? '文件夹是空的' : '案上无纸', SERIF(26, 700), cx, cy - 30, look, { align: 'center', opacity: 0.85 });
       deskText(ui, 'empty.p', folder ? '把作品拖到文件夹上，或在这里铺一张新纸。' : '点右上角「铺纸」，开始第一幅字。', SERIF(15), cx, cy + 10, look, { align: 'center', opacity: 0.55 });
@@ -286,18 +337,18 @@ export class GalleryScreen {
 
     ui.pushClip({ x: 0, y: 0, w: W, h: H });
     items.forEach((it, i) => {
-      const key = it.folder ? `folder.${it.folder.id}` : `card.${it.work!.id}`;
       const f = frames[i];
-      const box = this.slide(ui, key, { x: f.x, y: gridTop + f.y + oy, w: f.w, h: f.h });
+      const box = this.slide(ui, it.key, { x: f.x, y: gridTop + f.y + oy, w: f.w, h: f.h });
       if (box.y > H + 20 || box.y + box.h + 54 < -20) return;
       if (it.folder) this.folderCard(ui, it.folder, box, caption, look);
-      else this.workCard(ui, it.work!, box, caption, look);
+      else if (it.work) this.workCard(ui, it.work, box, caption, look);
+      else this.skeletonCard(ui, it.key, box, it.aspect, caption, look);
     });
     for (const draw of this.mores) draw();
     this.mores = [];
     ui.popClip();
 
-    this.header(ui, look, padX, works.length);
+    this.header(ui, look, padX, loading ? 0 : works.length);
     this.overlays(ui, look);
 
     // What is being dragged follows the pointer.
@@ -394,7 +445,7 @@ export class GalleryScreen {
     }
   }
 
-  private thumb(ui: UI, key: string, work: Artwork, box: Rect, opts: { lift?: number; radius?: number; faint?: boolean } = {}) {
+  private thumb(ui: UI, key: string, work: Artwork, box: Rect, look: Look, opts: { lift?: number; radius?: number; faint?: boolean } = {}) {
     const r = fitIn(box, work.widthCM / work.heightCM);
     const lift = opts.lift ?? 0;
     const radius = opts.radius ?? 6;
@@ -402,12 +453,19 @@ export class GalleryScreen {
     const base = this.restingShade();
     const shade = { dy: base.dy + 4 * lift, blur: base.blur + 6 * lift, a: base.a + 0.08 * lift, radius };
     this.thumbShades.set(work.id, shade);
-    ui.rect(`${key}.shadow`, r, radius, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: shade.dy, blur: shade.blur, color: [0, 0, 0, shade.a] } });
-    const sp = this.thumbSprite(ui, work);
-    if (sp) ui.spriteIn(`${key}.img`, sp, r, { radius });
-    else {
-      const t = findPaper(work.paperID).tint;
-      ui.rect(`${key}.img`, r, radius, { fill: [t.r, t.g, t.b, 1] });
+    const sp = store.incoming.has(work.id) ? null : this.thumbSprite(ui, work);
+    // Its picture is still being read or decoded: a grey placeholder of its shape, which the
+    // picture fades in over. (A work with no picture at all is a blank sheet of its paper.)
+    const waiting = !sp && (store.incoming.has(work.id) || !this.thumbReady(work));
+    const shown = ui.spring(`${key}.pic`, waiting ? 0 : 1, { stiffness: 220, damping: 28 });
+    if (shown < 0.999) ui.rect(`${key}.skel`, r, radius, { fill: this.skeletonFill(ui, look, 1 - shown) });
+    if (shown > 0.001) {
+      ui.rect(`${key}.shadow`, r, radius, { fill: [0, 0, 0, 0], shadow: { dx: 0, dy: shade.dy, blur: shade.blur, color: [0, 0, 0, shade.a * shown] } });
+      if (sp) ui.spriteIn(`${key}.img`, sp, r, { radius, opacity: shown });
+      else {
+        const t = findPaper(work.paperID).tint;
+        ui.rect(`${key}.img`, r, radius, { fill: [t.r, t.g, t.b, 1], opacity: shown });
+      }
     }
     return r;
   }
@@ -472,6 +530,18 @@ export class GalleryScreen {
     ui.region({ id: mk, ...mr, circle: true, cursor: 'pointer', onClick: () => open(mk) });
   }
 
+  /** A card standing in for one not read yet: a grey sheet, and grey lines for its caption. */
+  private skeletonCard(ui: UI, key: string, box: Rect, aspect: number, caption: number, look: Look) {
+    const radius = this.waterfall ? 4 : 6;
+    const fill = this.skeletonFill(ui, look);
+    ui.rect(`${key}.skel`, fitIn(box, aspect), radius, { fill });
+    if (caption > 0.01) {
+      const cx = box.x + box.w / 2, cy = box.y + box.h + 12;
+      ui.rect(`${key}.skel.t`, { x: cx - 36, y: cy + 2, w: 72, h: 14 }, 4, { fill, opacity: caption });
+      ui.rect(`${key}.skel.d`, { x: cx - 64, y: cy + 27, w: 128, h: 10 }, 3, { fill, opacity: caption * 0.7 });
+    }
+  }
+
   private workCard(ui: UI, w: Artwork, box: Rect, caption: number, look: Look) {
     const key = `card.${w.id}`;
     const selected = this.selection.has(w.id);
@@ -482,7 +552,7 @@ export class GalleryScreen {
       img = fitIn(box, w.widthCM / w.heightCM);
       if (this.drag?.ids.includes(w.id)) ui.rect(`${key}.ghost`, img, waterfall ? 4 : 6, { stroke: alpha(look.deskInk, 0.3), strokeWidth: 1.5 });
     } else {
-      img = this.thumb(ui, key, w, box, { lift: hov, radius: waterfall ? 4 : 6, faint: waterfall });
+      img = this.thumb(ui, key, w, box, look, { lift: hov, radius: waterfall ? 4 : 6, faint: waterfall });
     }
     this.thumbRects.set(w.id, img);
     // Its ink is still being written from the recording: it cannot be opened yet.
@@ -511,19 +581,20 @@ export class GalleryScreen {
       handOff: 'grid.scroll',
       onClick: () => {
         if (this.selecting) {
+          if (store.incoming.has(w.id)) return;
           const next = new Set(this.selection);
           if (selected) next.delete(w.id);
           else next.add(w.id);
           this.selection = next;
-        } else if (!store.preparing.has(w.id)) {
+        } else if (!this.busy(w)) {
           this.hooks.open(w, img);
         }
       },
       onContext: (p) => {
-        if (!store.preparing.has(w.id)) this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'work', work: w };
+        if (!this.busy(w)) this.menu = { anchor: { x: p.x, y: p.y, w: 1, h: 1 }, kind: 'work', work: w };
       },
       onDragStart: (p) => {
-        if (store.preparing.has(w.id)) return false;
+        if (this.busy(w)) return false;
         const ids = this.selecting && this.selection.has(w.id) ? [...this.selection] : [w.id];
         if (this.selecting && !this.selection.has(w.id)) return false;
         const t = findPaper(w.paperID).tint;
@@ -547,7 +618,7 @@ export class GalleryScreen {
     if (!this.selecting) {
       // Without captions the button sits on the sheet itself.
       const mr = waterfall ? { x: img.x + img.w - 36, y: img.y + 8, w: 28, h: 28 } : { x: box.x + box.w - 32, y: cy + 13, w: 28, h: 28 };
-      if (!store.preparing.has(w.id)) this.moreButton(ui, key, mr, look, (from) => (this.menu = { anchor: mr, kind: 'work', work: w, from }));
+      if (!this.busy(w)) this.moreButton(ui, key, mr, look, (from) => (this.menu = { anchor: mr, kind: 'work', work: w, from }));
     }
   }
 

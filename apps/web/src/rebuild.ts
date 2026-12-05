@@ -13,9 +13,13 @@ export interface RebuiltInk {
   height: number;
 }
 
-/** Lets the page breathe between slices of work, and waits out whatever the visitor is doing: a
- *  slice holds the thread and the GPU for a frame's worth, which a scroll or a stroke would feel. */
-const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => whenIdle());
+/** Lets the page breathe between slices of work, and waits out whatever the visitor is doing (and
+ *  the desk entirely): a slice holds the thread and the GPU, which a scroll or a stroke would feel.
+ *  Says how long the next slice may take: the browser's idle time, within reason. */
+const yieldToPage = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0))
+    .then(() => whenIdle())
+    .then((ms) => Math.max(4, Math.min(12, ms)));
 
 /**
  * Plays `recording` on a sheet the size of `work` as fast as the page allows, a slice at a time
@@ -50,27 +54,28 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       clock += dt;
     };
     const dt = 1 / 60;
+    let slice = await yieldToPage();
     // Drying takes the last fifth of the bar.
     while (player.clock < player.duration) {
-      const until = performance.now() + 14;
+      const until = performance.now() + slice;
       while (player.clock < player.duration && performance.now() < until) step(dt);
       progress?.((0.8 * player.clock) / Math.max(player.duration, 0.01));
       // Wait for the GPU, or it queues up work faster than it does it.
       gl.finish();
-      await yieldToPage();
+      slice = await yieldToPage();
       if (cancelled?.()) return null;
     }
     // Let every last drop settle and dry.
     let waited = 0;
     while (renderer.isWet && waited < 150) {
-      const until = performance.now() + 14;
+      const until = performance.now() + slice;
       while (renderer.isWet && waited < 150 && performance.now() < until) {
         step(0.05);
         waited += 0.05;
       }
       progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
       gl.finish();
-      await yieldToPage();
+      slice = await yieldToPage();
       if (cancelled?.()) return null;
     }
     const reading = renderer.inkData();
