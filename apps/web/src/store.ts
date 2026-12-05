@@ -2,7 +2,7 @@
 // per-work blobs (gzip-compressed ink layers and recording, and a JPEG thumbnail).
 import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
 import { firstEngaged } from './embed';
-import { rebuildInk } from './rebuild';
+import { inkPicture, rebuildInk } from './rebuild';
 
 /** Everything a work keeps in the blob store, by key suffix. */
 const BLOBS = ['ink', 'fine', 'strokes', 'thumb', 'copybook'];
@@ -86,7 +86,10 @@ export class ArtworkStore {
     const tx = this.db.transaction(['works', 'folders'], 'readonly');
     this.works = await request(tx.objectStore('works').getAll() as IDBRequest<Artwork[]>);
     this.folders = (await request(tx.objectStore('folders').getAll() as IDBRequest<WorkFolder[]>)).sort((a, b) => a.createdAt - b.createdAt);
-    const samples = await this.sampleMetas();
+    // A first visit waits for the samples, so that the library opens with them in it. Later on
+    // the library is laid out at once, and a sample added to the site since comes in after.
+    const returning = !!localStorage.getItem('hanmo.samplesAdded');
+    const samples = returning ? null : await this.sampleMetas();
     this.sortWorks();
     // A work whose folder is gone belongs on the top level.
     const known = new Set(this.folders.map((f) => f.id));
@@ -104,7 +107,16 @@ export class ArtworkStore {
 
   /** Everything that is not needed to lay the gallery out: thumbnails, then the samples' files,
    *  then (once the visitor uses the app) their ink. */
-  private async fill(samples: { dir: URL; meta: Artwork }[]) {
+  private async fill(first: { dir: URL; meta: Artwork; slug: string }[] | null) {
+    let samples = first;
+    if (!samples) {
+      samples = await this.sampleMetas();
+      if (samples.length) {
+        this.sortWorks();
+        this.emit();
+      }
+    }
+    void this.learnSamples();
     const own = this.works.filter((w) => !this.incoming.has(w.id));
     await Promise.all(
       own.map(async (w) => {
@@ -121,30 +133,62 @@ export class ArtworkStore {
 
   // MARK: Samples
 
+  /** The ids of the works the site comes with, as last read from it. */
+  private sampleIDs = new Set<string>(
+    (() => {
+      try {
+        return JSON.parse(localStorage.getItem('hanmo.sampleIDs') ?? '[]') as string[];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+
+  /** One of the works the site comes with (and not a copy of one): the gallery marks it. */
+  isSample(work: Artwork) {
+    return this.sampleIDs.has(work.id);
+  }
+
+  private async learnSamples() {
+    try {
+      const ids = (await fetch(new URL('samples/ids.json', document.baseURI)).then((r) => r.json())) as string[];
+      if (ids.length === this.sampleIDs.size && ids.every((id) => this.sampleIDs.has(id))) return;
+      this.sampleIDs = new Set(ids);
+      localStorage.setItem('hanmo.sampleIDs', JSON.stringify(ids));
+      this.emit();
+    } catch {
+      /* offline: marked as they were last time */
+    }
+  }
+
   /**
    * The first time the library opens, the sample works go into it. Their metadata is read first
    * (all at once) so they can be laid out straight away; their recording and thumbnail follow in
    * `addSamples`, and their ink is written from the recording afterwards (see `prepareInk`).
    */
-  private async sampleMetas(): Promise<{ dir: URL; meta: Artwork }[]> {
-    if (localStorage.getItem('hanmo.samplesAdded')) return [];
+  private async sampleMetas(): Promise<{ dir: URL; meta: Artwork; slug: string }[]> {
     try {
       const base = new URL('samples/', document.baseURI);
-      const slugs = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      const all = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      // Each sample is offered once: the first visit, or the first after it was added to the site.
+      const offered = this.offeredSamples();
+      const slugs = all.filter((slug) => !offered.has(slug));
+      if (!slugs.length) return [];
       const known = new Set(this.works.map((w) => w.id));
       const metas = await Promise.all(
         slugs.map(async (slug) => {
           const dir = new URL(`${slug}/`, base);
-          return { dir, meta: (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork };
+          return { dir, slug, meta: (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork };
         }),
       );
       const fresh = metas.filter((m) => !known.has(m.meta.id));
+      // Already in the library: nothing more to fetch for those.
+      this.noteOffered(slugs.filter((slug) => !fresh.some((f) => f.slug === slug)));
       // In the library for now, but not stored until their files are (see `addSamples`).
       for (const { meta } of fresh) {
         this.works.push(meta);
         this.incoming.add(meta.id);
       }
-      if (!fresh.length) localStorage.setItem('hanmo.samplesAdded', '1');
       return fresh;
     } catch (e) {
       // Offline or the files are missing: try again next time.
@@ -153,10 +197,31 @@ export class ArtworkStore {
     }
   }
 
-  private async addSamples(samples: { dir: URL; meta: Artwork }[]) {
-    let failed = false;
+  /** The samples the site first came with. A browser that added its samples before each was kept
+   *  track of by name has been offered these, and no others. */
+  private static firstSamples = ['bamboo', 'fu', 'furuike', 'goyo', 'jingyesi', 'mountains', 'plum', 'qianziwen', 'still-water', 'yong'];
+
+  private offeredSamples(): Set<string> {
+    try {
+      const kept = localStorage.getItem('hanmo.samplesOffered');
+      if (kept) return new Set(JSON.parse(kept) as string[]);
+    } catch {
+      /* unreadable: as if nothing had been offered since the first samples */
+    }
+    return new Set(localStorage.getItem('hanmo.samplesAdded') ? ArtworkStore.firstSamples : []);
+  }
+
+  private noteOffered(slugs: string[]) {
+    if (!slugs.length) return;
+    const offered = this.offeredSamples();
+    for (const slug of slugs) offered.add(slug);
+    localStorage.setItem('hanmo.samplesOffered', JSON.stringify([...offered].sort()));
+    localStorage.setItem('hanmo.samplesAdded', '1');
+  }
+
+  private async addSamples(samples: { dir: URL; meta: Artwork; slug: string }[]) {
     await Promise.all(
-      samples.map(async ({ dir, meta }) => {
+      samples.map(async ({ dir, meta, slug }) => {
         try {
           const [strokes, thumb] = await Promise.all([fetch(new URL('strokes.bin', dir)).then((r) => r.blob()), fetch(new URL('thumb.jpg', dir)).then((r) => r.blob())]);
           await this.putBlob(`${meta.id}/strokes`, strokes);
@@ -164,8 +229,9 @@ export class ArtworkStore {
           // The work last: once it is on record, it is never fetched again.
           await this.put('works', meta);
           this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
+          this.noteOffered([slug]);
         } catch (e) {
-          failed = true;
+          // Not noted: it is tried again next time.
           console.warn('Sample work not added', meta.title, e);
           this.works = this.works.filter((w) => w.id !== meta.id);
         }
@@ -173,7 +239,6 @@ export class ArtworkStore {
         this.emit();
       }),
     );
-    if (!failed) localStorage.setItem('hanmo.samplesAdded', '1');
   }
 
   /** Writes the ink of every work that has a playable recording but no ink yet, one at a time. */
@@ -294,6 +359,9 @@ export class ArtworkStore {
   duplicate(work: Artwork): Artwork {
     const now = Date.now();
     const copy: Artwork = { ...structuredClone(work), id: crypto.randomUUID(), title: `${work.title} 副本`, createdAt: now, updatedAt: now };
+    // 特效 stay with the work that came with them: a copy is a sheet like any other.
+    const snowed = !!copy.snow;
+    delete copy.snow;
     this.update(copy);
     // Everything the work has in storage goes along. The thumbnail gets its own URL, so that
     // deleting either work does not take the other's picture away.
@@ -310,6 +378,8 @@ export class ArtworkStore {
         const blob = await this.getBlob(`${work.id}/${k}`);
         if (blob) await this.putBlob(`${copy.id}/${k}`, blob);
       }
+      // The original's thumbnail has its snow in it: the copy's is drawn again from its ink.
+      if (snowed) await this.redrawThumbnail(copy);
     })();
     return copy;
   }
@@ -335,6 +405,27 @@ export class ArtworkStore {
     }
     this.works = this.works.filter((w) => !ids.has(w.id));
     this.emit();
+  }
+
+  /** A new picture of a work whose ink is as it was (what lies on it changed). */
+  async saveThumbnail(work: Artwork, thumbnail: Blob) {
+    const old = this.thumbnails.get(work.id);
+    if (old) URL.revokeObjectURL(old);
+    this.thumbnails.set(work.id, URL.createObjectURL(thumbnail));
+    this.emit();
+    await this.putBlob(`${work.id}/thumb`, thumbnail);
+  }
+
+  /** Draws a work's thumbnail again from its saved ink, off screen. */
+  private async redrawThumbnail(work: Artwork) {
+    try {
+      const [ink, fine] = await Promise.all([this.loadInk(work), this.loadFine(work)]);
+      if (!ink) return;
+      const thumbnail = await inkPicture(work, ink, fine, 900);
+      if (thumbnail && this.works.some((w) => w.id === work.id)) await this.saveThumbnail(work, thumbnail);
+    } catch (e) {
+      console.warn('Thumbnail not drawn again', work.title, e);
+    }
   }
 
   /** Raw RGBA16F ink layer (absorbance) and the display-resolution detail layer.

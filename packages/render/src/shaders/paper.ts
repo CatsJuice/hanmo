@@ -425,3 +425,36 @@ void main() {
   col *= 0.97 + 0.05 * (1.0 - uv.y) - 0.02 * uv.x;
   outColor = vec4(col, 1.0);
 }`;
+
+/**
+ * 特效：雪. How much ink covers each texel of a coarse grid laid over the sheet, read from the
+ * sheet's own layers the way the composite adds them up (see `snow_sense_frag` in Snow.metal).
+ */
+export const SENSE_FS = HEAD + /* glsl */ `
+uniform sampler2D uWet;
+uniform sampler2D uDry;
+uniform sampler2D uFine;
+uniform sampler2D uStroke;
+uniform vec2 uGrid;
+out vec4 outColor;
+void main() {
+  float cover = 0.0;
+  for (int j = 0; j < 2; j++) {
+    for (int i = 0; i < 2; i++) {
+      vec2 uv = (gl_FragCoord.xy + (vec2(i, j) - 0.5) * 0.5) / uGrid;
+      vec3 density = texture(uDry, uv).rgb + texture(uFine, uv).rgb + texture(uStroke, uv).rgb + texture(uWet, uv).rgb * 1.12;
+      float peak = max(density.r, max(density.g, density.b));
+      peak = 3.1 * (1.0 - exp(-peak * 1.6 / 3.1));
+      cover += 1.0 - exp(-peak);
+    }
+  }
+  outColor = vec4(cover * 0.25);
+}`;
+
+/** Puts a kept picture back on the screen, texel for pixel: `uOff` is where its first texel lies. */
+export const BLIT_FS = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform vec2 uOff;
+out vec4 outColor;
+void main() { outColor = texelFetch(uSrc, ivec2(gl_FragCoord.xy - uOff), 0); }`;

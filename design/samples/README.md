@@ -38,4 +38,6 @@ design/samples/bake.sh "$PWD/data" /tmp/hanmo-samples mountains,plum
 swift design/samples/export_web.swift apps/ios/Hanmo/Samples/SampleWorks apps/web/public/samples
 ```
 
-已经装过应用的设备不会再加示例（记在 `UserDefaults` 的 `samplesAdded`）；想重看效果就删掉应用重装；浏览器里记在 `localStorage` 的 `hanmo.samplesAdded`，清掉站点数据即可。
+每件示例只加一次，按目录名记账：应用记在 `UserDefaults` 的 `samplesOffered`，浏览器记在 `localStorage` 的 `hanmo.samplesOffered`。所以后来新增的示例（如「大雪」）会在升级后补进已有的作品集，删掉的不会回来。想重看全部效果，就删掉应用重装，或清掉站点数据。
+
+「大雪」是在真机上写的，带「下雪」特效（`meta.json` 里的 `snow`），缩略图里已经合成了积雪。Web 版没有特效入口，只有这件示例开着；复制出来的副本不带特效。

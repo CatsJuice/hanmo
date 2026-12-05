@@ -61,18 +61,27 @@ final class ArtworkStore: ObservableObject {
     /// How many works count towards the free plan's limit: all but the samples.
     var ownCount: Int { works.reduce(0) { $0 + (isSample($1) ? 0 : 1) } }
 
-    /// The first time the app opens, the sample works that come with it are put in the library,
-    /// ink, recording and all. They keep the ids they were baked with, so a second device does
-    /// not add them twice, and their dates are old, so deleting or editing one anywhere wins.
+    /// The samples the first versions came with. An app that added its samples before each was
+    /// kept track of by name has offered these, and no others.
+    private static let firstSamples = ["bamboo", "fu", "furuike", "goyo", "jingyesi", "mountains", "plum", "qianziwen", "still-water", "yong"]
+
+    /// The sample works that come with the app are put in the library once each, ink, recording
+    /// and all: the first time the app opens, and a new one the first time a version that has it
+    /// does. They keep the ids they were baked with, so a second device does not add them twice,
+    /// and their dates are old, so deleting or editing one anywhere wins.
     private func addSamplesOnce() {
-        let key = "samplesAdded"
         let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: key) else { return }
-        defaults.set(true, forKey: key)
+        var offered = Set(defaults.stringArray(forKey: "samplesOffered") ?? (defaults.bool(forKey: "samplesAdded") ? Self.firstSamples : []))
         guard let samples = Bundle.main.url(forResource: "SampleWorks", withExtension: nil) else { return }
-        let gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
         let fm = FileManager.default
-        for source in (try? fm.contentsOfDirectory(at: samples, includingPropertiesForKeys: nil)) ?? [] {
+        let fresh = ((try? fm.contentsOfDirectory(at: samples, includingPropertiesForKeys: nil)) ?? [])
+            .filter { !offered.contains($0.lastPathComponent) }
+        guard !fresh.isEmpty else { return }
+        offered.formUnion(fresh.map(\.lastPathComponent))
+        defaults.set(offered.sorted(), forKey: "samplesOffered")
+        defaults.set(true, forKey: "samplesAdded")
+        let gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+        for source in fresh {
             guard let data = try? Data(contentsOf: source.appendingPathComponent("meta.json")),
                   let work = try? JSONDecoder().decode(Artwork.self, from: data),
                   gone[work.id.uuidString] == nil, !fm.fileExists(atPath: dir(work.id).path) else { continue }

@@ -433,8 +433,10 @@ export interface ShareSource {
   hasGuides: boolean;
   /** A copybook shows on the sheet. */
   hasCopybook: boolean;
+  /** 特效: something lies on the strokes that is not part of the work (snow). */
+  hasEffects?: boolean;
   /** The sheet as a PNG, at most `maxSide` on its long side. */
-  picture(maxSide: number, guides: boolean, paper: boolean, copybook: boolean): Promise<Blob | null>;
+  picture(maxSide: number, guides: boolean, paper: boolean, copybook: boolean, effects: boolean): Promise<Blob | null>;
   /** Hands the finished file on (share sheet or download). */
   deliver(blob: Blob): Promise<void>;
 }
@@ -448,6 +450,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
     hideGuides: readFlag('shareHideGuides'),
     hidePaper: readFlag('shareHidePaper'),
     hideCopybook: readFlag('shareHideCopybook'),
+    hideEffects: readFlag('shareHideEffects'),
     preview: null as { sprite: string; bitmap: ImageBitmap } | null,
     wanted: '',
     gen: 0,
@@ -458,12 +461,13 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
     const guides = src.hasGuides && !st.hideGuides, paper = !st.hidePaper;
     // The copybook lies on the paper, and goes with it.
     const copybook = src.hasCopybook && !st.hideCopybook && paper;
-    const want = `${guides}|${paper}|${copybook}`;
+    const effects = !!src.hasEffects && !st.hideEffects;
+    const want = `${guides}|${paper}|${copybook}|${effects}`;
     if (st.wanted !== want) {
       st.wanted = want;
       const gen = ++st.gen;
       void src
-        .picture(760, guides, paper, copybook)
+        .picture(760, guides, paper, copybook, effects)
         .then((b) => (b ? createImageBitmap(b) : null))
         .then((bm) => {
           if (!bm || gen !== st.gen) return;
@@ -502,7 +506,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
     cy += ph + 16;
 
     // The two choices.
-    const rows = src.hasCopybook ? 3 : 2;
+    const rows = 2 + (src.hasCopybook ? 1 : 0) + (src.hasEffects ? 1 : 0);
     ui.rect(`${key}.rows`, { x, y: cy, w, h: 44 * rows }, 12, { fill: alpha(ink, 0.06) });
     toggle(ui, `${key}.guides`, x + 14, cy, w - 28, '隐藏网格线', st.hideGuides, look, (v) => {
       st.hideGuides = v;
@@ -519,6 +523,14 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
         st.hideCopybook = v;
         writeFlag('shareHideCopybook', v);
       }, st.hidePaper);
+    }
+    if (src.hasEffects) {
+      const ey = cy + 44 * (rows - 1);
+      ui.rect(`${key}.div3`, { x: x + 14, y: ey, w: w - 28, h: 0.5 }, 0, { fill: alpha(ink, 0.15) });
+      toggle(ui, `${key}.effects`, x + 14, ey, w - 28, '隐藏特效', st.hideEffects, look, (v) => {
+        st.hideEffects = v;
+        writeFlag('shareHideEffects', v);
+      });
     }
     cy += 44 * rows + 16;
 
@@ -541,7 +553,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
         invalidate();
         // Let the button show that it is working before the sheet is drawn.
         setTimeout(async () => {
-          const blob = await src.picture(6000, guides, paper, copybook).catch(() => null);
+          const blob = await src.picture(6000, guides, paper, copybook, effects).catch(() => null);
           st.working = false;
           if (blob) await src.deliver(blob);
           else st.failed = true;

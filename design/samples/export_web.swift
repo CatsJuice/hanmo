@@ -22,6 +22,7 @@ func jsonable(_ v: Any) -> Any {
 }
 
 var index: [String] = []
+var ids: [String] = []
 for slug in try fm.contentsOfDirectory(atPath: src.path).sorted() where !slug.hasPrefix(".") {
     let dir = src.appendingPathComponent(slug)
     guard let metaData = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
@@ -31,7 +32,7 @@ for slug in try fm.contentsOfDirectory(atPath: src.path).sorted() where !slug.ha
     let recording = try PropertyListSerialization.propertyList(from: plist, format: nil)
     let dest = out.appendingPathComponent(slug)
     try fm.createDirectory(at: dest, withIntermediateDirectories: true)
-    let web: [String: Any] = [
+    var web: [String: Any] = [
         "id": (meta["id"] as! String).lowercased(),
         "title": meta["title"]!,
         "createdAt": ms(meta["createdAt"]),
@@ -45,6 +46,8 @@ for slug in try fm.contentsOfDirectory(atPath: src.path).sorted() where !slug.ha
         "folderID": NSNull(),
         "replayable": true,
     ]
+    // 特效：雪. The web version has no way to turn it on, only works that come with it.
+    if let snow = meta["snow"] { web["snow"] = snow }
     try JSONSerialization.data(withJSONObject: web, options: [.prettyPrinted, .sortedKeys]).write(to: dest.appendingPathComponent("meta.json"))
     let json = fm.temporaryDirectory.appendingPathComponent("strokes-\(slug).json")
     try JSONSerialization.data(withJSONObject: jsonable(recording), options: [.sortedKeys]).write(to: json)
@@ -61,6 +64,9 @@ for slug in try fm.contentsOfDirectory(atPath: src.path).sorted() where !slug.ha
     try? fm.removeItem(at: thumb)
     try fm.copyItem(at: dir.appendingPathComponent("thumb.jpg"), to: thumb)
     index.append(slug)
+    ids.append((meta["id"] as! String).lowercased())
     print("exported \(slug)")
 }
 try JSONSerialization.data(withJSONObject: index, options: []).write(to: out.appendingPathComponent("index.json"))
+// Which works are samples: the gallery marks them, as the app does.
+try JSONSerialization.data(withJSONObject: ids, options: []).write(to: out.appendingPathComponent("ids.json"))

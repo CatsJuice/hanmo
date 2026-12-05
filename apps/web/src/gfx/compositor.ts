@@ -152,6 +152,14 @@ export class Compositor {
     this.full = true;
   }
 
+  /** Where the glass of the last frame lies, shadows and all (device px). Whatever changes under
+   *  one has all of it drawn again, so what moves every frame does well to keep clear of them. */
+  glassRegions(): IRect[] {
+    const out: IRect[] = [];
+    for (const p of this.placed) if (p.op.kind === 'glass' && p.bounds) out.push(p.bounds);
+    return out;
+  }
+
   private dev(r: Rect): IRect | null {
     const s = this.dpr;
     const x0 = Math.floor(r.x * s), y0 = Math.floor(r.y * s), x1 = Math.ceil((r.x + r.w) * s), y1 = Math.ceil((r.y + r.h) * s);

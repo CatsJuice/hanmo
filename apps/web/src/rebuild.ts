@@ -88,3 +88,35 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }
+
+/**
+ * A picture of a work from its saved ink, drawn off screen: its thumbnail, without whatever lay
+ * on the strokes when the last one was taken (snow).
+ */
+export async function inkPicture(work: Artwork, ink: Uint16Array, fine: ArrayBuffer | null, maxSide: number): Promise<Blob | null> {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const gl = createContext(canvas);
+  const renderer = new PaperRenderer(gl);
+  try {
+    renderer.fineBudget = 8_000_000;
+    renderer.paper = findPaper(work.paperID);
+    renderer.guide = { ...work.guide };
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    if (size.width !== work.inkWidth || size.height !== work.inkHeight) return null;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
+    renderer.loadInk(ink);
+    if (fine) renderer.loadFine(fine);
+    const img = renderer.image(maxSide, true);
+    if (!img) return null;
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    c.getContext('2d')!.putImageData(img, 0, 0);
+    return await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.85));
+  } finally {
+    renderer.dispose();
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+}

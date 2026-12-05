@@ -5,7 +5,7 @@ import { defaultGuide, findPaper, isReplayable, PAPER_SIZES, type Artwork, type 
 import type { Rect } from '../gfx/compositor';
 import type { Sprite } from '../gfx/sprites';
 import type { PEvent, UI } from '../gfx/ui';
-import { alpha, BLUE, deskText, dialog, glassButton, inside, menuItem, menuWidth, pill, popover, resetTip, SERIF, textField, type Look } from '../gfx/widgets';
+import { alpha, BLUE, deskText, dialog, glassButton, inside, menuItem, menuWidth, pill, popover, resetTip, SANS, SERIF, textField, type Look } from '../gfx/widgets';
 import { paperOptions, paperSizeOptions } from '../desk/panels';
 import { currentDesk } from '../prefs';
 import { store } from '../store';
@@ -555,6 +555,13 @@ export class GalleryScreen {
       img = this.thumb(ui, key, w, box, look, { lift: hov, radius: waterfall ? 4 : 6, faint: waterfall });
     }
     this.thumbRects.set(w.id, img);
+    if (store.isSample(w) && this.hidden !== w.id && !this.drag?.ids.includes(w.id)) {
+      // 示例, as the app marks them: a small dark capsule in the corner of the sheet.
+      const tw = ui.sprites.measure('示例', SANS(11, 600)).width;
+      const mr = { x: img.x + 7, y: img.y + 7, w: tw + 14, h: 20 };
+      ui.rect(`${key}.sample`, mr, 10, { fill: [0, 0, 0, 0.45] });
+      ui.text(`${key}.sample.t`, '示例', SANS(11, 600), mr.x + 7, mr.y + 3, [1, 1, 1, 1]);
+    }
     // Its ink is still being written from the recording: it cannot be opened yet.
     const preparing = store.preparing.get(w.id);
     const veil = ui.spring(`${key}.veil`, preparing !== undefined ? 1 : 0, { stiffness: 120, damping: 24 });

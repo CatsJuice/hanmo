@@ -34,7 +34,7 @@ export const paperShaders = (): [string, string][] => [
   [S.STAMP_VS, S.STAMP_LAYER_FS],
   [S.STAMP_VS, S.STAMP_FINE_FS],
   [S.STAMP_VS, S.STAMP_SEEP_FS],
-  ...[S.TRANSFER_FS, S.STEP_FS, S.PAPERGEN_FS, S.COMPOSITE_FS, S.COPY_FS, S.ERASE_FS, S.ERASE_FINE_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]),
+  ...[S.TRANSFER_FS, S.STEP_FS, S.PAPERGEN_FS, S.COMPOSITE_FS, S.COPY_FS, S.ERASE_FS, S.ERASE_FINE_FS, S.SENSE_FS, S.BLIT_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]),
 ];
 
 const FINE_MAGIC = 0x31464d48; // "HMF1"
@@ -50,6 +50,8 @@ export class PaperRenderer {
   private copy: Program;
   private eraseP: Program;
   private eraseFineP: Program;
+  private senseP: Program;
+  private blitP: Program;
   private stampVAO: WebGLVertexArrayObject;
   private stampBuffer: WebGLBuffer;
   private emptyVAO: WebGLVertexArrayObject;
@@ -121,6 +123,8 @@ export class PaperRenderer {
     this.copy = new Program(gl, FULLSCREEN_VS, S.COPY_FS);
     this.eraseP = new Program(gl, FULLSCREEN_VS, S.ERASE_FS);
     this.eraseFineP = new Program(gl, FULLSCREEN_VS, S.ERASE_FINE_FS);
+    this.senseP = new Program(gl, FULLSCREEN_VS, S.SENSE_FS);
+    this.blitP = new Program(gl, FULLSCREEN_VS, S.BLIT_FS);
 
     this.emptyVAO = gl.createVertexArray()!;
     this.stampVAO = gl.createVertexArray()!;
@@ -723,6 +727,46 @@ export class PaperRenderer {
     gl.disable(gl.BLEND);
   }
 
+  /**
+   * Lays a picture of the sheet kept in `tex` (premultiplied, drawn by `composite` into a target
+   * of its own) over the bound framebuffer, texel for pixel: its first texel at (`x`, `y`), in
+   * the framebuffer's own pixels with y running up. The caller sets the scissor to where it lies.
+   */
+  blit(tex: WebGLTexture, x: number, y: number) {
+    const gl = this.gl;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(this.emptyVAO);
+    this.blitP.use().f2('uOff', x, y).tex('uSrc', 0, tex);
+    drawFullscreen(gl);
+    gl.disable(gl.BLEND);
+  }
+
+  /**
+   * Draws into `target`, a coarse grid laid over the sheet, how much ink covers each of its
+   * texels inside `box` (grid texels): for whatever lies on the strokes (snow).
+   */
+  inkCover(target: Target, box: Box) {
+    const gl = this.gl;
+    if (!this.fine || !this.fineStroke || this.wet.length === 0) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
+    gl.bindVertexArray(this.emptyVAO);
+    this.senseP
+      .use()
+      .f2('uGrid', target.width, target.height)
+      .tex('uWet', 0, this.wet[this.cur].tex)
+      .tex('uDry', 1, this.dry[this.cur].tex)
+      .tex('uFine', 2, this.fine.tex)
+      .tex('uStroke', 3, this.fineStroke.tex);
+    drawFullscreen(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   // MARK: Saving & loading
 
   /** Whether this context hands half floats back as they are (asked once: the answer is a wait). */
@@ -851,8 +895,8 @@ export class PaperRenderer {
    * Renders the sheet (paper, guides and ink) to RGBA pixels, top row first. `bare` leaves the
    * paper out: ink (and guides, if asked for) on a transparent ground.
    */
-  image(maxSide: number, guides = true, bare = false, copybook = true): ImageData | null {
-    const drawn = this.drawImage(maxSide, guides, bare, copybook);
+  image(maxSide: number, guides = true, bare = false, copybook = true, over?: (w: number, h: number) => void): ImageData | null {
+    const drawn = this.drawImage(maxSide, guides, bare, copybook, over);
     if (!drawn) return null;
     const { target, w, h } = drawn;
     const gl = this.gl;
@@ -864,8 +908,8 @@ export class PaperRenderer {
   }
 
   /** `image`, without holding the page up while the GPU gets to it: the sheet as it is at the call. */
-  imageLater(maxSide: number, guides = true, bare = false, copybook = true): Promise<ImageData> | null {
-    const drawn = this.drawImage(maxSide, guides, bare, copybook);
+  imageLater(maxSide: number, guides = true, bare = false, copybook = true, over?: (w: number, h: number) => void): Promise<ImageData> | null {
+    const drawn = this.drawImage(maxSide, guides, bare, copybook, over);
     if (!drawn) return null;
     const { target, w, h } = drawn;
     const px = new Uint8ClampedArray(w * h * 4);
@@ -876,7 +920,8 @@ export class PaperRenderer {
     });
   }
 
-  private drawImage(maxSide: number, guides: boolean, bare: boolean, copybook: boolean) {
+  /** `over` draws on top of the sheet (premultiplied, into the bound target of the size it is given). */
+  private drawImage(maxSide: number, guides: boolean, bare: boolean, copybook: boolean, over?: (w: number, h: number) => void) {
     if (this.wet.length === 0) return null;
     const gl = this.gl;
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
@@ -888,6 +933,11 @@ export class PaperRenderer {
     this.hover = [0, 0, 0, 0];
     this.composite([0, 0, w, h], w, h, false, guides, undefined, bare, copybook);
     this.hover = savedHover;
+    if (over) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      gl.viewport(0, 0, w, h);
+      over(w, h);
+    }
     return { target, w, h };
   }
 

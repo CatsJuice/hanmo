@@ -147,6 +147,7 @@ export const formats = (gl: GL) => ({
   rg16f: { internal: gl.RG16F, format: gl.RG, type: gl.HALF_FLOAT, bytes: 4 } as Format,
   r16f: { internal: gl.R16F, format: gl.RED, type: gl.HALF_FLOAT, bytes: 2 } as Format,
   rgba8: { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, bytes: 4 } as Format,
+  r8: { internal: gl.R8, format: gl.RED, type: gl.UNSIGNED_BYTE, bytes: 1 } as Format,
 });
 
 const renderable = new WeakMap<GL, Set<number>>();

@@ -227,6 +227,17 @@ export interface Artwork {
   replayable?: boolean;
   /** 字帖: where the picture to write over lies, if the work has one. */
   copybook?: Copybook | null;
+  /** 特效：雪. It snows on this work. Only works that come with the site have it: there is no
+   *  way to turn it on here, and a copy of one is made without it. */
+  snow?: SnowEffect | null;
+}
+
+/** 特效：雪, as a work keeps it. */
+export interface SnowEffect {
+  /** 0…1: how big the flakes are and how deep the snow can lie. */
+  size: number;
+  /** How full the drifts had grown when the work was last put away, 0…1. */
+  fill?: number;
 }
 
 export interface WorkFolder {

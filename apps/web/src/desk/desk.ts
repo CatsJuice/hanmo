@@ -127,6 +127,8 @@ export class DeskScreen {
     this.paper.setPaper(findPaper(artwork.paperID));
     this.paper.setGuide(artwork.guide);
     this.paper.setEvaporation(inkEvaporation(this.session.get().ink));
+    // 特效：雪. Only a work that came with it has it: there is nowhere here to turn it on.
+    if (artwork.snow) this.paper.setSnow(artwork.snow.size, artwork.snow.fill ?? 0);
     const stone = (water: boolean) => {
       const s = new Inkstone(gl, this.session.brushState, water);
       s.onWake = () => hooks.invalidate();
@@ -300,7 +302,21 @@ export class DeskScreen {
 
   async save() {
     clearTimeout(this.saveTimer);
-    if (!this.dirty || !this.loaded) return;
+    if (!this.loaded) return;
+    // How deep the snow lies now goes with the work, and into its thumbnail.
+    const snow = this.artwork.snow;
+    const fill = snow ? this.paper.snowFill : null;
+    const settled = !!snow && fill !== null && Math.abs(fill - (snow.fill ?? 0)) > 0.02;
+    if (snow && fill !== null) this.artwork = { ...this.artwork, snow: { ...snow, fill } };
+    if (!this.dirty) {
+      if (!settled) return;
+      // Only the snow has changed since the ink was saved: a new picture, the same ink.
+      const work = this.artwork;
+      const thumbnail = await this.paper.thumbnail();
+      store.update(work);
+      if (thumbnail) await store.saveThumbnail(work, thumbnail);
+      return;
+    }
     this.dirty = false;
     const exp = await this.paper.export();
     const work = this.artwork;
@@ -342,12 +358,12 @@ export class DeskScreen {
     const from = { ...p.sheetRect };
     const side = (r: Rect) => Math.round(Math.max(r.w, r.h) * Math.min(2, this.gfx.dpr));
     const motion = !this.swapping && p.ready && this.showSheet && from.w > 0 && !reducedMotion();
-    const old = motion ? p.renderer.image(side(from), true) : null;
+    const old = motion ? p.snapshot(side(from)) : null;
     lay();
     p.resetZoom();
     this.markDirty();
     const to = { ...p.sheetRect };
-    const fresh = old ? p.renderer.image(side(to), true) : null;
+    const fresh = old ? p.snapshot(side(to)) : null;
     if (!old || !fresh) return;
     this.swapping = true;
     this.showSheet = false;
@@ -440,6 +456,7 @@ export class DeskScreen {
     const p = this.paper;
     p.dpr = this.gfx.dpr;
     if (p.ready && p.active) {
+      p.avoid = this.gfx.glassRegions();
       const res = p.step();
       if (res.full) this.gfx.report('paper', p.bounds);
       for (const r of res.rects) this.gfx.reportDevice('paper', r);
@@ -958,7 +975,8 @@ export class DeskScreen {
         {
           hasGuides,
           hasCopybook: !!this.artwork.copybook && !this.artwork.copybook.hidden && this.paper.renderer.hasCopybookImage,
-          picture: (maxSide, guides, paper, copybook) => this.paper.picture(maxSide, guides, 'image/png', paper, copybook),
+          hasEffects: this.paper.hasSnow,
+          picture: (maxSide, guides, paper, copybook, effects) => this.paper.picture(maxSide, guides, 'image/png', paper, copybook, effects),
           deliver: (blob) => this.deliver(blob),
         },
         look,
