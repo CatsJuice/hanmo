@@ -16,7 +16,7 @@ struct DeskView: View {
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk, pen, share, eraser, copybook
+        case brush, ink, paper, desk, pen, share, eraser, copybook, effects
         var id: Self { self }
     }
     @State private var panel: Panel?
@@ -74,6 +74,10 @@ struct DeskView: View {
         return session.eraserMode == .cell && artwork.guide.style != .none ? .cell : .free(diameterCM: session.eraserSize)
     }
 
+    /// 特效：雪, how big it falls, nil when it does not. It holds off while the writing is
+    /// played back over the desk, where nobody would see it.
+    private var snow: Double? { replay == nil ? artwork.snow?.size : nil }
+
     private var compact: Bool { sizeClass == .compact }
 
     /// The size of the whole desk, bars and all.
@@ -104,6 +108,7 @@ struct DeskView: View {
                         Color.clear.popover(isPresented: panelBinding(.copybook)) { copybookPanel }
                         Color.clear.popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
                         Color.clear.popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
+                        Color.clear.popover(isPresented: panelBinding(.effects)) { EffectsPanel(session: session, snow: $artwork.snow, preview: { canvas.setSnow($0) }).panelBackground() }
                         Color.clear.modifier(clearConfirmation)
                     }
                 }
@@ -146,6 +151,8 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
+        .onChanged(of: snow) { canvas.setSnow($0, settled: artwork.snow?.fill ?? 0) }
+        .onChanged(of: artwork.snow?.size) { _ in markDirty() }
         // A panel hangs on a button of one layout: when the desk turns or folds into another, it
         // closes rather than open again later from somewhere else.
         .onChanged(of: tall) { _ in panel = nil }
@@ -331,6 +338,8 @@ struct DeskView: View {
             .modifier(clearConfirmation)
         tallButton("字帖：铺一张图片照着写", "photo", width: width) { panel = .copybook }
             .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+        tallButton("特效", "sparkles", width: width) { panel = .effects }
+            .popover(isPresented: panelBinding(.effects)) { EffectsPanel(session: session, snow: $artwork.snow, preview: { canvas.setSnow($0) }).panelBackground() }
         tallButton("书桌：桌面材质", "square.stack.3d.down.right", width: width) { panel = .desk }
             .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
         tallButton("笔：压感灵敏度、防抖", "pencil.tip", width: width) { panel = .pen }
@@ -414,6 +423,7 @@ struct DeskView: View {
     private var narrowButtons: some View {
         Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
         Button { panel = .copybook } label: { Label("字帖", systemImage: "photo") }
+        Button { panel = .effects } label: { Label("特效", systemImage: "sparkles") }
         Button { panel = .desk } label: { Label("桌面", systemImage: "square.stack.3d.down.right") }
         Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
     }
@@ -484,6 +494,8 @@ struct DeskView: View {
                     .modifier(clearConfirmation)
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
                     .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
+                Button { panel = .effects } label: { Label("特效", systemImage: "sparkles") }
+                    .popover(isPresented: panelBinding(.effects)) { EffectsPanel(session: session, snow: $artwork.snow, preview: { canvas.setSnow($0) }).panelBackground() }
                 Button { panel = .desk } label: { Label("书桌：桌面材质", systemImage: "square.stack.3d.down.right") }
                     .popover(isPresented: panelBinding(.desk)) { DeskPanel().panelBackground() }
                 Button { panel = .pen } label: { Label("笔：压感灵敏度、防抖", systemImage: "pencil.tip") }
@@ -494,7 +506,8 @@ struct DeskView: View {
 
     private var sharePanel: some View {
         SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none,
-                   hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage) { url in
+                   hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage,
+                   hasEffects: artwork.snow != nil) { url in
             panel = nil
             shareAnchor.present(url)
         }
@@ -817,7 +830,7 @@ struct DeskView: View {
         let scale = UIScreen.main.scale
         let side = { (r: CGRect) in Int(max(r.width, r.height) * scale) }
         guard !reduceMotion, swap == nil, let from = canvas.sheetFrame,
-              let old = canvas.picture(guides: true, maxSide: side(from)) else {
+              let old = canvas.picture(guides: true, effects: true, maxSide: side(from)) else {
             lay()
             canvas.resetZoom()
             markDirty()
@@ -864,6 +877,8 @@ struct DeskView: View {
         canvas.setEvaporation(session.ink.evaporation)
         canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
                       fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
+        // The snow lies again as deep as it had grown when the work was put away.
+        canvas.setSnow(snow, settled: artwork.snow?.fill ?? 0)
         canvas.setCopybook(artwork.copybook)
         canvas.setCopybookImage(store.loadCopybook(for: artwork))
         canvas.onCopybook = { artwork.copybook = $0 }
@@ -888,6 +903,7 @@ struct DeskView: View {
         case "pen": .pen
         case "share": .share
         case "copybook": .copybook
+        case "effects": .effects
         default: nil
         }
         let replaying = defaults.bool(forKey: "shotReplay")
@@ -918,8 +934,18 @@ struct DeskView: View {
 
     private func save() {
         saveTask?.cancel()
+        // How deep the snow lies now goes with the work, and into its thumbnail.
+        let fill = artwork.snow != nil ? canvas.snowFill : nil
+        let settled = fill != nil && abs((fill ?? 0) - (artwork.snow?.fill ?? 0)) > 0.02
+        if let fill { artwork.snow?.fill = fill }
         guard dirty, let export = canvas.export() else {
-            if dirty { store.update(artwork) }
+            if dirty {
+                store.update(artwork)
+            } else if settled {
+                // Only the snow has changed since the ink was saved: a new picture, the same ink.
+                if let thumbnail = canvas.thumbnail() { store.saveThumbnail(thumbnail, for: artwork) }
+                store.update(artwork)
+            }
             return
         }
         dirty = false

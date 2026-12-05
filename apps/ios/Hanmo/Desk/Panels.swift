@@ -83,6 +83,68 @@ struct EraserPanel: View {
     }
 }
 
+// MARK: - 特效
+
+/// 特效: things that happen on the sheet without being part of the work. For now, snow.
+struct EffectsPanel: View {
+    @ObservedObject var session: DeskSession
+    /// The work's snow, nil when it does not snow on it.
+    @Binding var snow: SnowEffect?
+
+    private var snowing: Binding<Bool> {
+        Binding(get: { snow != nil }, set: { snow = $0 ? SnowEffect(size: session.snowSize) : nil })
+    }
+
+    /// Shows a size on the sheet without it being the work's yet.
+    var preview: (Double) -> Void = { _ in }
+    /// The size under the finger. The work and the desk take it when the slider is let go:
+    /// at every step of the way it would have the whole desk laid out again.
+    @State private var dragged: Double?
+
+    private var size: Binding<Double> {
+        Binding(get: { dragged ?? snow?.size ?? session.snowSize }, set: {
+            dragged = $0
+            preview($0)
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            PanelSection(title: "特效") {
+                Toggle(isOn: snowing) {
+                    Label("下雪", systemImage: "snowflake")
+                        .font(.system(size: 15))
+                }
+                Text("雪从纸的上方落下，积在笔画上。擦掉笔画，上面的雪也会掉下去。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if snow != nil {
+                PanelSection(title: "雪的大小") {
+                    HStack(spacing: 12) {
+                        Text("小").font(.system(size: 13, design: .serif))
+                        Slider(value: size, in: 0...1) { editing in
+                            guard !editing, let dragged else { return }
+                            snow?.size = dragged
+                            session.snowSize = dragged
+                            self.dragged = nil
+                        }
+                        Text("大").font(.system(size: 13, design: .serif))
+                    }
+                    Text("雪越大，雪花越大，笔画上能积起来的雪也越厚。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .animation(.easeOut(duration: 0.2), value: snow != nil)
+    }
+}
+
 // MARK: - 字帖
 
 /// 字帖: a picture under the ink to write over, how strongly it shows and where it lies.

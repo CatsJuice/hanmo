@@ -243,6 +243,14 @@ struct Copybook: Codable, Hashable {
     }
 }
 
+/// 特效：雪, on a work: how big it falls (0…1) and how full the drifts had grown (0…1) when
+/// the work was last put away, so that it is found again as it was left. The snow itself is
+/// not kept: it lies where the strokes are, and is laid again from them.
+struct SnowEffect: Codable, Hashable {
+    var size = 0.45
+    var fill: Double?
+}
+
 // MARK: - Artwork
 
 struct Artwork: Identifiable, Codable, Hashable {
@@ -268,6 +276,8 @@ struct Artwork: Identifiable, Codable, Hashable {
     var replayable: Bool?
     /// 字帖: where the picture to write over lies, if the work has one.
     var copybook: Copybook?
+    /// 特效：雪 falls on the sheet. It shows in the work's thumbnail too.
+    var snow: SnowEffect?
 
     var paper: PaperKind { PaperKind.find(paperID) }
     var stamp: Date { changedAt ?? updatedAt }

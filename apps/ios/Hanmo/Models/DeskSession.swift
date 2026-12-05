@@ -109,6 +109,11 @@ final class DeskSession: ObservableObject {
     @Published var eraserSize: Double {
         didSet { persist() }
     }
+    /// 特效：雪. How big the snow last fell, 0…1: what a work starts with when it is first made
+    /// to snow. Whether it snows, and how big, is the work's own.
+    @Published var snowSize: Double {
+        didSet { persist() }
+    }
     /// Bumped when the water is changed, to wake the bowl.
     @Published var waterEpoch = 0
 
@@ -129,6 +134,7 @@ final class DeskSession: ObservableObject {
         stabilizer = defaults.object(forKey: "stabilizer") as? Double ?? 0.25
         eraserMode = EraserMode(rawValue: defaults.string(forKey: "eraserMode") ?? "") ?? .free
         eraserSize = defaults.object(forKey: "eraserSize") as? Double ?? 1.6
+        snowSize = defaults.object(forKey: "snowSize") as? Double ?? 0.45
         brushState.sensitivity = Float(pressure)
         brushState.stabilizer = Float(stabilizer)
         brushState.kind = brush
@@ -161,6 +167,7 @@ final class DeskSession: ObservableObject {
         defaults.set(stabilizer, forKey: "stabilizer")
         defaults.set(eraserMode.rawValue, forKey: "eraserMode")
         defaults.set(eraserSize, forKey: "eraserSize")
+        defaults.set(snowSize, forKey: "snowSize")
         if let data = try? JSONEncoder().encode(ink) { defaults.set(data, forKey: "ink") }
     }
 }

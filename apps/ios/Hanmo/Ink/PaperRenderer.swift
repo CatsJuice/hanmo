@@ -45,6 +45,8 @@ final class PaperRenderer {
     private let copyPSO: MTLRenderPipelineState
     private let erasePSO: MTLRenderPipelineState
     private let eraseFinePSO: MTLRenderPipelineState
+    /// Reads how much ink covers the sheet, coarsely, for whatever lies on the strokes (snow).
+    private let sensePSO: MTLRenderPipelineState?
     private let sampler: MTLSamplerState
     /// For the copybook's picture, shown far smaller than it is stored more often than not.
     private let mipSampler: MTLSamplerState
@@ -201,6 +203,7 @@ final class PaperRenderer {
               let copy = pipeline("fs_vert", "copy_frag", [.rgba16Float]),
               let erase = pipeline("fs_vert", "erase_frag", [.rgba16Float, .rgba16Float], fading: true),
               let eraseFine = pipeline("fs_vert", "erase_fine_frag", [.rgba16Float], fading: true) else { return nil }
+        sensePSO = pipeline("snow_fs_vert", "snow_sense_frag", [.r8Unorm])
         erasePSO = erase
         eraseFinePSO = eraseFine
         finePSO = fineP
@@ -955,6 +958,28 @@ final class PaperRenderer {
         } else {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
+        enc.endEncoding()
+    }
+
+    /// Draws the ink's cover into `target`, a coarse grid laid over the whole sheet, inside
+    /// `scissor` (grid cells). Nothing on the sheet changes.
+    func encodeInkCover(into cb: MTLCommandBuffer, target: MTLTexture, scissor: MTLScissorRect) {
+        guard let sensePSO, !wet.isEmpty, let fine, let fineStroke else { return }
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = target
+        rp.colorAttachments[0].loadAction = .load
+        rp.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+        var grid = SIMD4(Float(target.width), Float(target.height), 0, 0)
+        enc.setRenderPipelineState(sensePSO)
+        enc.setScissorRect(scissor)
+        enc.setFragmentTexture(wet[cur], index: 0)
+        enc.setFragmentTexture(dry[cur], index: 1)
+        enc.setFragmentTexture(fine, index: 2)
+        enc.setFragmentTexture(fineStroke, index: 3)
+        enc.setFragmentSamplerState(sampler, index: 0)
+        enc.setFragmentBytes(&grid, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
     }
 

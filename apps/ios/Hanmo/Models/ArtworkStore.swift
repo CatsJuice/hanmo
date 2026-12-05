@@ -286,6 +286,15 @@ final class ArtworkStore: ObservableObject {
         }
     }
 
+    /// A new picture of a work whose ink has not changed (snow has settled on it since).
+    func saveThumbnail(_ thumbnail: UIImage, for work: Artwork) {
+        thumbnails[work.id] = thumbnail
+        let url = thumbURL(work.id)
+        Task.detached(priority: .utility) {
+            if let jpg = thumbnail.jpegData(compressionQuality: 0.85) { try? jpg.write(to: url, options: .atomic) }
+        }
+    }
+
     /// The ink files are on disk: only now is the work marked as having new ink, so syncing
     /// never sends a record that is ahead of its files.
     private func inkLanded(_ id: UUID) {
