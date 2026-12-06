@@ -25,6 +25,7 @@ enum InkRebuild {
         let engine = StrokeEngine(brush: BrushState())
         engine.paper = paper
         engine.pxPerCM = Float(size.pxPerCM)
+        renderer.pxPerCM = Float(size.pxPerCM)
         let player = InkPlayer(recording: recording)
         var clock: Double = 0
         var frames = 0

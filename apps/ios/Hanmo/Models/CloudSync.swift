@@ -8,7 +8,18 @@ import Foundation
 /// removed on one device does not come back from another.
 ///
 /// Layout in the container: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg, copybook.img}`,
-/// `Documents/folders.json`, `Documents/deleted.json`.
+/// `Documents/folders.json`, `Documents/presets.json`, `Documents/deleted.json`.
+/// Something kept in a list of its own beside the works, synced one item at a time.
+protocol SyncedItem: Codable, Equatable {
+    var id: UUID { get }
+    var createdAt: Date { get }
+    /// When it last changed.
+    var stamp: Date { get }
+}
+
+extension WorkFolder: SyncedItem {}
+extension SheetPreset: SyncedItem {}
+
 final class CloudSync: @unchecked Sendable {
     enum State: Equatable {
         /// Syncing is switched off in the app (it is a Pro feature, and the user's to turn on).
@@ -344,36 +355,36 @@ final class CloudSync: @unchecked Sendable {
             }
         }
 
-        // Folders: each one settled on its own, so two made on two devices both survive.
-        let localFolders = local.appendingPathComponent("folders.json"), cloudFolders = cloud.appendingPathComponent("folders.json")
-        let lf = decode([WorkFolder].self, try? Data(contentsOf: localFolders)) ?? []
-        var cf: [WorkFolder] = []
-        var foldersKnown = true
-        if names(in: cloud).contains("folders.json") {
-            if present(cloudFolders) {
-                settle(cloudFolders)
-                cf = decode([WorkFolder].self, read(cloudFolders)) ?? []
-            } else {
-                foldersKnown = false
-                waiting = true
+        // Folders and 常用纸样: each one settled on its own, so two made on two devices both survive.
+        func merge<T: SyncedItem>(_ type: T.Type, file: String) {
+            let localFile = local.appendingPathComponent(file), cloudFile = cloud.appendingPathComponent(file)
+            let lf = decode([T].self, try? Data(contentsOf: localFile)) ?? []
+            var cf: [T] = []
+            if names(in: cloud).contains(file) {
+                guard present(cloudFile) else {
+                    waiting = true
+                    return
+                }
+                settle(cloudFile)
+                cf = decode([T].self, read(cloudFile)) ?? []
             }
-        }
-        if foldersKnown {
-            var merged: [UUID: WorkFolder] = [:]
-            for folder in lf + cf {
-                if let deletedAt = gone[folder.id.uuidString], deletedAt >= folder.stamp { continue }
-                if let have = merged[folder.id], have.stamp >= folder.stamp { continue }
-                merged[folder.id] = folder
+            var merged: [UUID: T] = [:]
+            for item in lf + cf {
+                if let deletedAt = gone[item.id.uuidString], deletedAt >= item.stamp { continue }
+                if let have = merged[item.id], have.stamp >= item.stamp { continue }
+                merged[item.id] = item
             }
             let list = merged.values.sorted { $0.createdAt < $1.createdAt }
             if let data = try? JSONEncoder().encode(list) {
                 if list != lf {
-                    try? data.write(to: localFolders, options: .atomic)
+                    try? data.write(to: localFile, options: .atomic)
                     changedLocal = true
                 }
-                if list != cf { write(data, to: cloudFolders) }
+                if list != cf { write(data, to: cloudFile) }
             }
         }
+        merge(WorkFolder.self, file: "folders.json")
+        merge(SheetPreset.self, file: "presets.json")
 
         // The list of deletions, without what is too old to matter.
         let cutoff = Date().addingTimeInterval(-365 * 86400)

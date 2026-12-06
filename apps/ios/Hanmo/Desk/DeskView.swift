@@ -803,16 +803,19 @@ struct DeskView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("纸：纸质、尺寸、辅助线")
-        .popover(isPresented: panelBinding(.paper)) {
-            PaperPanel(artwork: $artwork) { width, height in
+        .sheet(isPresented: panelBinding(.paper)) {
+            ChangeSheetView(current: SheetSpec(artwork)) { spec, resized in
                 panel = nil
+                artwork.paperID = spec.paperID
+                artwork.guide = spec.guide
+                guard resized else { return }
                 changeSheet {
-                    artwork.widthCM = width
-                    artwork.heightCM = height
-                    canvas.layOut(widthCM: width, heightCM: height, ink: nil)
+                    artwork.widthCM = spec.widthCM
+                    artwork.heightCM = spec.heightCM
+                    canvas.layOut(widthCM: spec.widthCM, heightCM: spec.heightCM, ink: nil)
                 }
             }
-            .panelBackground(scrolls: true)
+            .sheetEditorSizing()
         }
     }
 

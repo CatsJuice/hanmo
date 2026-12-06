@@ -302,6 +302,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         recorder.reset(width: size.width, height: size.height, continuing: recording, blank: ink == nil)
         snow?.layOut(width: size.width, height: size.height)
         engine.pxPerCM = Float(size.pxPerCM)
+        renderer.pxPerCM = Float(size.pxPerCM)
         zoomBack = nil
         zoom = 1
         pan = .zero

@@ -384,13 +384,15 @@ kernel void wet_tile_step(texture2d<float> wetT [[texture(0)]], texture2d<float>
 struct CompU {
     float4 rect;       // sheet origin.xy, size.xy in target px
     float4 tint;       // paper rgb, fibre visibility
-    float4 guide;      // style, rows, cols, margin
+    float4 guide;      // style, rows, cols
     float4 guideColor; // rgb, alpha
     float4 hover;      // uv.xy, height 0…1, strength
     float4 misc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
     float4 copy;       // 字帖: centre uv.xy, size.xy in sheet widths
     float4 copy2;      // cos, sin of its turn, opacity (0 = none)
     float4 fineBounds, strokeBounds; // UV bounds that can sample nonzero detail
+    float4 guideGrid;  // first cell's top left uv.xy, cell size uv.xy
+    float4 guideGap;   // gap between cells uv.xy
 };
 
 static float lineMask(float dist, float halfWidth) {
@@ -450,17 +452,25 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     // Printed guides sit under the ink.
     float style = u.guide.x * u.misc.w;
     if (style > 0.5) {
-        float rows = u.guide.y, cols = u.guide.z;
+        float2 n = float2(u.guide.z, u.guide.y); // cols, rows
         float2 sizePx = u.rect.zw;
-        float m = u.guide.w * min(sizePx.x, sizePx.y);
-        float2 inner = sizePx - 2.0 * m;
-        float2 g = (uv * sizePx - m) / inner;
-        if (all(g >= -0.002) && all(g <= 1.002)) {
-            float2 cellPx = inner / float2(cols, rows);
-            float2 cu = fract(clamp(g, 0.0, 0.9999) * float2(cols, rows));
-            float2 cp = cu * cellPx;
-            float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
-            float border = min(min(cp.x, cellPx.x - cp.x), min(cp.y, cellPx.y - cp.y));
+        float2 cellPx = u.guideGrid.zw * sizePx;
+        float2 gapPx = u.guideGap.xy * sizePx;
+        float2 pitchPx = cellPx + gapPx;
+        float2 rel = (uv - u.guideGrid.xy) * sizePx;
+        float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
+        // The cell this point belongs to: the nearest one, so lines at the outer edge and
+        // either side of a gap are drawn whole.
+        float2 idx = clamp(floor((rel + gapPx * 0.5) / pitchPx), 0.0, n - 1.0);
+        float2 cp = rel - idx * pitchPx;
+        if (all(cp >= -2.0 * lw) && all(cp <= cellPx + 2.0 * lw)) {
+            float2 cu = clamp(cp / cellPx, 0.0, 0.9999);
+            float border = min(min(abs(cp.x), abs(cellPx.x - cp.x)), min(abs(cp.y), abs(cellPx.y - cp.y)));
+            if (any(cp < 0.0) || any(cp > cellPx)) {
+                // Outside the cell: only the line itself, not the inside of the cell beyond it.
+                float2 o = max(max(-cp, cp - cellPx), 0.0);
+                border = max(border, length(o));
+            }
             float line = lineMask(border, lw);
             float inner_ = 0.0;
             float period = max(6.0, cellPx.x * 0.045);
@@ -476,11 +486,19 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
                 float diag = min(abs(dot(cp, n1)), abs(dot(cp - float2(0.0, cellPx.y), n2)));
                 inner_ = max(inner_, lineMask(diag, lw * 0.6) * dashX);
             }
-            if (style > 3.5) {
+            if (style > 3.5 && style < 4.5) {
                 float2 third = abs(fract(cu * 3.0 + 0.5) - 0.5) * cellPx / 3.0;
                 inner_ = max(inner_, lineMask(third.x, lw * 0.6) * dashY);
                 inner_ = max(inner_, lineMask(third.y, lw * 0.6) * dashX);
             }
+            if (style > 4.5) {
+                // 回宫格: a box in the middle, 0.62 of the cell, drawn solid.
+                float2 q = abs(cp - cellPx * 0.5) - cellPx * 0.31;
+                float box = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+                inner_ = max(inner_, lineMask(abs(box), lw * 0.7) / 0.6);
+            }
+            // Lines inside a cell stop at its edge, and do not run on into a gap.
+            inner_ *= float(all(cp >= 0.0) && all(cp <= cellPx));
             float ga = max(line, inner_ * 0.6) * u.guideColor.a;
             col = mix(col, u.guideColor.rgb, ga);
         }

@@ -5,6 +5,8 @@ import SwiftUI
 final class ArtworkStore: ObservableObject {
     @Published private(set) var works: [Artwork] = []
     @Published private(set) var folders: [WorkFolder] = []
+    /// 常用纸样, oldest first.
+    @Published private(set) var presets: [SheetPreset] = []
     /// Freshly rendered thumbnails, so the gallery does not wait for the file to land.
     @Published private(set) var thumbnails: [UUID: UIImage] = [:]
     /// Works whose ink is still being written from their recording, and how far along each is.
@@ -119,6 +121,7 @@ final class ArtworkStore: ObservableObject {
     private func strokesURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("strokes.bin") }
     private func copybookURL(_ id: UUID) -> URL { dir(id).appendingPathComponent(CloudSync.copybookFile) }
     private var foldersURL: URL { root.appendingPathComponent("folders.json") }
+    private var presetsURL: URL { root.appendingPathComponent("presets.json") }
     private func metaURL(_ id: UUID) -> URL { dir(id).appendingPathComponent("meta.json") }
 
     /// Thumbnails read from disk, kept so that a view asking twice gets the very same image:
@@ -144,6 +147,7 @@ final class ArtworkStore: ObservableObject {
         if let data = try? Data(contentsOf: foldersURL), let saved = try? decoder.decode([WorkFolder].self, from: data) {
             folders = saved
         }
+        presets = (try? Data(contentsOf: presetsURL)).flatMap { try? decoder.decode([SheetPreset].self, from: $0) } ?? []
         // A work whose folder is gone belongs on the top level.
         let known = Set(folders.map(\.id))
         for i in works.indices where works[i].folderID.map({ !known.contains($0) }) == true {
@@ -151,6 +155,36 @@ final class ArtworkStore: ObservableObject {
             works[i].changedAt = Date()
             writeMeta(works[i])
         }
+    }
+
+    // MARK: 常用纸样
+
+    private func writePresets() {
+        if let data = try? JSONEncoder().encode(presets) {
+            try? data.write(to: presetsURL, options: .atomic)
+        }
+        sync()
+    }
+
+    @discardableResult
+    func savePreset(name: String, spec: SheetSpec) -> SheetPreset {
+        let preset = SheetPreset(name: name, spec: spec)
+        presets.append(preset)
+        writePresets()
+        return preset
+    }
+
+    func renamePreset(_ id: UUID, to name: String) {
+        guard let i = presets.firstIndex(where: { $0.id == id }) else { return }
+        presets[i].name = name
+        presets[i].changedAt = Date()
+        writePresets()
+    }
+
+    func deletePreset(_ id: UUID) {
+        presets.removeAll { $0.id == id }
+        noteDeleted(id)
+        writePresets()
     }
 
     // MARK: Folders
@@ -201,6 +235,10 @@ final class ArtworkStore: ObservableObject {
     }
 
     @discardableResult
+    func create(title: String, spec: SheetSpec) -> Artwork {
+        create(title: title, paperID: spec.paperID, size: PaperSize(name: "", widthCM: spec.widthCM, heightCM: spec.heightCM), guide: spec.guide)
+    }
+
     func create(title: String, paperID: String, size: PaperSize, guide: GuideConfig) -> Artwork {
         let work = Artwork(title: title, paperID: paperID, widthCM: size.widthCM, heightCM: size.heightCM, guide: guide)
         try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)

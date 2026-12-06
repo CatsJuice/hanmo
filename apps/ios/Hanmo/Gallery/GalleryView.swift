@@ -74,6 +74,7 @@ struct GalleryView: View {
                 created = work
                 creating = false
             }
+            .sheetEditorSizing()
         }
         .sheet(isPresented: $showingSettings) { SettingsView() }
         .sheet(item: $paywall) { PaywallView(reason: $0) }
@@ -609,25 +610,23 @@ struct NewWorkSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onCreate: (Artwork) -> Void
 
+    /// The sheet last laid, to start from next time.
+    @AppStorage("lastSheetSpec") private var lastSheet = Data()
     @State private var title = ""
-    @State private var paperID = "sheng"
-    @State private var guide = GuideConfig()
-    @State private var widthCM: Double = 46
-    @State private var heightCM: Double = 34
+    @State private var spec = SheetSpec()
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    TextField("作品名（可不填）", text: $title)
-                        .font(.system(size: 17, design: .serif))
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
-                    PaperSizeOptions(widthCM: $widthCM, heightCM: $heightCM)
-                    PaperOptions(paperID: $paperID, guide: $guide)
-                }
-                .padding(24)
+            VStack(spacing: 0) {
+                TextField("作品名（可不填）", text: $title)
+                    .font(.system(size: 17, design: .serif))
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 10)
+                Divider()
+                SheetEditor(spec: $spec)
             }
             .navigationTitle("铺一张纸")
             .navigationBarTitleDisplayMode(.inline)
@@ -638,15 +637,16 @@ struct NewWorkSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("开始写") {
                         let name = title.trimmingCharacters(in: .whitespaces)
-                        let work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name,
-                                                paperID: paperID,
-                                                size: PaperSize(name: "", widthCM: widthCM, heightCM: heightCM),
-                                                guide: guide)
+                        if let data = try? JSONEncoder().encode(spec) { lastSheet = data }
+                        let work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name, spec: spec)
                         onCreate(work)
                     }
                     .fontWeight(.semibold)
                 }
             }
+        }
+        .onAppear {
+            if let last = try? JSONDecoder().decode(SheetSpec.self, from: lastSheet) { spec = last }
         }
     }
 }

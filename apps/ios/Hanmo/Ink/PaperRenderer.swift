@@ -26,6 +26,8 @@ private struct CompositeUniforms {
     var copy2: SIMD4<Float>
     var fineBounds: SIMD4<Float>
     var strokeBounds: SIMD4<Float>
+    var guideGrid: SIMD4<Float>
+    var guideGap: SIMD4<Float>
 }
 
 /// Owns the ink/water textures of one sheet and runs the simulation on them.
@@ -140,6 +142,13 @@ final class PaperRenderer {
 
     var paper = PaperKind.presets[0]
     var guide = GuideConfig()
+    /// Simulation pixels to the centimetre, for guides measured in centimetres.
+    var pxPerCM: Float = 40
+    /// Where the guide cells lie, nil without guides.
+    var guideLayout: GuideLayout? {
+        guard guide.style != .none, width > 0, height > 0, pxPerCM > 0 else { return nil }
+        return guide.layout(widthCM: Double(Float(width) / pxPerCM), heightCM: Double(Float(height) / pxPerCM))
+    }
     /// Water evaporation per second.
     var evaporation: Float = 0.25
     /// Brush-tip hover shadow: uv.xy, height, strength.
@@ -595,16 +604,13 @@ final class PaperRenderer {
 
     /// Sheet pixels of the guide cell under `point`, or nil off the grid or without guides.
     func guideCell(at point: SIMD2<Float>) -> Box? {
-        guard guide.style != .none, guide.rows > 0, guide.cols > 0, width > 0 else { return nil }
+        guard let layout = guideLayout else { return nil }
         // The same arithmetic as the guides in the composite shader.
-        let size = SIMD2(Float(width), Float(height))
-        let m = Float(guide.margin) * min(size.x, size.y)
-        let cell = (size - 2 * m) / SIMD2(Float(guide.cols), Float(guide.rows))
-        let g = (point - m) / cell
-        guard g.x >= 0, g.y >= 0, g.x < Float(guide.cols), g.y < Float(guide.rows) else { return nil }
-        let c = SIMD2(g.x.rounded(.down), g.y.rounded(.down))
-        let lo = m + c * cell, hi = lo + cell
-        return (Int(lo.x.rounded()), Int(lo.y.rounded()), Int(hi.x.rounded()), Int(hi.y.rounded()))
+        let size = SIMD2(Double(width), Double(height))
+        guard let c = layout.cell(at: SIMD2<Double>(point) / size) else { return nil }
+        let r = layout.rect(col: c.col, row: c.row)
+        return (Int((r.minX * size.x).rounded()), Int((r.minY * size.y).rounded()),
+                Int((r.maxX * size.x).rounded()), Int((r.maxY * size.y).rounded()))
     }
 
     /// Rubs out along the path from `a` to `b` (sheet pixels). Returns the area that changed.
@@ -919,6 +925,7 @@ final class PaperRenderer {
                          bare: Bool = false, copybook showCopybook: Bool = true, scissors: [MTLScissorRect]? = nil) {
         guard let paperTex, let fine, let fineStroke, let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         let gold = paper.flecks > 0
+        let layout = guideLayout
         let shown: Copybook? = showCopybook && copyTex != nil && copybook?.isHidden == false ? copybook : nil
         // Include every tap of the minification filter and the adjacent texel
         // used by bilinear interpolation. Outside this box the layer is zero.
@@ -932,13 +939,15 @@ final class PaperRenderer {
         var u = CompositeUniforms(
             rect: rect,
             tint: SIMD4(paper.tint.vec, Float(paper.fiber)),
-            guide: SIMD4(guide.style.shaderIndex, Float(guide.rows), Float(guide.cols), Float(guide.margin)),
+            guide: SIMD4(layout == nil ? 0 : guide.style.shaderIndex, Float(layout?.rows ?? 1), Float(layout?.cols ?? 1), 0),
             guideColor: SIMD4(paper.guide.vec, gold ? 0.75 : 0.55),
             hover: hover,
             misc: SIMD4(Float(paper.flecks), bare ? 2 : (shadow ? 1 : 0), Float(width) / Float(max(height, 1)), guides ? 1 : 0),
             copy: shown.map { SIMD4(Float($0.cx), Float($0.cy), Float($0.width), Float($0.width * $0.aspect)) } ?? SIMD4(0, 0, 1, 1),
             copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0),
-            fineBounds: sampleBounds(fineContent), strokeBounds: sampleBounds(fineBox))
+            fineBounds: sampleBounds(fineContent), strokeBounds: sampleBounds(fineBox),
+            guideGrid: layout.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.cell.x), Float($0.cell.y)) } ?? SIMD4(0, 0, 1, 1),
+            guideGap: layout.map { SIMD4(Float($0.gap.x), Float($0.gap.y), 0, 0) } ?? SIMD4(0, 0, 0, 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)

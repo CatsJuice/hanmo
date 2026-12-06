@@ -128,7 +128,7 @@ struct PaperSize: Identifiable, Hashable {
 }
 
 enum GuideStyle: String, Codable, CaseIterable, Identifiable {
-    case none, grid, tian, mi, jiugong
+    case none, grid, tian, mi, jiugong, huigong
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -137,6 +137,7 @@ enum GuideStyle: String, Codable, CaseIterable, Identifiable {
         case .tian: "田字格"
         case .mi: "米字格"
         case .jiugong: "九宫格"
+        case .huigong: "回宫格"
         }
     }
     var localizedName: String { localized(name) }
@@ -147,6 +148,22 @@ enum GuideStyle: String, Codable, CaseIterable, Identifiable {
         case .tian: 2
         case .mi: 3
         case .jiugong: 4
+        case .huigong: 5
+        }
+    }
+}
+
+/// How the guide cells take up the sheet.
+enum GuideFit: String, Codable, CaseIterable, Identifiable {
+    /// The cells are stretched to fill the space inside the margin.
+    case stretch
+    /// The cells stay square; what is left over is shared out round the edge.
+    case square
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .stretch: "拉伸铺满"
+        case .square: "正方格"
         }
     }
 }
@@ -157,6 +174,128 @@ struct GuideConfig: Codable, Hashable {
     var cols: Int = 3
     /// 四周留白，占短边的比例
     var margin: Double = 0.06
+    var fit: GuideFit = .stretch
+    /// With square cells, as many rows as fit the sheet, and `rows` is not used.
+    var autoRows: Bool = false
+    /// 格间距 in centimetres.
+    var gap: Double = 0
+
+    static let countRange = 1...40
+    static let marginRange = 0.0...0.25
+    static let gapRange = 0.0...10.0
+
+    init(style: GuideStyle = .none, rows: Int = 4, cols: Int = 3, margin: Double = 0.06,
+         fit: GuideFit = .stretch, autoRows: Bool = false, gap: Double = 0) {
+        self.style = style
+        self.rows = rows
+        self.cols = cols
+        self.margin = margin
+        self.fit = fit
+        self.autoRows = autoRows
+        self.gap = gap
+    }
+
+    // Works saved before square cells came in have only the first four.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        style = (try? c.decode(GuideStyle.self, forKey: .style)) ?? .none
+        rows = try c.decodeIfPresent(Int.self, forKey: .rows) ?? 4
+        cols = try c.decodeIfPresent(Int.self, forKey: .cols) ?? 3
+        margin = try c.decodeIfPresent(Double.self, forKey: .margin) ?? 0.06
+        fit = (try? c.decode(GuideFit.self, forKey: .fit)) ?? .stretch
+        autoRows = try c.decodeIfPresent(Bool.self, forKey: .autoRows) ?? false
+        gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? 0
+    }
+
+    /// Where the cells lie on a sheet of this size, or nil if they would be too small to see.
+    func layout(widthCM: Double, heightCM: Double) -> GuideLayout? {
+        guard widthCM > 0, heightCM > 0, cols > 0 else { return nil }
+        let m = margin * min(widthCM, heightCM)
+        let iw = widthCM - 2 * m, ih = heightCM - 2 * m
+        let g = max(0, gap)
+        var rows = max(1, self.rows)
+        var cw = (iw - Double(cols - 1) * g) / Double(cols)
+        var ch: Double
+        switch fit {
+        case .stretch:
+            ch = (ih - Double(rows - 1) * g) / Double(rows)
+        case .square:
+            var s = cw
+            if autoRows {
+                rows = Int(((ih + g) / (s + g)).rounded(.down))
+                if rows < 1 {
+                    rows = 1
+                    s = min(cw, ih)
+                }
+            } else {
+                s = min(cw, (ih - Double(rows - 1) * g) / Double(rows))
+            }
+            cw = s
+            ch = s
+        }
+        guard cw > 0.2, ch > 0.2 else { return nil }
+        let gw = Double(cols) * cw + Double(cols - 1) * g, gh = Double(rows) * ch + Double(rows - 1) * g
+        return GuideLayout(rows: rows, cols: cols,
+                           origin: SIMD2((widthCM - gw) / 2 / widthCM, (heightCM - gh) / 2 / heightCM),
+                           cell: SIMD2(cw / widthCM, ch / heightCM),
+                           gap: SIMD2(g / widthCM, g / heightCM),
+                           cellCM: SIMD2(cw, ch))
+    }
+}
+
+/// Where a sheet's guide cells lie, as fractions of the sheet's width and height.
+struct GuideLayout: Hashable {
+    var rows: Int
+    var cols: Int
+    /// The top left of the first cell.
+    var origin: SIMD2<Double>
+    /// One cell's size.
+    var cell: SIMD2<Double>
+    /// The space between two cells.
+    var gap: SIMD2<Double>
+    /// One cell's size in centimetres.
+    var cellCM: SIMD2<Double>
+
+    var pitch: SIMD2<Double> { cell + gap }
+
+    /// The frame of the cell at this column and row, as fractions of the sheet.
+    func rect(col: Int, row: Int) -> CGRect {
+        CGRect(x: origin.x + Double(col) * pitch.x, y: origin.y + Double(row) * pitch.y, width: cell.x, height: cell.y)
+    }
+
+    /// The cell under a point given as fractions of the sheet, nil in a margin or a gap.
+    func cell(at p: SIMD2<Double>) -> (col: Int, row: Int)? {
+        let q = (p - origin) / pitch
+        let c = Int(q.x.rounded(.down)), r = Int(q.y.rounded(.down))
+        guard c >= 0, r >= 0, c < cols, r < rows else { return nil }
+        let inside = p - origin - SIMD2(Double(c), Double(r)) * pitch
+        guard inside.x <= cell.x, inside.y <= cell.y else { return nil }
+        return (c, r)
+    }
+}
+
+/// A whole sheet as it is laid: paper, size and guides. What 常用纸样 keep.
+struct SheetSpec: Codable, Hashable {
+    var paperID: String = "sheng"
+    var widthCM: Double = 46
+    var heightCM: Double = 34
+    var guide = GuideConfig(style: .mi, rows: 4, cols: 6, fit: .square, autoRows: true)
+
+    static let sizeRange = 10.0...300.0
+
+    var paper: PaperKind { PaperKind.find(paperID) }
+}
+
+/// 常用纸样: a sheet the user keeps to lay again.
+struct SheetPreset: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var spec: SheetSpec
+    var createdAt = Date()
+    /// When it was last renamed, for syncing.
+    var changedAt = Date()
+
+    var stamp: Date { changedAt }
 }
 
 // MARK: - Brush

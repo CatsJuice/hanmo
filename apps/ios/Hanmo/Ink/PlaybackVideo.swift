@@ -64,6 +64,7 @@ final class PlaybackVideo: @unchecked Sendable {
         let engine = StrokeEngine(brush: BrushState())
         engine.paper = artwork.paper
         engine.pxPerCM = Float(sim.pxPerCM)
+        renderer.pxPerCM = Float(sim.pxPerCM)
         let player = InkPlayer(recording: recording)
 
         // Output.
