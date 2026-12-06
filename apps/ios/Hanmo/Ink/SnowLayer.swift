@@ -40,6 +40,23 @@ final class SnowLayer {
         var passing = false
     }
 
+    /// A flake between the lens and the sheet, out of focus: the sheet is what is in focus, so
+    /// the nearer one comes the bigger, softer and fainter it is, and the faster it crosses the
+    /// view. They never reach the sheet. Measured in view units (the short side of the view),
+    /// from its top left, so they stay with the screen while the sheet is slid or zoomed.
+    private struct Drift {
+        var u: Float, v: Float
+        /// 0 at the sheet, 1 at the lens.
+        var z: Float
+        var radius: Float
+        var fall: Float
+        var phase: Float, swing: Float, reach: Float
+        var alpha: Float
+        var soft: Float
+        var defocus: Float
+        var seed: Float
+    }
+
     private let device: MTLDevice
     private let capPSO: MTLRenderPipelineState
     private let speckPSO: MTLRenderPipelineState
@@ -85,6 +102,10 @@ final class SnowLayer {
     private var generation = 0
 
     private var flakes: [Flake] = []
+    /// Nearest last, so that they are drawn over the ones behind them.
+    private var drifts: [Drift] = []
+    /// The whole view, in sheet pixels, as of the last step: where the drifts are drawn.
+    private var view: (min: SIMD2<Float>, max: SIMD2<Float>) = (.zero, .zero)
     private var clumps: [SnowClump] = []
     private var needsFlakes = true
     /// Fine snow too small to see falling, owed to the sheet.
@@ -145,6 +166,7 @@ final class SnowLayer {
         inkDirty = nil
         awaiting = max(0, min(1, settled))
         flakes.removeAll()
+        drifts.removeAll()
         clumps.removeAll()
         needsFlakes = true
         dust = 0
@@ -216,7 +238,7 @@ final class SnowLayer {
     private func newFlake(in lo: SIMD2<Float>, _ hi: SIMD2<Float>, anywhere: Bool) -> Flake {
         let short = min(sheetW, sheetH)
         let big = Float.random(in: 0...1)
-        let radius = depthPx * (0.09 + 0.13 * big * big)
+        let radius = depthPx * (0.17 + 0.23 * big * big)
         let span = hi.y - lo.y
         return Flake(x: Float.random(in: (lo.x - 0.06 * short)...(hi.x + 0.06 * short)),
                      y: anywhere ? Float.random(in: (lo.y - span)...lo.y) : lo.y - radius - Float.random(in: 0...(0.05 * span)),
@@ -225,8 +247,60 @@ final class SnowLayer {
                      phase: Float.random(in: 0...(2 * .pi)),
                      swing: Float.random(in: 0.6...1.8),
                      reach: short * Float.random(in: 0.006...0.03),
-                     alpha: 0.5 + 0.45 * big,
+                     alpha: 0.78 + 0.22 * big,
                      seed: Float.random(in: 0...1))
+    }
+
+    /// A flake out of focus, at depth `z`, somewhere in a view `w` by `h` view units.
+    private func newDrift(z: Float, w: Float, h: Float, anywhere: Bool) -> Drift {
+        let near = z * z
+        let radius = (0.004 + 0.014 * z + 0.11 * near * z) * Float(0.75 + 0.5 * size) * Float.random(in: 0.8...1.2)
+        // Blurred the more the further it is from the sheet it is focused on.
+        let defocus = min(1, max(0, (z - 0.12) / 0.7))
+        // Seen from closer, the same fall crosses more of the view: one by the lens is gone in
+        // a blink.
+        let pace = 1 / (1 - 0.9 * z)
+        return Drift(u: Float.random(in: -0.1...(w + 0.1)),
+                     v: anywhere ? Float.random(in: -radius...h) : -radius - Float.random(in: 0...(0.15 * h)),
+                     z: z,
+                     radius: radius,
+                     fall: (0.11 + 0.05 * Float.random(in: 0...1)) * pace * Float(0.85 + 0.5 * size),
+                     phase: Float.random(in: 0...(2 * .pi)),
+                     swing: Float.random(in: 0.5...1.5),
+                     reach: Float.random(in: 0.008...0.03) * pace,
+                     // A big blur spreads the same light thin.
+                     alpha: (0.9 / (1 + 4.5 * defocus * defocus)) * Float.random(in: 0.85...1),
+                     soft: 0.6 + 0.4 * defocus,
+                     defocus: defocus,
+                     seed: Float.random(in: 0...1))
+    }
+
+    /// Moves the flakes out of focus on by `step` seconds, in a view `w` by `h` view units.
+    private func drift(step: Float, now: CFTimeInterval, w: Float, h: Float) {
+        if on, drifts.isEmpty {
+            let wanted = Int((42 - 14 * size).rounded())
+            // Most of them far back, a few close to the lens.
+            drifts = (0..<wanted).map { _ in newDrift(z: 0.14 + 0.86 * pow(Float.random(in: 0...1), 1.35), w: w, h: h, anywhere: true) }
+            drifts.sort { $0.z < $1.z }
+        }
+        let wind = 0.02 * sin(Float(now) * 0.23)
+        var i = 0
+        while i < drifts.count {
+            var f = drifts[i]
+            f.phase += f.swing * step
+            f.u += (wind / (1 - 0.9 * f.z) + f.reach * sin(f.phase)) * step
+            f.v += f.fall * step
+            if f.v - f.radius > h || f.u < -0.3 || f.u > w + 0.3 {
+                if !on {
+                    drifts.remove(at: i)
+                    continue
+                }
+                // Back in at the top, as near as it was: the order they are drawn in holds.
+                f = newDrift(z: f.z, w: w, h: h, anywhere: false)
+            }
+            drifts[i] = f
+            i += 1
+        }
     }
 
     /// Moves the snow on by `dt` seconds. `visible` is the part of the sheet's plane on screen,
@@ -278,6 +352,11 @@ final class SnowLayer {
         let lo = visible.min, hi = visible.max
         guard hi.x > lo.x, hi.y > lo.y else { return }
         let short = min(sheetW, sheetH)
+
+        // The view is all that is visible here: the flakes out of focus fall through it.
+        view = visible
+        let unit = min(hi.x - lo.x, hi.y - lo.y)
+        drift(step: step, now: now, w: (hi.x - lo.x) / unit, h: (hi.y - lo.y) / unit)
 
         if on {
             let wanted = Int(240 - 110 * size)
@@ -398,7 +477,7 @@ final class SnowLayer {
     /// Draws the snow over the picture already in `target`; `rect` is where the sheet lies in it.
     func encode(into cb: MTLCommandBuffer, target: MTLTexture, rect: SIMD4<Float>) {
         guard sheetW > 0, opacity > 0 else { return }
-        let count = min(Self.maxSpecks, flakes.count + clumps.count)
+        let count = min(Self.maxSpecks, flakes.count + drifts.count + clumps.count)
         guard grid?.hasSnow == true || count > 0 else { return }
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = target
@@ -418,7 +497,14 @@ final class SnowLayer {
                 n += 1
             }
             for f in flakes where n < count {
-                specks[n] = Speck(a: SIMD4(f.x, f.y, f.radius, f.alpha), b: SIMD4(0.65, f.seed, 0, 0))
+                specks[n] = Speck(a: SIMD4(f.x, f.y, f.radius, f.alpha), b: SIMD4(0.45, f.seed, 0, 0))
+                n += 1
+            }
+            // Out of focus, in front of the sheet: drawn last, the nearest over the rest.
+            let o = view.min, unit = min(view.max.x - view.min.x, view.max.y - view.min.y)
+            for f in drifts where n < count {
+                specks[n] = Speck(a: SIMD4(o.x + f.u * unit, o.y + f.v * unit, f.radius * unit, f.alpha),
+                                  b: SIMD4(f.soft, f.seed, f.defocus, 0))
                 n += 1
             }
             enc.setRenderPipelineState(speckPSO)

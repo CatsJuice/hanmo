@@ -64,7 +64,7 @@ void main() {
 const SPECK_VS = /* glsl */ `#version 300 es
 precision highp float;
 layout(location = 0) in vec4 aA;   // sheet x, y, radius (sheet px), opacity
-layout(location = 1) in vec4 aB;   // softness, seed, 0, 0
+layout(location = 1) in vec4 aB;   // softness, seed, defocus, 0
 layout(location = 2) in vec2 aCorner;
 uniform vec4 uRect;
 uniform vec4 uView;
@@ -73,6 +73,7 @@ out vec2 vQ;
 flat out float vAlpha;
 flat out float vSoft;
 flat out float vSeed;
+flat out float vDefocus;
 void main() {
   vec2 corner = aCorner * 2.0 - 1.0;
   float k = uRect.z / uGrid.z;
@@ -84,6 +85,7 @@ void main() {
   vAlpha = aA.w * uView.z;
   vSoft = aB.x;
   vSeed = aB.y;
+  vDefocus = aB.z;
 }`;
 
 const SPECK_FS = /* glsl */ `#version 300 es
@@ -92,14 +94,23 @@ in vec2 vQ;
 flat in float vAlpha;
 flat in float vSoft;
 flat in float vSeed;
+flat in float vDefocus;
 out vec4 outColor;
 void main() {
-  // Not quite round.
-  float ang = atan(vQ.y, vQ.x);
-  float len = length(vQ) * (1.0 + 0.12 * sin(ang * 3.0 + vSeed * 6.283) * (1.0 - vSoft));
+  float len = length(vQ);
+  if (len >= 1.0) discard;
+  // Not quite round, while it is sharp enough to tell.
+  if (vSoft < 0.9) len *= 1.0 + 0.12 * sin(atan(vQ.y, vQ.x) * 3.0 + vSeed * 6.283) * (1.0 - vSoft);
   float a = (1.0 - smoothstep(1.0 - vSoft, 1.0, len)) * vAlpha;
   // Shaded underneath, so that it shows against white paper too.
   vec3 col = mix(vec3(1.0), vec3(0.76, 0.83, 0.94), clamp(vQ.y * 0.55 + vQ.x * 0.25 + 0.2, 0.0, 1.0));
+  if (vDefocus > 0.0) {
+    // Out of focus, close to the lens: no edge and no shading left, only a soft haze of light
+    // that thins out from the middle.
+    float haze = (exp(-4.0 * len * len) - 0.0183) / 0.9817;
+    a = mix(a, haze * vAlpha, vDefocus);
+    col = mix(col, vec3(0.97, 0.98, 1.0), vDefocus);
+  }
   outColor = vec4(col * a, a);
 }`;
 
@@ -121,6 +132,28 @@ interface Flake {
   seed: number;
   /** Over ink or snow it could not settle on: it falls on past. */
   passing: boolean;
+}
+
+/**
+ * A flake between the lens and the sheet, out of focus: the sheet is what is in focus, so the
+ * nearer one comes the bigger, softer and fainter it is, and the faster it crosses the view. They
+ * never reach the sheet. Measured in view units (the short side of the view), from its top left,
+ * so they stay with the screen while the sheet is slid or zoomed under them.
+ */
+interface Drift {
+  u: number;
+  v: number;
+  /** 0 at the sheet, 1 at the lens. */
+  z: number;
+  radius: number;
+  fall: number;
+  phase: number;
+  swing: number;
+  reach: number;
+  alpha: number;
+  soft: number;
+  defocus: number;
+  seed: number;
 }
 
 /** Snow knocked off a stroke, on its way off the sheet. */
@@ -480,6 +513,10 @@ export class SnowLayer {
   private stale = false;
 
   private flakes: Flake[] = [];
+  /** Nearest last, so that they are drawn over the ones behind them. */
+  private drifts: Drift[] = [];
+  /** The whole view, in sheet px, as of the last step: where the drifts are drawn. */
+  private view: Box = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private clumps: Clump[] = [];
   private needsFlakes = true;
   /** Fine snow too small to see falling, owed to the sheet. */
@@ -560,6 +597,7 @@ export class SnowLayer {
     this.inkDirty = null;
     this.awaiting = Math.max(0, Math.min(1, settled));
     this.flakes = [];
+    this.drifts = [];
     this.clumps = [];
     this.needsFlakes = true;
     this.dust = 0;
@@ -682,7 +720,7 @@ export class SnowLayer {
   private newFlake(lo: [number, number], hi: [number, number], anywhere: boolean): Flake {
     const short = Math.min(this.sheetW, this.sheetH);
     const big = Math.random();
-    const radius = this.depthPx * (0.09 + 0.13 * big * big);
+    const radius = this.depthPx * (0.17 + 0.23 * big * big);
     const span = hi[1] - lo[1];
     return {
       x: rand(lo[0] - 0.06 * short, hi[0] + 0.06 * short),
@@ -692,18 +730,72 @@ export class SnowLayer {
       phase: rand(0, 2 * Math.PI),
       swing: rand(0.6, 1.8),
       reach: short * rand(0.006, 0.03),
-      alpha: 0.5 + 0.45 * big,
+      alpha: 0.78 + 0.22 * big,
       seed: Math.random(),
       passing: false,
     };
   }
 
+  /** A flake out of focus, at depth `z`, somewhere in a view `w` by `h` view units. */
+  private newDrift(z: number, w: number, h: number, anywhere: boolean): Drift {
+    const near = z * z;
+    const radius = (0.004 + 0.014 * z + 0.11 * near * z) * (0.75 + 0.5 * this.size) * rand(0.8, 1.2);
+    // Blurred the more the further it is from the sheet it is focused on.
+    const defocus = Math.min(1, Math.max(0, (z - 0.12) / 0.7));
+    // Seen from closer, the same fall crosses more of the view: one by the lens is gone in a blink.
+    const pace = 1 / (1 - 0.9 * z);
+    return {
+      u: rand(-0.1, w + 0.1),
+      v: anywhere ? rand(-radius, h) : -radius - rand(0, 0.15 * h),
+      z,
+      radius,
+      fall: (0.11 + 0.05 * Math.random()) * pace * (0.85 + 0.5 * this.size),
+      phase: rand(0, 2 * Math.PI),
+      swing: rand(0.5, 1.5),
+      reach: rand(0.008, 0.03) * pace,
+      // A big blur spreads the same light thin.
+      alpha: (0.9 / (1 + 4.5 * defocus * defocus)) * rand(0.85, 1),
+      soft: 0.6 + 0.4 * defocus,
+      defocus,
+      seed: Math.random(),
+    };
+  }
+
+  /** Moves the flakes out of focus on by `step` seconds, in a view `w` by `h` view units. */
+  private drift(step: number, now: number, w: number, h: number) {
+    const drifts = this.drifts;
+    if (this.on && !drifts.length) {
+      const wanted = Math.round(42 - 14 * this.size);
+      // Most of them far back, a few close to the lens.
+      for (let i = 0; i < wanted; i++) drifts.push(this.newDrift(0.14 + 0.86 * Math.pow(Math.random(), 1.35), w, h, true));
+      drifts.sort((a, b) => a.z - b.z);
+    }
+    const wind = 0.02 * Math.sin(now * 0.23);
+    let i = 0;
+    while (i < drifts.length) {
+      const f = drifts[i];
+      f.phase += f.swing * step;
+      f.u += (wind / (1 - 0.9 * f.z) + f.reach * Math.sin(f.phase)) * step;
+      f.v += f.fall * step;
+      if (f.v - f.radius > h || f.u < -0.3 || f.u > w + 0.3) {
+        if (!this.on) {
+          drifts.splice(i, 1);
+          continue;
+        }
+        // Back in at the top, as near as it was: the order they are drawn in holds.
+        drifts[i] = this.newDrift(f.z, w, h, false);
+      }
+      i += 1;
+    }
+  }
+
   /**
    * Moves the snow on by `dt` seconds. `visible` is the part of the sheet's plane on screen, in
    * sheet pixels (it runs past the sheet where the desk shows): flakes fall through all of it.
-   * Reads the ink again when it has changed.
+   * `view` is the whole view, in sheet pixels, which flakes out of focus fall through; the
+   * visible part when not given. Reads the ink again when it has changed.
    */
-  advance(dt: number, now: number, visible: Box) {
+  advance(dt: number, now: number, visible: Box, view: Box = visible) {
     if (this.sheetW <= 0 || this.sheetH <= 0) return;
     const gl = this.gl;
     const step = Math.min(dt, 0.05);
@@ -748,6 +840,10 @@ export class SnowLayer {
     if (hi[0] <= lo[0] || hi[1] <= lo[1]) return;
     const short = Math.min(this.sheetW, this.sheetH);
     const flakes = this.flakes;
+
+    this.view = { ...view };
+    const unit = Math.min(view.x1 - view.x0, view.y1 - view.y0);
+    if (unit > 0) this.drift(step, now, (view.x1 - view.x0) / unit, (view.y1 - view.y0) / unit);
 
     if (this.on) {
       const wanted = Math.floor(240 - 110 * this.size);
@@ -882,7 +978,7 @@ export class SnowLayer {
 
   /** Flakes are in the air, or lumps on their way down: `drawFalling` has something to draw. */
   get falling() {
-    return this.opacity > 0 && this.flakes.length + this.clumps.length > 0;
+    return this.opacity > 0 && this.flakes.length + this.drifts.length + this.clumps.length > 0;
   }
 
   /**
@@ -893,7 +989,7 @@ export class SnowLayer {
   drawFalling(rect: ArrayLike<number>, viewW: number, viewH: number) {
     const gl = this.gl;
     if (this.sheetW <= 0 || this.opacity <= 0) return;
-    const count = Math.min(MAX_SPECKS, this.flakes.length + this.clumps.length);
+    const count = Math.min(MAX_SPECKS, this.flakes.length + this.drifts.length + this.clumps.length);
     if (count === 0) return;
     gl.viewport(0, 0, viewW, viewH);
     gl.enable(gl.BLEND);
@@ -910,6 +1006,7 @@ export class SnowLayer {
         s[o + 3] = 1;
         s[o + 4] = 0.3;
         s[o + 5] = c.seed;
+        s[o + 6] = 0;
         n += 1;
       }
       for (const f of this.flakes) {
@@ -919,8 +1016,24 @@ export class SnowLayer {
         s[o + 1] = f.y;
         s[o + 2] = f.radius;
         s[o + 3] = f.alpha;
-        s[o + 4] = 0.65;
+        s[o + 4] = 0.45;
         s[o + 5] = f.seed;
+        s[o + 6] = 0;
+        n += 1;
+      }
+      // Out of focus, in front of the sheet: drawn last, the nearest over the rest.
+      const v = this.view;
+      const unit = Math.min(v.x1 - v.x0, v.y1 - v.y0);
+      for (const f of this.drifts) {
+        if (n >= count) break;
+        const o = n * 8;
+        s[o] = v.x0 + f.u * unit;
+        s[o + 1] = v.y0 + f.v * unit;
+        s[o + 2] = f.radius * unit;
+        s[o + 3] = f.alpha;
+        s[o + 4] = f.soft;
+        s[o + 5] = f.seed;
+        s[o + 6] = f.defocus;
         n += 1;
       }
       gl.bindVertexArray(this.speckVAO);
