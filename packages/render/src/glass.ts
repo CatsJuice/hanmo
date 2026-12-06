@@ -16,6 +16,33 @@ export interface IRect {
 /** `lens`: the lens a held switch or slider knob turns into. */
 export type GlassStyle = 'regular' | 'clear' | 'lens';
 
+type RGBA = [number, number, number, number];
+
+/** What dark glass's tint brightens to when held: it turns a light grey. */
+const PRESS_LIFT: RGBA = [0.42, 0.42, 0.42, 0.32];
+/** How far a press's light leans towards the finger, as a share of the glass's smaller side. */
+const PRESS_LEAN = 0.18;
+/** The white a press adds, at the light's centre and at its reach. */
+/** The most shapes one glass can be made of. As MAX_PARTS in the shader. */
+export const MAX_GLASS_PARTS = 8;
+
+function lift(tint: RGBA | undefined, amount: number): RGBA {
+  // No tint of its own: lift from the grey itself, so the glass is not darkened on the way.
+  const from: RGBA = tint ?? [PRESS_LIFT[0], PRESS_LIFT[1], PRESS_LIFT[2], 0];
+  return from.map((v, i) => v + (PRESS_LIFT[i] - v) * amount) as RGBA;
+}
+
+/** One of the shapes a regular glass is made of, in device pixels. */
+export interface GlassPart {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius: number;
+  tint?: [number, number, number, number];
+  press?: { amount: number; x: number; y: number };
+}
+
 export interface GlassSpec {
   /** Identifies the glass from frame to frame, so its copy of the page can be kept. */
   key: string;
@@ -35,6 +62,12 @@ export interface GlassSpec {
   press?: { amount: number; x: number; y: number };
   /** How much of the glass there is, for glass that fades in and out. */
   strength?: number;
+  /**
+   * Regular glass only: more shapes the glass is made of besides its own (at most
+   * MAX_GLASS_PARTS in all). They flow into one another where they come within `fuse` device px.
+   */
+  with?: GlassPart[];
+  fuse?: number;
   /** Lens only: 0 clear, 1 frosted white (the lens forming from, or going back to, a knob). */
   frost?: number;
   /** Lens only: 0 glass, 1 the plain white knob it grows from and goes back to (one element
@@ -157,10 +190,19 @@ export class GlassRenderer {
 
   /** The pixels a glass reads and draws on: its shape, its shadow, and the page its rim bends in. */
   region(s: GlassSpec): IRect {
+    let r = this.regionOf(s, s);
+    for (const w of s.with ?? []) {
+      const o = this.regionOf(s, w);
+      r = { x0: Math.min(r.x0, o.x0), y0: Math.min(r.y0, o.y0), x1: Math.max(r.x1, o.x1), y1: Math.max(r.y1, o.y1) };
+    }
+    return r;
+  }
+
+  private regionOf(spec: GlassSpec, s: { x: number; y: number; w: number; h: number }): IRect {
     const D = this.density;
     const side = Math.min(s.w, s.h) / D;
     let pad: number;
-    if (s.style === 'regular') {
+    if (spec.style === 'regular') {
       const t = Math.min(1, Math.max(0, (side - 64) / 96));
       const sig = 4 + 20 * t;
       pad = Math.max(16, 0.35 * side, (1.9 + 0.9 * t) * sig + 8) * D;
@@ -300,25 +342,21 @@ export class GlassRenderer {
       .f4('uSrcMax', [sMaxX, sMaxY, qMaxX, qMaxY])
       .f2('uQScale', regular || frost ? 1 / (4 * cache.quarter[0].w) : 0, regular || frost ? 1 / (4 * cache.quarter[0].h) : 0)
       .f1('uViewH', viewH)
-      .f2('uCenter', s.x + hx, s.y + hy)
-      .f2('uInner', hx - r, hy - r)
       .f1('uStrength', strength)
-      .f4('uTint', s.tint ?? [0, 0, 0, 0])
       .tex('uSharp', 0, sharp.tex);
+    if (!regular) p.f2('uCenter', s.x + hx, s.y + hy).f2('uInner', hx - r, hy - r).f4('uTint', s.tint ?? [0, 0, 0, 0]);
 
     if (regular) {
       const [, , edge, panel, wide] = cache.quarter;
       const t = Math.min(1, Math.max(0, (side - 64) / 96));
       const sig = 4 + 20 * t;
-      const press = s.press?.amount ?? 0;
-      p.f3('uRad', r, 1 / r, -0.43 * r)
-        .f2('uRoom', Math.min(1, Math.max(0, (hx - r) / (0.45 * r))), Math.min(1, Math.max(0, (hy - r) / (0.45 * r))))
+      this.parts(p, [s, ...(s.with ?? [])].slice(0, MAX_GLASS_PARTS), s.night);
+      p.f1('uFuse', Math.max(1e-3, s.fuse ?? 0))
         .f1('uSide', side)
         .f3('uShadow', 0.3 * (0.04 + (s.night ? 0.56 : 0.36) * t), 1 / sig, (1.9 + 0.9 * t) * sig)
         .f1('uDensity', D)
         .f1('uNight', s.night ? 1 : 0)
-        .f4('uPress', [press, s.press?.x ?? 0, s.press?.y ?? 0, s.night ? 0 : 0.75])
-        .f4('uPressK', [1 / (30 * D), s.night ? 0.16 : 1, s.night ? 0 : 0.08, s.night ? 0.6 : 1])
+        .f1('uVeil', s.night ? 0 : 0.75)
         .tex('uWide', 1, wide.tex)
         .tex('uPanel', 2, side > 64 ? panel.tex : wide.tex)
         .tex('uEdge', 3, edge.tex);
@@ -356,6 +394,35 @@ export class GlassRenderer {
     drawFullscreen(gl);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
+  }
+
+  /** Hands the regular glass its parts: shape, tint and press of each. */
+  private parts(p: Program, list: GlassPart[], night: boolean) {
+    const n = list.length;
+    const part = new Float32Array(4 * MAX_GLASS_PARTS), round = new Float32Array(4 * MAX_GLASS_PARTS);
+    const tint = new Float32Array(4 * MAX_GLASS_PARTS), press = new Float32Array(4 * MAX_GLASS_PARTS);
+    list.forEach((s, i) => {
+      const hx = s.w / 2, hy = s.h / 2;
+      const r = Math.max(0.001, Math.min(s.radius, hx, hy));
+      const cx = s.x + hx, cy = s.y + hy;
+      part.set([cx, cy, hx - r, hy - r], 4 * i);
+      round.set([r, Math.min(1, Math.max(0, (hx - r) / (0.45 * r))), Math.min(1, Math.max(0, (hy - r) / (0.45 * r))), 0], 4 * i);
+      tint.set(night && s.press ? lift(s.tint, s.press.amount) : s.tint ?? [0, 0, 0, 0], 4 * i);
+      if (s.press) {
+        // The light of a press covers the whole shape, brightest a little towards the finger: its
+        // centre leans that way, but only so far from the middle. It reaches the far side still lit.
+        const dx = s.press.x - cx, dy = s.press.y - cy;
+        const d = Math.hypot(dx, dy), lean = Math.min(s.w, s.h) * PRESS_LEAN;
+        const k = d > lean ? lean / d : 1;
+        press.set([s.press.amount, cx + dx * k, cy + dy * k, 1 / Math.max(1, s.w, s.h)], 4 * i);
+      }
+    });
+    const gl = this.gl;
+    p.i1('uCount', n);
+    gl.uniform4fv(p.loc('uPart'), part);
+    gl.uniform4fv(p.loc('uPartR'), round);
+    gl.uniform4fv(p.loc('uPartT'), tint);
+    gl.uniform4fv(p.loc('uPartP'), press);
   }
 
   dispose() {

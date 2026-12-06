@@ -300,7 +300,7 @@ export class UI {
     radius: number,
     style: GlassStyle,
     night: boolean,
-    extra: { tint?: [number, number, number, number]; press?: { amount: number; x: number; y: number }; strength?: number; blur?: number; frost?: number; solid?: number; knobShadow?: boolean } = {},
+    extra: { tint?: [number, number, number, number]; press?: { amount: number; x: number; y: number }; strength?: number; blur?: number; frost?: number; solid?: number; knobShadow?: boolean; fuse?: boolean } = {},
   ) {
     this.op({ kind: 'glass', key, rect, radius, style, night, ...extra });
   }
@@ -494,7 +494,13 @@ export class UI {
   }
 
   pointerMove(e: PointerEvent) {
-    const c = this.captures.get(e.pointerId);
+    let c = this.captures.get(e.pointerId);
+    // A mouse back with its button up: it was let go where we never heard of it.
+    const bit = c && e.pointerType === 'mouse' ? ([1, 4, 2][c.down.button] ?? 0) : 0;
+    if (c && bit && (e.buttons & bit) === 0) {
+      this.pointerUp(e, true);
+      c = undefined;
+    }
     if (!c) {
       if (e.pointerType === 'touch') return;
       const r = this.hit(e.clientX, e.clientY);
@@ -574,6 +580,16 @@ export class UI {
       r = this.hit(e.clientX, e.clientY, (x) => !x.onWheel || tried.has(x.id));
     }
     return false;
+  }
+
+  /** True while pointer `id` holds a press. */
+  holds(id: number) {
+    return this.captures.has(id);
+  }
+
+  /** Ends every press held, as cancelled (the window lost focus). */
+  cancelAll() {
+    for (const c of [...this.captures.values()]) this.pointerUp(c.down, true);
   }
 
   /** True while a press is held on region `id`. */

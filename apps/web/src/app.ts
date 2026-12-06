@@ -316,6 +316,28 @@ export class App {
       this.invalidate();
     });
     c.addEventListener('pointerleave', (e) => ui.pointerLeave(e));
+    // However a press ends, it ends, and never stays held: let go off the canvas or the window (the
+    // up may then land elsewhere, or not at all), the capture lost, the window left.
+    const upElsewhere = (e: PointerEvent) => {
+      if (e.target === c || !ui.holds(e.pointerId)) return;
+      ui.pointerUp(e, e.type === 'pointercancel');
+      this.invalidate();
+    };
+    addEventListener('pointerup', upElsewhere, true);
+    addEventListener('pointercancel', upElsewhere, true);
+    // After a normal up the press is already over; otherwise the up never came.
+    c.addEventListener('lostpointercapture', (e) => {
+      if (!ui.holds(e.pointerId)) return;
+      ui.pointerUp(e, true);
+      this.invalidate();
+    });
+    const drop = () => {
+      if (!ui.pointersDown) return;
+      ui.cancelAll();
+      this.invalidate();
+    };
+    addEventListener('blur', drop);
+    document.addEventListener('visibilitychange', () => document.hidden && drop());
     c.addEventListener(
       'wheel',
       (e) => {

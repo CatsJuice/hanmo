@@ -2,7 +2,7 @@
 // (sliders, chips, steppers, rows, menu items, text fields), plus popovers and dialogs.
 import type { Rect } from './compositor';
 import type { TextStyle } from './sprites';
-import type { PEvent, UI } from './ui';
+import type { PEvent, Region, UI } from './ui';
 
 export type C = [number, number, number, number];
 
@@ -51,33 +51,124 @@ export interface GlassButtonOpts {
   hidden?: boolean;
 }
 
-/** A round glass control that swells under the pointer and lights up where it is pressed. */
+// A glass control held down, as iOS 26 does it: under the finger the glass swells and lights up
+// (the whole of it brightens, most of all where it's touched); dragged, it reaches after the finger
+// like a drop of liquid, longer towards it and thinner across, against a rubber band; let go, it
+// springs back with a little wobble. Every value is a spring, and a quick tap is held lit for a
+// moment, so it always swells and settles rather than blinking. Near other glass it flows into it.
+
+const SWELL = { stiffness: 420, damping: 20 };
+const LIGHT = { stiffness: 260, damping: 26 };
+/** Loose enough to wobble when let go. */
+const PULL = { stiffness: 420, damping: 24 };
+/** Swollen this much when held, and a little under the pointer. */
+const PRESSED = 1.08;
+const HOVERED = 1.03;
+/** The furthest the glass reaches, as a share of its smaller side, however far the finger goes. */
+const REACH = 0.16;
+/** Of the reach: how much the glass moves, grows along it and thins across it. */
+const SHIFT = 0.45;
+const GROW = 0.5;
+const THIN = 0.2;
+/** Let go this far past the edge (in sizes) and it's no press at all. */
+const CANCEL = 0.6;
+/** A tap stays lit at least this long (s). */
+const TAP_HOLD = 0.14;
+
+/** As far as `d`, but never further than `limit`: a rubber band. */
+const rubber = (d: number, limit: number) => (limit <= 0 ? 0 : limit * (1 - 1 / ((d / limit) * 0.8 + 1)));
+
+interface Liquid {
+  /** The glass's capsule as it is now. */
+  rect: Rect;
+  radius: number;
+  press?: { amount: number; x: number; y: number };
+  /** What lies on the glass rides with it: moved by this much and swollen (never stretched). */
+  dx: number;
+  dy: number;
+  scale: number;
+  /** The pointer handlers that drive it; `click` is the control's own. */
+  handlers: (click: ((p: PEvent) => void) | undefined) => Pick<Region, 'onDown' | 'onMove' | 'onClick' | 'onUp'>;
+}
+
+/** The glass capsule `base` (at rest) as the pointer holds, drags and lets it go. */
+function liquid(ui: UI, key: string, base: Rect, disabled = false): Liquid {
+  const st = ui.state(`${key}.liquid`, () => ({ x: 0, y: 0, downAt: -1 }));
+  const held = !!ui.pressing(key) && !disabled;
+  const lit = held || (st.downAt >= 0 && ui.t - st.downAt < TAP_HOLD);
+  if (lit && !held) ui.wantsFrame = true;
+  const hovered = ui.hover === key && !disabled;
+  const cx = base.x + base.w / 2, cy = base.y + base.h / 2;
+  const side = Math.min(base.w, base.h);
+  let tx = 0, ty = 0;
+  if (held) {
+    const fx = st.x - cx, fy = st.y - cy, d = Math.hypot(fx, fy);
+    const k = d > 0 ? rubber(d, side * REACH) / d : 0;
+    tx = fx * k;
+    ty = fy * k;
+  }
+  const swell = ui.spring(`${key}.swell`, lit ? PRESSED : hovered ? HOVERED : 1, SWELL);
+  const light = Math.max(0, ui.spring(`${key}.light`, lit ? 1 : 0, LIGHT));
+  const dx = ui.spring(`${key}.px`, tx, PULL), dy = ui.spring(`${key}.py`, ty, PULL);
+  const sw = base.w * swell, sh = base.h * swell;
+  const w = Math.max(sw * 0.6, sw + Math.abs(dx) * GROW - Math.abs(dy) * THIN);
+  const h = Math.max(sh * 0.6, sh + Math.abs(dy) * GROW - Math.abs(dx) * THIN);
+  const mx = cx + dx * SHIFT, my = cy + dy * SHIFT;
+  const at = (p: PEvent) => {
+    st.x = p.x;
+    st.y = p.y;
+  };
+  /** Still on the control (or near enough) to count as a press of it. */
+  const near = (p: PEvent) => {
+    const ox = Math.max(0, Math.abs(p.x - cx) - base.w / 2), oy = Math.max(0, Math.abs(p.y - cy) - base.h / 2);
+    return Math.hypot(ox, oy) <= side * CANCEL;
+  };
+  return {
+    rect: { x: mx - w / 2, y: my - h / 2, w, h },
+    radius: Math.min(w, h) / 2,
+    press: light > 0.002 ? { amount: Math.min(1, light), x: st.x, y: st.y } : undefined,
+    dx: dx * SHIFT,
+    dy: dy * SHIFT,
+    scale: swell,
+    handlers: (click) => ({
+      onDown: (p) => {
+        if (disabled) return true;
+        at(p);
+        st.downAt = ui.t;
+        return true;
+      },
+      onMove: at,
+      // A press that wandered is still one, unless it was let go well off the control.
+      onUp: (p) => !disabled && p.moved && near(p) && click?.(p),
+      onClick: (p) => !disabled && click?.(p),
+    }),
+  };
+}
+
+/** A round glass control that swells under the pointer, lights up and reaches after it. */
 export function glassButton(ui: UI, key: string, o: GlassButtonOpts) {
   const size = o.size ?? 44;
   const hovered = ui.hover === key && !o.disabled;
-  const press = ui.pressing(key);
-  const pressed = !!press && !o.disabled;
-  const scale = ui.spring(`${key}.scale`, pressed ? 1.12 : hovered ? 1.05 : 1, { stiffness: 520, damping: 26 });
-  const light = ui.spring(`${key}.press`, pressed ? 1 : 0, { stiffness: 300, damping: 30 });
-  const finger = ui.state(`${key}.finger`, () => ({ x: o.x + size / 2, y: o.y + size / 2 }));
-  const s = size * scale;
   const cx = o.x + size / 2, cy = o.y + size / 2;
-  const r = { x: cx - s / 2, y: cy - s / 2, w: s, h: s };
+  const lq = liquid(ui, key, { x: o.x, y: o.y, w: size, h: size }, o.disabled);
+  const scale = lq.scale;
+  const r = lq.rect;
   const active = ui.spring(`${key}.active`, o.active ? 1 : 0);
   const filled = ui.spring(`${key}.filled`, o.filled ? 1 : 0, { stiffness: 500, damping: 40 });
   if (o.hidden) {
     ui.region({ id: key, x: o.x, y: o.y, w: size, h: size, circle: true, cursor: 'pointer', onClick: (p) => !o.disabled && o.onClick?.(p) });
     return;
   }
-  ui.glass(key, r, s / 2, 'regular', o.look.night, {
-    press: light > 0.002 ? { amount: light, x: finger.x, y: finger.y } : undefined,
+  ui.glass(key, r, lq.radius, 'regular', o.look.night, {
+    press: lq.press,
     tint: active > 0.01 ? (o.look.night ? [1, 1, 1, 0.16 * active] : [1, 1, 1, 0.5 * active]) : undefined,
+    fuse: true,
   });
-  if (filled > 0.01) ui.rect(`${key}.fill`, r, s / 2, { fill: o.look.night ? [0.95, 0.95, 0.95, 0.9 * filled] : [0.1, 0.1, 0.11, 0.86 * filled] });
+  if (filled > 0.01) ui.rect(`${key}.fill`, r, lq.radius, { fill: o.look.night ? [0.95, 0.95, 0.95, 0.9 * filled] : [0.1, 0.1, 0.11, 0.86 * filled] });
   const plain: C = o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82];
   const inverse: C = o.look.night ? [0.1, 0.1, 0.11, 1] : [1, 1, 1, 1];
   const ink = filled > 0.5 ? inverse : plain;
-  ui.icon(`${key}.icon`, o.icon, Math.round((size >= 40 ? 20 : 17) * scale), cx, cy, alpha(ink, o.disabled ? 0.35 : 1), 2.1);
+  ui.icon(`${key}.icon`, o.icon, Math.round((size >= 40 ? 20 : 17) * scale), cx + lq.dx, cy + lq.dy, alpha(ink, o.disabled ? 0.35 : 1), 2.1);
   ui.region({
     id: key,
     x: o.x,
@@ -86,17 +177,7 @@ export function glassButton(ui: UI, key: string, o: GlassButtonOpts) {
     h: size,
     circle: true,
     cursor: o.disabled ? 'default' : 'pointer',
-    onDown: (p) => {
-      if (o.disabled) return true;
-      finger.x = p.x;
-      finger.y = p.y;
-      return true;
-    },
-    onMove: (p) => {
-      finger.x = p.x;
-      finger.y = p.y;
-    },
-    onClick: (p) => !o.disabled && o.onClick?.(p),
+    ...lq.handlers(o.onClick),
   });
   if (hovered && o.label) tip(ui, key, o.label, cx, o.y + size + 8, o.look);
 }
@@ -140,19 +221,13 @@ export function pill(ui: UI, key: string, o: PillOpts) {
   const padL = 15, icon = 18, gap = 7, padR = 20;
   const w = padL + icon + gap + tw + padR, h = 44;
   if (o.dry) return w;
-  const hovered = ui.hover === key && !o.disabled;
-  const pressed = !!ui.pressing(key) && !o.disabled;
-  const scale = ui.spring(`${key}.scale`, pressed ? 1.06 : hovered ? 1.03 : 1, { stiffness: 520, damping: 26 });
-  const light = ui.spring(`${key}.press`, pressed ? 1 : 0, { stiffness: 300, damping: 30 });
-  const finger = ui.state(`${key}.finger`, () => ({ x: o.x, y: o.y }));
-  const cx = o.x + w / 2, cy = o.y + h / 2;
-  const sw = w * scale, sh = h * scale;
-  ui.glass(key, { x: cx - sw / 2, y: cy - sh / 2, w: sw, h: sh }, sh / 2, 'regular', o.look.night, {
-    press: light > 0.002 ? { amount: light, x: finger.x, y: finger.y } : undefined,
-  });
+  const cy = o.y + h / 2;
+  const lq = liquid(ui, key, { x: o.x, y: o.y, w, h }, o.disabled);
+  ui.glass(key, lq.rect, lq.radius, 'regular', o.look.night, { press: lq.press, fuse: true });
   const ink = alpha(o.look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.85], o.disabled ? 0.4 : 1);
-  ui.icon(`${key}.icon`, o.icon, icon, o.x + padL + icon / 2, cy, ink, 2.2);
-  ui.text(`${key}.label`, o.label, style, o.x + padL + icon + gap, cy - 11, ink);
+  // The lettering rides with the glass, but is not swollen: it would blur.
+  ui.icon(`${key}.icon`, o.icon, icon, o.x + padL + icon / 2 + lq.dx, cy + lq.dy, ink, 2.2);
+  ui.text(`${key}.label`, o.label, style, o.x + padL + icon + gap + lq.dx, cy - 11 + lq.dy, ink);
   ui.region({
     id: key,
     x: o.x,
@@ -160,15 +235,7 @@ export function pill(ui: UI, key: string, o: PillOpts) {
     w,
     h,
     cursor: o.disabled ? 'default' : 'pointer',
-    onDown: (p) => {
-      finger.x = p.x;
-      finger.y = p.y;
-    },
-    onMove: (p) => {
-      finger.x = p.x;
-      finger.y = p.y;
-    },
-    onClick: (p) => !o.disabled && o.onClick?.(p),
+    ...lq.handlers(o.onClick),
   });
   return w;
 }
