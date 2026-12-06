@@ -1,6 +1,6 @@
 // WebGL2 port of apps/ios/Hanmo/Ink/PaperRenderer.swift: owns the ink/water textures of one
 // sheet and runs the simulation on them.
-import { guideIndex, PAPERS, type Copybook, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
+import { guideCellAt, guideIndex, guideLayout, PAPERS, type GuideLayout, type Copybook, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
 import { copyRect, drawFullscreen, floatsToHalves, formats, FULLSCREEN_VS, Pair, Program, Target, type GL } from './gl';
 import * as S from './shaders/paper';
 
@@ -99,6 +99,8 @@ export class PaperRenderer {
 
   paper: PaperKind = PAPERS[0];
   guide: GuideConfig = { style: 'none', rows: 4, cols: 3, margin: 0.06 };
+  /** Sheet pixels to a centimetre, for guides with a gap in centimetres; 0 counts pixels as centimetres. */
+  pxPerCM = 0;
   /** Water evaporation per second. */
   evaporation = 0.25;
   /** Brush-tip hover shadow: uv.xy, height, strength. */
@@ -110,6 +112,7 @@ export class PaperRenderer {
   /** 字帖: where the picture to write over lies. Shown once its picture is set too. */
   copybook: Copybook | null = null;
   private copyTex: WebGLTexture | null = null;
+  private decorTex: WebGLTexture | null = null;
 
   constructor(readonly gl: GL) {
     this.fmt = formats(gl);
@@ -283,6 +286,23 @@ export class PaperRenderer {
     this.copyTex = tex;
   }
 
+  /** The sheet's 装饰 (premultiplied, top row first, the whole sheet), or null for none. */
+  setDecorImage(source: TexImageSource | null) {
+    const gl = this.gl;
+    if (this.decorTex) gl.deleteTexture(this.decorTex);
+    this.decorTex = null;
+    if (!source) return;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.decorTex = tex;
+  }
+
   get hasCopybookImage() {
     return !!this.copyTex;
   }
@@ -439,17 +459,22 @@ export class PaperRenderer {
 
   // MARK: Rubbing out
 
-  /** Sheet pixels of the guide cell under `point`, or null off the grid or without guides. */
+  /** Where the guide cells lie on this sheet, or null without guides. */
+  guideLayout(): GuideLayout | null {
+    if (this.guide.style === 'none' || this.width <= 0 || this.height <= 0) return null;
+    const k = this.pxPerCM > 0 ? this.pxPerCM : 1;
+    return guideLayout(this.guide, this.width / k, this.height / k);
+  }
+
+  /** Sheet pixels of the guide cell under `point`, or null off the grid, in a gap or without guides. */
   guideCell(point: { x: number; y: number }): Box | null {
-    const g = this.guide;
-    if (g.style === 'none' || g.rows <= 0 || g.cols <= 0 || this.width <= 0) return null;
-    // The same arithmetic as the guides in the composite shader.
-    const m = g.margin * Math.min(this.width, this.height);
-    const cw = (this.width - 2 * m) / g.cols, ch = (this.height - 2 * m) / g.rows;
-    const gx = (point.x - m) / cw, gy = (point.y - m) / ch;
-    if (gx < 0 || gy < 0 || gx >= g.cols || gy >= g.rows) return null;
-    const lx = m + Math.floor(gx) * cw, ly = m + Math.floor(gy) * ch;
-    return { x0: Math.round(lx), y0: Math.round(ly), x1: Math.round(lx + cw), y1: Math.round(ly + ch) };
+    const l = this.guideLayout();
+    if (!l) return null;
+    const W = this.width, H = this.height;
+    const at = guideCellAt(l, point.x / W, point.y / H);
+    if (!at) return null;
+    const lx = (l.x + at.col * (l.cellW + l.gapW)) * W, ly = (l.y + at.row * (l.cellH + l.gapH)) * H;
+    return { x0: Math.round(lx), y0: Math.round(ly), x1: Math.round(lx + l.cellW * W), y1: Math.round(ly + l.cellH * H) };
   }
 
   /**
@@ -691,6 +716,7 @@ export class PaperRenderer {
     const p = this.paper;
     const cb = copybook && this.copyTex && this.copybook && !this.copybook.hidden ? this.copybook : null;
     const gold = p.flecks > 0;
+    const layout = this.guideLayout();
     gl.viewport(0, 0, viewW, viewH);
     // Premultiplied over what is there: outside the sheet only its shadow shows.
     gl.enable(gl.BLEND);
@@ -700,7 +726,9 @@ export class PaperRenderer {
       .use()
       .f4('uRect', rect)
       .f4('uTint', [p.tint.r, p.tint.g, p.tint.b, p.fiber])
-      .f4('uGuide', [guideIndex(this.guide.style), this.guide.rows, this.guide.cols, this.guide.margin])
+      .f4('uGuide', [layout ? guideIndex(this.guide.style) : 0, layout?.rows ?? 1, layout?.cols ?? 1, 0])
+      .f4('uGuideGrid', layout ? [layout.x, layout.y, layout.cellW, layout.cellH] : [0, 0, 1, 1])
+      .f4('uGuideGap', layout ? [layout.gapW, layout.gapH, 0, 0] : [0, 0, 0, 0])
       .f4('uGuideColor', [p.guide.r, p.guide.g, p.guide.b, gold ? 0.75 : 0.55])
       .f4('uHover', this.hover)
       .f4('uMisc', [p.flecks, bare ? 2 : shadow ? 1 : 0, this.width / Math.max(this.height, 1), guides ? 1 : 0])
@@ -712,7 +740,9 @@ export class PaperRenderer {
       .tex('uStroke', 4, this.fineStroke.tex)
       .tex('uCopyT', 5, cb ? this.copyTex! : this.paperTex.tex)
       .f4('uCopy', cb ? [cb.cx, cb.cy, cb.width, cb.width * cb.aspect] : [0, 0, 1, 1])
-      .f4('uCopy2', cb ? [Math.cos(cb.rotation), Math.sin(cb.rotation), cb.opacity, 0] : [1, 0, 0, 0]);
+      .f4('uCopy2', cb ? [Math.cos(cb.rotation), Math.sin(cb.rotation), cb.opacity, 0] : [1, 0, 0, 0])
+      .tex('uDecorT', 6, this.decorTex ?? this.paperTex.tex)
+      .f1('uDecorOn', this.decorTex ? 1 : 0);
     if (scissors) {
       gl.enable(gl.SCISSOR_TEST);
       for (const s of scissors) {
@@ -965,5 +995,6 @@ export class PaperRenderer {
   dispose() {
     this.disposeSheet();
     this.setCopybookImage(null);
+    this.setDecorImage(null);
   }
 }

@@ -2,9 +2,9 @@
   "createdAt" : 1796515200000,
   "folderID" : null,
   "guide" : {
-    "cols" : 3,
-    "margin" : 0.059999999999999998,
-    "rows" : 4,
+    "cols" : 1,
+    "margin" : 0.18,
+    "rows" : 2,
     "style" : "none"
   },
   "heightCM" : 64,
@@ -19,5 +19,11 @@
   },
   "title" : "大雪",
   "updatedAt" : 1796515200000,
-  "widthCM" : 46
+  "widthCM" : 46,
+  "decor" : {
+    "cell" : "longfeng",
+    "corner" : "lanyun-corner",
+    "ground" : "lengjin",
+    "tone" : "gold"
+  }
 }

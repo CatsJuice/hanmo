@@ -1,6 +1,6 @@
 // Port of apps/ios/Hanmo/Desk/DeskView.swift onto the canvas: the sheet on the desk, the tools on
 // a clear glass dock to the right (along the bottom in portrait), glass controls along the top.
-import { BRUSHES, fitCopybook, findPaper, inkEvaporation, type Artwork, type Copybook, type InkRecording } from '@hanmo/core';
+import { BRUSHES, fitCopybook, findPaper, fullGuide, inkEvaporation, type Artwork, type Copybook, type InkRecording, type SheetSpec } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { PEvent, UI } from '../gfx/ui';
@@ -13,7 +13,8 @@ import { brushMetrics } from './brushHead';
 import { rubberMetrics } from './rubber';
 import { PaperScene } from './paper';
 import { playPaperSwap, reducedMotion } from './paperSwap';
-import { brushPanel, brushSprite, copybookPanel, deskPanel, eraserPanel, inkPanel, paperOptions, paperSizeOptions, penPanel, pickImage, rubberSprite, sharePanel, type Content } from './panels';
+import { brushPanel, brushSprite, copybookPanel, deskPanel, eraserPanel, inkPanel, penPanel, pickImage, rubberSprite, sharePanel, type Content } from './panels';
+import { sheetEditor } from './sheet-editor';
 
 type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser' | 'copybook';
 
@@ -79,9 +80,13 @@ export class DeskScreen {
   /** How far each panel still is from gone, last frame: its button stays hidden until it is back. */
   private panelShown = new Map<Panel, number>();
   private confirmingClear = false;
-  private resizing: { w: number; h: number } | null = null;
-  /** The size being picked in the paper panel, before it is applied. */
-  private pickedSize: { w: number; h: number } | null = null;
+  /** Asking before a sample goes back to how it came; then how far its ink is written again. */
+  private confirmingReset = false;
+  private resetting: number | null = null;
+  /** A new sheet of another size, asked about before it is laid. */
+  private resizing: SheetSpec | null = null;
+  /** 换纸: the sheet as it is being changed, before it is applied. */
+  private editingSheet: SheetSpec | null = null;
   private dirty = false;
   private saveTimer = 0;
   loaded = false;
@@ -126,6 +131,7 @@ export class DeskScreen {
     this.paper.dpr = gfx.dpr;
     this.paper.setPaper(findPaper(artwork.paperID));
     this.paper.setGuide(artwork.guide);
+    this.paper.setDecor(artwork.decor);
     this.paper.setEvaporation(inkEvaporation(this.session.get().ink));
     // 特效：雪. Only a work that came with it has it: there is nowhere here to turn it on.
     if (artwork.snow) this.paper.setSnow(artwork.snow.size, artwork.snow.fill ?? 0);
@@ -303,6 +309,8 @@ export class DeskScreen {
   async save() {
     clearTimeout(this.saveTimer);
     if (!this.loaded) return;
+    // Whatever is on the desk while a sample is put back is not to be kept.
+    if (this.resetting !== null) return;
     // How deep the snow lies now goes with the work, and into its thumbnail.
     const snow = this.artwork.snow;
     const fill = snow ? this.paper.snowFill : null;
@@ -330,9 +338,43 @@ export class DeskScreen {
   }
 
   private markDirty() {
+    if (this.resetting !== null) return;
     this.dirty = true;
     clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(this.autosave, 10_000);
+    this.hooks.invalidate();
+  }
+
+  // MARK: 恢复范例
+
+  /** A sample work back as it came with the site, on the desk as it is: its ink is written again
+   *  from the recording first, which takes a moment. */
+  private async resetSample() {
+    if (this.resetting !== null) return;
+    this.resetting = 0;
+    this.panel = null;
+    this.dirty = false;
+    clearTimeout(this.saveTimer);
+    this.paper.setPlacingCopybook(false);
+    this.hooks.invalidate();
+    const fresh = await store.resetSample(this.artwork, (p) => {
+      this.resetting = p;
+      this.hooks.invalidate();
+    });
+    if (fresh && !this.disposed) {
+      this.artwork = fresh;
+      this.paper.setPaper(findPaper(fresh.paperID));
+      this.paper.setGuide(fresh.guide);
+      this.paper.setDecor(fresh.decor);
+      this.paper.setCopybookImage(null);
+      // Before the sheet is laid out, so the drifts start as deep as the sample's.
+      this.paper.setSnow(fresh.snow ? fresh.snow.size : null, fresh.snow?.fill ?? 0);
+      await this.load();
+      this.paper.resetZoom();
+    }
+    this.dirty = false;
+    clearTimeout(this.saveTimer);
+    this.resetting = null;
     this.hooks.invalidate();
   }
 
@@ -398,6 +440,10 @@ export class DeskScreen {
     if (this.confirmingClear || this.resizing) {
       this.confirmingClear = false;
       this.resizing = null;
+      return true;
+    }
+    if (this.editingSheet) {
+      this.editingSheet = null;
       return true;
     }
     if (this.panel) {
@@ -595,7 +641,8 @@ export class DeskScreen {
     // the brush over the sheet beneath. A mouse press there does nothing; a pen still writes.
     const right = L.area.x + L.area.w - 12;
     const zoomed = this.paper.zoomed;
-    const buttonsEnd = x + HEADER_BUTTONS * 52;
+    const sample = store.isSample(this.artwork);
+    const buttonsEnd = x + (HEADER_BUTTONS + (sample ? 1 : 0)) * 52;
     const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - buttonsEnd - 6));
     ui.region({
       id: 'h.strip',
@@ -636,6 +683,7 @@ export class DeskScreen {
     btn('h.share', 'share', '分享或保存图片', undefined, { panel: 'share' });
     btn('h.replay', 'replay', '书写回放', () => void this.replay(), { disabled: !this.paper.canReplay });
     btn('h.new', 'newSheet', '换一张新纸', () => (this.confirmingClear = true));
+    if (sample) btn('h.reset', 'restore', '恢复范例', () => (this.confirmingReset = true));
     btn('h.copy', 'copybook', '字帖：铺一张图片照着写', undefined, { panel: 'copybook' });
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
@@ -930,8 +978,9 @@ export class DeskScreen {
       cursor: 'pointer',
       onClick: () => {
         this.anchor = rect;
-        this.pickedSize = null;
-        this.panel = this.panel === 'paper' ? null : 'paper';
+        this.panel = null;
+        const a = this.artwork;
+        this.editingSheet = { paperID: a.paperID, widthCM: a.widthCM, heightCM: a.heightCM, guide: fullGuide(a.guide) };
       },
     });
   }
@@ -1016,27 +1065,27 @@ export class DeskScreen {
     pop('pen', 340, penPanel(ui, 'penpanel', this.session, look));
     pop('ink', 340, inkPanel(ui, 'inkpanel', this.session, look));
     pop('brush', 340, brushPanel(ui, 'brushpanel', this.session, look), 'left');
-    const size = this.pickedSize ?? { w: this.artwork.widthCM, h: this.artwork.heightCM };
-    pop(
-      'paper',
-      360,
-      (x, y, w) => {
-        let cy = y;
-        cy += paperOptions(ui, 'paperpanel', x, cy, w, this.artwork.paperID, this.artwork.guide, look, (id) => this.update({ ...this.artwork, paperID: id }), (g) =>
-          this.update({ ...this.artwork, guide: g }),
-        );
-        cy += 18;
-        cy += paperSizeOptions(ui, 'papersize', x, cy, w, size.w, size.h, look, (pw, ph) => (this.pickedSize = { w: pw, h: ph }));
-        if (size.w !== this.artwork.widthCM || size.h !== this.artwork.heightCM) {
-          cy += 18;
-          button(ui, 'paper.resize', x, cy, '换成这个尺寸的新纸', 'primary', look, () => (this.resizing = { ...size }), { w });
-          cy += 44;
+    const sheet = this.editingSheet;
+    const resized = !!sheet && (sheet.widthCM !== this.artwork.widthCM || sheet.heightCM !== this.artwork.heightCM);
+    sheetEditor(ui, 'sheet', {
+      open: !!sheet,
+      title: '换纸',
+      spec: sheet ?? { paperID: this.artwork.paperID, widthCM: this.artwork.widthCM, heightCM: this.artwork.heightCM, guide: this.artwork.guide },
+      onChange: (next) => (this.editingSheet = next),
+      desk,
+      confirm: resized ? '换新纸' : '完成',
+      warning: resized ? '尺寸改了：会换一张新纸，纸上的字迹清空。' : null,
+      onCancel: () => (this.editingSheet = null),
+      onConfirm: () => {
+        if (!sheet) return;
+        if (resized) {
+          this.resizing = sheet;
+          return;
         }
-        return cy - y;
+        this.editingSheet = null;
+        this.update({ ...this.artwork, paperID: sheet.paperID, guide: { ...sheet.guide } });
       },
-      undefined,
-      640,
-    );
+    });
 
     dialog(ui, 'confirm-clear', {
       open: this.confirmingClear,
@@ -1056,6 +1105,33 @@ export class DeskScreen {
         },
       ],
     });
+    dialog(ui, 'confirm-reset', {
+      open: this.confirmingReset,
+      title: '恢复成范例原样？',
+      message: '纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。',
+      look,
+      onClose: () => (this.confirmingReset = false),
+      buttons: [
+        { label: '取消', role: 'cancel', onClick: () => (this.confirmingReset = false) },
+        {
+          label: '恢复范例',
+          role: 'destructive',
+          onClick: () => {
+            this.confirmingReset = false;
+            void this.resetSample();
+          },
+        },
+      ],
+    });
+    dialog(ui, 'resetting', {
+      open: this.resetting !== null,
+      title: '正在恢复范例…',
+      message: `${Math.round((this.resetting ?? 1) * 100)}%`,
+      look,
+      onClose: () => {},
+      buttons: [],
+      width: 260,
+    });
     dialog(ui, 'confirm-resize', {
       open: !!this.resizing,
       title: '换纸会清空当前纸上的字迹',
@@ -1069,11 +1145,14 @@ export class DeskScreen {
           onClick: () => {
             const r = this.resizing!;
             this.resizing = null;
+            this.editingSheet = null;
             this.panel = null;
-            this.pickedSize = null;
             this.changeSheet(() => {
-              this.artwork = { ...this.artwork, widthCM: r.w, heightCM: r.h };
-              this.paper.layOut(r.w, r.h, null);
+              const prev = this.artwork;
+              this.artwork = { ...prev, paperID: r.paperID, widthCM: r.widthCM, heightCM: r.heightCM, guide: { ...r.guide } };
+              if (r.paperID !== prev.paperID) this.paper.setPaper(findPaper(r.paperID));
+              this.paper.setGuide(r.guide);
+              this.paper.layOut(r.widthCM, r.heightCM, null);
             });
           },
         },

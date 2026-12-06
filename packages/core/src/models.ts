@@ -117,7 +117,7 @@ export const PAPER_SIZES: PaperSize[] = [
   { name: '横披', widthCM: 100, heightCM: 34 },
 ];
 
-export type GuideStyle = 'none' | 'grid' | 'tian' | 'mi' | 'jiugong';
+export type GuideStyle = 'none' | 'grid' | 'tian' | 'mi' | 'jiugong' | 'huigong';
 
 export const GUIDE_STYLES: { id: GuideStyle; name: string; index: number }[] = [
   { id: 'none', name: '无', index: 0 },
@@ -125,9 +125,18 @@ export const GUIDE_STYLES: { id: GuideStyle; name: string; index: number }[] = [
   { id: 'tian', name: '田字格', index: 2 },
   { id: 'mi', name: '米字格', index: 3 },
   { id: 'jiugong', name: '九宫格', index: 4 },
+  { id: 'huigong', name: '回宫格', index: 5 },
 ];
 
 export const guideIndex = (s: GuideStyle) => GUIDE_STYLES.find((g) => g.id === s)?.index ?? 0;
+
+/** How the guide cells take up the sheet: stretched to fill it, or kept square. */
+export type GuideFit = 'stretch' | 'square';
+
+export const GUIDE_FITS: { id: GuideFit; name: string }[] = [
+  { id: 'stretch', name: '拉伸铺满' },
+  { id: 'square', name: '正方格' },
+];
 
 export interface GuideConfig {
   style: GuideStyle;
@@ -135,9 +144,135 @@ export interface GuideConfig {
   cols: number;
   /** 四周留白，占短边的比例 */
   margin: number;
+  /** Works saved before square cells came in have none of the three below. */
+  fit?: GuideFit;
+  /** With square cells, as many rows as fit the sheet, and `rows` is not used. */
+  autoRows?: boolean;
+  /** 格间距 in centimetres. */
+  gap?: number;
 }
 
+export const GUIDE_COUNT = { min: 1, max: 40 };
+export const GUIDE_MARGIN = { min: 0, max: 0.25 };
+export const GUIDE_GAP = { min: 0, max: 10 };
+
 export const defaultGuide = (): GuideConfig => ({ style: 'none', rows: 4, cols: 3, margin: 0.06 });
+
+/** Where a sheet's guide cells lie, as fractions of the sheet's width and height. */
+export interface GuideLayout {
+  rows: number;
+  cols: number;
+  /** The top left of the first cell. */
+  x: number;
+  y: number;
+  /** One cell's size. */
+  cellW: number;
+  cellH: number;
+  /** The space between two cells. */
+  gapW: number;
+  gapH: number;
+  /** One cell's size in centimetres. */
+  cellWCM: number;
+  cellHCM: number;
+}
+
+/** Where the cells lie on a sheet of this size, or null if they would be too small to see. */
+export function guideLayout(guide: GuideConfig, widthCM: number, heightCM: number): GuideLayout | null {
+  const cols = Math.round(guide.cols);
+  if (!(widthCM > 0) || !(heightCM > 0) || cols <= 0) return null;
+  const m = guide.margin * Math.min(widthCM, heightCM);
+  const iw = widthCM - 2 * m, ih = heightCM - 2 * m;
+  const gap = Math.max(0, guide.gap ?? 0);
+  let rows = Math.max(1, Math.round(guide.rows));
+  let cw = (iw - (cols - 1) * gap) / cols;
+  let ch: number;
+  if (guide.fit === 'square') {
+    let s = cw;
+    if (guide.autoRows) {
+      rows = Math.floor((ih + gap) / (s + gap));
+      if (rows < 1) {
+        rows = 1;
+        s = Math.min(cw, ih);
+      }
+    } else {
+      s = Math.min(cw, (ih - (rows - 1) * gap) / rows);
+    }
+    cw = ch = s;
+  } else {
+    ch = (ih - (rows - 1) * gap) / rows;
+  }
+  if (!(cw > 0.2) || !(ch > 0.2)) return null;
+  const gw = cols * cw + (cols - 1) * gap, gh = rows * ch + (rows - 1) * gap;
+  return {
+    rows,
+    cols,
+    x: (widthCM - gw) / 2 / widthCM,
+    y: (heightCM - gh) / 2 / heightCM,
+    cellW: cw / widthCM,
+    cellH: ch / heightCM,
+    gapW: gap / widthCM,
+    gapH: gap / heightCM,
+    cellWCM: cw,
+    cellHCM: ch,
+  };
+}
+
+/** The cell under a point given as fractions of the sheet, null in a margin or a gap. */
+export function guideCellAt(l: GuideLayout, px: number, py: number): { col: number; row: number } | null {
+  const pw = l.cellW + l.gapW, ph = l.cellH + l.gapH;
+  const c = Math.floor((px - l.x) / pw), r = Math.floor((py - l.y) / ph);
+  if (c < 0 || r < 0 || c >= l.cols || r >= l.rows) return null;
+  if (px - l.x - c * pw > l.cellW || py - l.y - r * ph > l.cellH) return null;
+  return { col: c, row: r };
+}
+
+// MARK: Sheets
+
+/** A whole sheet as it is laid: paper, size and guides. What 常用纸样 keep. */
+export interface SheetSpec {
+  paperID: string;
+  widthCM: number;
+  heightCM: number;
+  guide: GuideConfig;
+}
+
+export const SHEET_SIZE = { min: 10, max: 300 };
+
+export const defaultSheet = (): SheetSpec => ({
+  paperID: 'sheng',
+  widthCM: 46,
+  heightCM: 34,
+  guide: { style: 'mi', rows: 4, cols: 6, margin: 0.06, fit: 'square', autoRows: true, gap: 0 },
+});
+
+/** 常用纸样: a sheet the user keeps to lay again. */
+export interface SheetPreset {
+  id: string;
+  name: string;
+  spec: SheetSpec;
+}
+
+/** Ones that come with the app, ahead of the user's own. The same as on iOS. */
+export const BUILT_IN_PRESETS: SheetPreset[] = [
+  { id: '5E5E0001-0000-4000-8000-000000000001', name: '米字练习', spec: { paperID: 'sheng', widthCM: 46, heightCM: 34, guide: { style: 'mi', rows: 4, cols: 6, margin: 0.06, fit: 'square', autoRows: true, gap: 0 } } },
+  { id: '5E5E0001-0000-4000-8000-000000000002', name: '小楷方格', spec: { paperID: 'shu', widthCM: 34, heightCM: 46, guide: { style: 'grid', rows: 12, cols: 10, margin: 0.07, fit: 'square', autoRows: true, gap: 0 } } },
+  { id: '5E5E0001-0000-4000-8000-000000000003', name: '九宫斗方', spec: { paperID: 'banshu', widthCM: 50, heightCM: 50, guide: { style: 'jiugong', rows: 3, cols: 3, margin: 0.08, fit: 'stretch', autoRows: false, gap: 1 } } },
+  { id: '5E5E0001-0000-4000-8000-000000000004', name: '回宫条幅', spec: { paperID: 'sheng', widthCM: 34, heightCM: 100, guide: { style: 'huigong', rows: 6, cols: 2, margin: 0.06, fit: 'square', autoRows: true, gap: 0 } } },
+];
+
+/** A guide with every field filled in, so two that draw the same compare the same. */
+export const fullGuide = (g: GuideConfig): Required<GuideConfig> => ({
+  style: g.style,
+  rows: g.rows,
+  cols: g.cols,
+  margin: g.margin,
+  fit: g.fit ?? 'stretch',
+  autoRows: g.autoRows ?? false,
+  gap: g.gap ?? 0,
+});
+
+export const sameSheet = (a: SheetSpec, b: SheetSpec) =>
+  a.paperID === b.paperID && a.widthCM === b.widthCM && a.heightCM === b.heightCM && JSON.stringify(fullGuide(a.guide)) === JSON.stringify(fullGuide(b.guide));
 
 // MARK: Copybook
 
@@ -230,6 +365,27 @@ export interface Artwork {
   /** 特效：雪. It snows on this work. Only works that come with the site have it: there is no
    *  way to turn it on here, and a copy of one is made without it. */
   snow?: SnowEffect | null;
+  /** 装饰 printed on the paper, under the ink. As with snow, only works that come with the site
+   *  have it: there is no way to choose it here. */
+  decor?: Decor | null;
+}
+
+/** What colour 装饰 is printed in. */
+export type DecorTone = 'gold' | 'ink' | 'vermilion' | 'white';
+
+/** The decoration printed on a sheet (see Decor in apps/ios): one choice per slot. */
+export interface Decor {
+  /** 底纹 */
+  ground?: string | null;
+  /** 字底 */
+  cell?: string | null;
+  /** 边框 */
+  edge?: string | null;
+  /** 角花 */
+  corner?: string | null;
+  /** 天头地脚 */
+  ends?: string | null;
+  tone?: DecorTone;
 }
 
 /** 特效：雪, as a work keeps it. */

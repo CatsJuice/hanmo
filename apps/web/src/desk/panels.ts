@@ -5,19 +5,14 @@ import {
   cssColor,
   DESK_MATERIALS,
   findDesk,
-  GUIDE_STYLES,
   hexToRGB,
   INK_COLORS,
-  PAPER_SIZES,
-  PAPERS,
   rgbToHex,
   type BrushKind,
   type Copybook,
-  type GuideConfig,
 } from '@hanmo/core';
-import type { Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
-import { alpha, button, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF, slider, stepper, toggle, type Look } from '../gfx/widgets';
+import { alpha, button, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF, slider, toggle, type Look } from '../gfx/widgets';
 import { setDeskMaterial, type Desk } from '../prefs';
 import type { DeskSession } from '../session';
 import { drawBrushHead } from './brushHead';
@@ -301,54 +296,6 @@ export function copybookPanel(ui: UI, key: string, src: CopybookSource, look: Lo
     cy += note(ui, `${key}.n`, '字帖铺在纸面与墨迹之间。分享图片时可以选择不带字帖。', x, cy, w, look);
     return cy - y;
   };
-}
-
-/** Paper kind and guides, shared by the paper panel and the new-sheet dialog. */
-export function paperOptions(ui: UI, key: string, x: number, y: number, w: number, paperID: string, guide: GuideConfig, look: Look, onPaper: (id: string) => void, onGuide: (g: GuideConfig) => void) {
-  let cy = y;
-  cy += sectionTitle(ui, `${key}.t1`, '纸质', x, cy, look) + 8;
-  for (const p of PAPERS) {
-    cy += rowChoice(ui, `${key}.p.${p.id}`, {
-      x,
-      y: cy,
-      w,
-      title: p.name,
-      detail: p.detail,
-      selected: p.id === paperID,
-      look,
-      onClick: () => onPaper(p.id),
-      lead: {
-        w: 34,
-        draw: (r: Rect) =>
-          ui.rect(`${key}.p.${p.id}.chip`, { x: r.x, y: r.y + r.h / 2 - 17, w: 34, h: 34 }, 3, {
-            fill: [p.tint.r, p.tint.g, p.tint.b, 1],
-            stroke: [0.5, 0.5, 0.5, 0.25],
-            strokeWidth: 1,
-          }),
-      },
-    });
-  }
-  cy += 18;
-  cy += sectionTitle(ui, `${key}.t2`, '辅助线', x, cy, look) + 8;
-  cy += chipRows(ui, `${key}.g`, x, cy, w, GUIDE_STYLES.map((g) => ({ label: g.name, selected: guide.style === g.id, onClick: () => onGuide({ ...guide, style: g.id }) })), look);
-  if (guide.style !== 'none') {
-    cy += 10;
-    const sw = stepper(ui, `${key}.rows`, x, cy, `${guide.rows} 行`, guide.rows, 1, 20, look, (v) => onGuide({ ...guide, rows: v }));
-    stepper(ui, `${key}.cols`, x + sw + 16, cy, `${guide.cols} 列`, guide.cols, 1, 20, look, (v) => onGuide({ ...guide, cols: v }));
-    cy += 30;
-  }
-  return cy - y;
-}
-
-export function paperSizeOptions(ui: UI, key: string, x: number, y: number, w: number, widthCM: number, heightCM: number, look: Look, onChange: (w: number, h: number) => void) {
-  let cy = y;
-  cy += sectionTitle(ui, `${key}.t`, `尺寸　${widthCM} × ${heightCM} 厘米`, x, cy, look) + 8;
-  cy += chipRows(ui, `${key}.s`, x, cy, w, PAPER_SIZES.map((s) => ({ label: s.name, selected: s.widthCM === widthCM && s.heightCM === heightCM, onClick: () => onChange(s.widthCM, s.heightCM) })), look);
-  cy += 10;
-  const sw = stepper(ui, `${key}.w`, x, cy, `宽 ${widthCM}`, widthCM, 20, 140, look, (v) => onChange(v, heightCM));
-  stepper(ui, `${key}.h`, x + sw + 16, cy, `高 ${heightCM}`, heightCM, 20, 140, look, (v) => onChange(widthCM, v));
-  cy += 30;
-  return cy - y;
 }
 
 export function deskPanel(ui: UI, key: string, desk: Desk): Content {

@@ -291,11 +291,15 @@ uniform sampler2D uPaperT;
 uniform sampler2D uFine;
 uniform sampler2D uStroke;
 uniform sampler2D uCopyT;   // 字帖, premultiplied
+uniform sampler2D uDecorT;  // 装饰, premultiplied, the whole sheet
+uniform float uDecorOn;
 uniform vec4 uCopy;         // centre uv.xy, size.xy in sheet widths
 uniform vec4 uCopy2;        // cos, sin of its turn, opacity (0 = none)
 uniform vec4 uRect;       // sheet origin.xy, size.xy in target px (y down)
 uniform vec4 uTint;       // paper rgb, fibre visibility
-uniform vec4 uGuide;      // style, rows, cols, margin
+uniform vec4 uGuide;      // style, rows, cols
+uniform vec4 uGuideGrid;  // first cell's top left uv.xy, cell size uv.xy
+uniform vec4 uGuideGap;   // gap between cells uv.xy
 uniform vec4 uGuideColor; // rgb, alpha
 uniform vec4 uHover;      // uv.xy, height 0…1, strength
 uniform vec4 uMisc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
@@ -334,6 +338,14 @@ void main() {
     col = mix(col, vec3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * uMisc.x);
   }
 
+  // The decoration is printed on the paper, under everything else. It takes a little of the
+  // paper's grain, as ink printed on it would.
+  if (uDecorOn > 0.5 && !bare) {
+    vec4 d = texture(uDecorT, uv);
+    vec3 printed = d.rgb * (1.0 - uTint.a * (0.05 * (pt.g - 0.5)));
+    col = col * (1.0 - d.a) + printed;
+  }
+
   // The copybook lies on the paper, under the guides and the ink.
   if (uCopy2.z > 0.0 && !bare) {
     vec2 p = (uv - uCopy.xy) * vec2(1.0, 1.0 / uMisc.z);
@@ -348,17 +360,25 @@ void main() {
   // Printed guides sit under the ink.
   float style = uGuide.x * uMisc.w;
   if (style > 0.5) {
-    float rows = uGuide.y, cols = uGuide.z;
+    vec2 n = vec2(uGuide.z, uGuide.y); // cols, rows
     vec2 sizePx = uRect.zw;
-    float m = uGuide.w * min(sizePx.x, sizePx.y);
-    vec2 inner = sizePx - 2.0 * m;
-    vec2 g = (uv * sizePx - m) / inner;
-    if (all(greaterThanEqual(g, vec2(-0.002))) && all(lessThanEqual(g, vec2(1.002)))) {
-      vec2 cellPx = inner / vec2(cols, rows);
-      vec2 cu = fract(clamp(g, 0.0, 0.9999) * vec2(cols, rows));
-      vec2 cp = cu * cellPx;
-      float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
-      float border = min(min(cp.x, cellPx.x - cp.x), min(cp.y, cellPx.y - cp.y));
+    vec2 cellPx = uGuideGrid.zw * sizePx;
+    vec2 gapPx = uGuideGap.xy * sizePx;
+    vec2 pitchPx = cellPx + gapPx;
+    vec2 rel = (uv - uGuideGrid.xy) * sizePx;
+    float lw = max(0.6, min(cellPx.x, cellPx.y) * 0.006);
+    // The cell this point belongs to: the nearest one, so lines at the outer edge and either
+    // side of a gap are drawn whole.
+    vec2 idx = clamp(floor((rel + gapPx * 0.5) / pitchPx), vec2(0.0), n - 1.0);
+    vec2 cp = rel - idx * pitchPx;
+    if (all(greaterThanEqual(cp, vec2(-2.0 * lw))) && all(lessThanEqual(cp, cellPx + 2.0 * lw))) {
+      vec2 cu = clamp(cp / cellPx, 0.0, 0.9999);
+      float border = min(min(abs(cp.x), abs(cellPx.x - cp.x)), min(abs(cp.y), abs(cellPx.y - cp.y)));
+      if (any(lessThan(cp, vec2(0.0))) || any(greaterThan(cp, cellPx))) {
+        // Outside the cell: only the line itself, not the inside of the cell beyond it.
+        vec2 o = max(max(-cp, cp - cellPx), vec2(0.0));
+        border = max(border, length(o));
+      }
       float line = lineMask(border, lw);
       float inner_ = 0.0;
       float period = max(6.0, cellPx.x * 0.045);
@@ -374,11 +394,19 @@ void main() {
         float diag = min(abs(dot(cp, n1)), abs(dot(cp - vec2(0.0, cellPx.y), n2)));
         inner_ = max(inner_, lineMask(diag, lw * 0.6) * dashX);
       }
-      if (style > 3.5) {
+      if (style > 3.5 && style < 4.5) {
         vec2 third = abs(fract(cu * 3.0 + 0.5) - 0.5) * cellPx / 3.0;
         inner_ = max(inner_, lineMask(third.x, lw * 0.6) * dashY);
         inner_ = max(inner_, lineMask(third.y, lw * 0.6) * dashX);
       }
+      if (style > 4.5) {
+        // 回宫格: a box in the middle, 0.62 of the cell, drawn solid.
+        vec2 q = abs(cp - cellPx * 0.5) - cellPx * 0.31;
+        float box = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+        inner_ = max(inner_, lineMask(abs(box), lw * 0.7) / 0.6);
+      }
+      // Lines inside a cell stop at its edge, and do not run on into a gap.
+      inner_ *= float(all(greaterThanEqual(cp, vec2(0.0))) && all(lessThanEqual(cp, cellPx)));
       float ga = max(line, inner_ * 0.6) * uGuideColor.a;
       col = mix(col, uGuideColor.rgb, ga);
     }

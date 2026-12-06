@@ -39,6 +39,12 @@ const ICONS = {
   restart: 'skip-previous-line',
   replay: 'play-circle-line',
   copybook: 'pic-line',
+  restore: 'history-anticlockwise-line',
+  chevronDown: 'down-line',
+  chevronRight: 'right-line',
+  swap: 'transfer-horizontal-line',
+  lock: 'lock-line',
+  unlock: 'unlock-line',
 };
 
 const resolve = (name) => set.icons[name] ?? set.icons[set.aliases?.[name]?.parent];

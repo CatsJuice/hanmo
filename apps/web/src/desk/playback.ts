@@ -30,6 +30,7 @@ export class PlaybackScreen {
     this.paper.dpr = gfx.dpr;
     this.paper.setPaper(findPaper(artwork.paperID));
     this.paper.setGuide(artwork.guide);
+    this.paper.setDecor(artwork.decor);
   }
 
   dispose() {

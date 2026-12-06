@@ -1,12 +1,12 @@
 // Port of apps/ios/Hanmo/Gallery/GalleryView.swift onto the canvas: every work a sheet lying on
 // the desk, which can be filed into folders (drag a work onto a folder, or select several and
 // move them). The works scroll under the glass controls at the top.
-import { defaultGuide, findPaper, isReplayable, PAPER_SIZES, type Artwork, type GuideConfig, type InkRecording, type WorkFolder } from '@hanmo/core';
+import { defaultSheet, findPaper, isReplayable, type Artwork, type InkRecording, type SheetSpec, type WorkFolder } from '@hanmo/core';
 import type { Rect } from '../gfx/compositor';
 import type { Sprite } from '../gfx/sprites';
 import type { PEvent, UI } from '../gfx/ui';
 import { alpha, BLUE, deskText, dialog, glassButton, inside, menuItem, menuWidth, pill, popover, resetTip, SANS, SERIF, textField, type Look } from '../gfx/widgets';
-import { paperOptions, paperSizeOptions } from '../desk/panels';
+import { sheetEditor } from '../desk/sheet-editor';
 import { currentDesk } from '../prefs';
 import { store } from '../store';
 
@@ -115,9 +115,7 @@ type Menu = { anchor: Rect; kind: 'move' | 'work' | 'folder'; work?: Artwork; fo
 
 interface NewWork {
   title: string;
-  paperID: string;
-  size: { w: number; h: number };
-  guide: GuideConfig;
+  spec: SheetSpec;
 }
 
 export class GalleryScreen {
@@ -417,7 +415,7 @@ export class GalleryScreen {
             key: 'p.new',
             icon: 'plus',
             label: '铺纸',
-            onClick: () => (this.creating = { title: '', paperID: 'sheng', size: { w: PAPER_SIZES[1].widthCM, h: PAPER_SIZES[1].heightCM }, guide: { ...defaultGuide(), style: 'mi' } }),
+            onClick: () => (this.creating = { title: '', spec: defaultSheet() }),
           },
         ];
     let x = W - padX;
@@ -964,41 +962,20 @@ export class GalleryScreen {
       const n = this.creating;
       if (!n) return;
       this.creating = null;
-      const work = store.create(n.title.trim() || '无题', n.paperID, { name: '', widthCM: n.size.w, heightCM: n.size.h }, n.guide, this.folder?.id ?? null);
+      const { spec } = n;
+      const work = store.create(n.title.trim() || '无题', spec.paperID, { name: '', widthCM: spec.widthCM, heightCM: spec.heightCM }, { ...spec.guide }, this.folder?.id ?? null);
       this.hooks.open(work, null);
     };
-    dialog(ui, 'g.new', {
+    sheetEditor(ui, 'g.new', {
       open: !!c,
       title: '铺一张纸',
-      look,
-      width: 440,
-      onClose: () => (this.creating = null),
-      content: (x, y, w) => {
-        if (!c) return 0;
-        let cy = y;
-        cy += textField(ui, 'g.new.title', {
-          x,
-          y: cy,
-          w,
-          value: c.title,
-          placeholder: '作品名（可不填）',
-          style: SERIF(16),
-          color: [look.night ? 0.95 : 0.11, look.night ? 0.95 : 0.11, look.night ? 0.95 : 0.12, 1],
-          boxed: true,
-          look,
-          onChange: (v) => (c.title = v),
-          onSubmit: start,
-        });
-        cy += 18;
-        cy += paperOptions(ui, 'g.new.paper', x, cy, w, c.paperID, c.guide, look, (id) => (c.paperID = id), (g) => (c.guide = g));
-        cy += 18;
-        cy += paperSizeOptions(ui, 'g.new.size', x, cy, w, c.size.w, c.size.h, look, (sw, sh) => (c.size = { w: sw, h: sh }));
-        return cy - y;
-      },
-      buttons: [
-        { label: '取消', role: 'cancel', onClick: () => (this.creating = null) },
-        { label: '开始写', role: 'primary', onClick: start },
-      ],
+      spec: c?.spec ?? defaultSheet(),
+      onChange: (next) => c && (c.spec = next),
+      desk: currentDesk(),
+      confirm: '开始写',
+      onConfirm: start,
+      onCancel: () => (this.creating = null),
+      name: c ? { value: c.title, placeholder: '作品名（可不填）', onChange: (v) => (c.title = v) } : undefined,
     });
   }
 }

@@ -4,6 +4,7 @@
 import { BrushState, findPaper, InkPlayer, simulationSize, StrokeEngine, type Artwork, type InkRecording } from '@hanmo/core';
 import { createContext, PaperRenderer } from '@hanmo/render';
 import { whenIdle } from './activity';
+import { decorPicture } from './desk/decor';
 import { WEB_SIM_PIXELS } from './desk/paper';
 
 export interface RebuiltInk {
@@ -12,6 +13,10 @@ export interface RebuiltInk {
   width: number;
   height: number;
 }
+
+/** For work the visitor is waiting on (a sample being put back on the desk): only lets the page
+ *  draw a frame between slices, and takes a slice of about a frame. */
+const yieldBriefly = () => new Promise<number>((resolve) => setTimeout(() => resolve(14), 0));
 
 /** Lets the page breathe between slices of work, and waits out whatever the visitor is doing (and
  *  the desk entirely): a slice holds the thread and the GPU, which a scroll or a stroke would feel.
@@ -25,8 +30,10 @@ const yieldToPage = () =>
  * Plays `recording` on a sheet the size of `work` as fast as the page allows, a slice at a time
  * so the page stays responsive. `progress` is told how far along it is, 0…1, now and then.
  * `cancelled` stops it early (the work was deleted).
+ * `urgent`: the visitor is waiting for it, so it does not wait for the page to be left alone.
  */
-export async function rebuildInk(work: Artwork, recording: InkRecording, progress?: (p: number) => void, cancelled?: () => boolean): Promise<RebuiltInk | null> {
+export async function rebuildInk(work: Artwork, recording: InkRecording, progress?: (p: number) => void, cancelled?: () => boolean, urgent = false): Promise<RebuiltInk | null> {
+  const pause = urgent ? yieldBriefly : yieldToPage;
   // A context of its own, so nothing here disturbs the page's drawing state.
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
@@ -40,6 +47,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     // The detail layer as the desk would make it on this screen (see PaperScene.layOut).
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
+    renderer.pxPerCM = size.pxPerCM;
     const engine = new StrokeEngine(new BrushState());
     engine.paper = renderer.paper;
     engine.pxPerCM = size.pxPerCM;
@@ -54,7 +62,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       clock += dt;
     };
     const dt = 1 / 60;
-    let slice = await yieldToPage();
+    let slice = await pause();
     // Drying takes the last fifth of the bar.
     while (player.clock < player.duration) {
       const until = performance.now() + slice;
@@ -62,7 +70,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       progress?.((0.8 * player.clock) / Math.max(player.duration, 0.01));
       // Wait for the GPU, or it queues up work faster than it does it.
       gl.finish();
-      slice = await yieldToPage();
+      slice = await pause();
       if (cancelled?.()) return null;
     }
     // Let every last drop settle and dry.
@@ -75,7 +83,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       }
       progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
       gl.finish();
-      slice = await yieldToPage();
+      slice = await pause();
       if (cancelled?.()) return null;
     }
     const reading = renderer.inkData();
@@ -106,8 +114,14 @@ export async function inkPicture(work: Artwork, ink: Uint16Array, fine: ArrayBuf
     if (size.width !== work.inkWidth || size.height !== work.inkHeight) return null;
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
+    renderer.pxPerCM = size.pxPerCM;
     renderer.loadInk(ink);
     if (fine) renderer.loadFine(fine);
+    const decor = await decorPicture(work.decor, work.widthCM, work.heightCM, work.guide, Math.min(4096, maxSide * 2));
+    if (decor) {
+      renderer.setDecorImage(decor);
+      decor.close();
+    }
     const img = renderer.image(maxSide, true);
     if (!img) return null;
     const c = document.createElement('canvas');

@@ -603,7 +603,7 @@ export interface PopoverOpts {
 }
 
 /** Scrolls content taller than its frame. Returns the offset to draw it at. */
-function scroller(ui: UI, key: string, frame: Rect, contentH: number) {
+export function scroller(ui: UI, key: string, frame: Rect, contentH: number) {
   const st = ui.state(`${key}.scroll`, () => ({ y: 0, v: 0, drag: null as null | { y: number; start: number; t: number } }));
   const max = Math.max(0, contentH - frame.h);
   if (!st.drag && Math.abs(st.v) > 1) {

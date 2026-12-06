@@ -12,12 +12,14 @@ import {
   type BrushSample,
   type BrushState,
   type Copybook,
+  type Decor,
   type GuideConfig,
   type InkRecording,
   type PaperKind,
 } from '@hanmo/core';
 import { formats, PaperRenderer, penTilt, SnowLayer, Target, type Box, type GL, type IRect } from '@hanmo/render';
 import type { Drawable, Rect } from '../gfx/compositor';
+import { decorPicture } from './decor';
 import type { PEvent } from '../gfx/ui';
 
 /** Sim budget for browsers: six RGBA16F textures of this many pixels are kept. */
@@ -166,6 +168,7 @@ export class PaperScene implements Drawable {
     // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
     const screenPxPerCM = (96 / 2.54) * this.dpr;
     this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);
+    this.renderer.pxPerCM = size.pxPerCM;
     if (ink) this.renderer.loadInk(ink);
     if (fine) this.renderer.loadFine(fine);
     this.recorder.reset(size.width, size.height, recording ?? null, !ink);
@@ -174,7 +177,42 @@ export class PaperScene implements Drawable {
     this.pan = { x: 0, y: 0 };
     this.snow?.layOut(size.width, size.height, this.snowSettled);
     this.snowSettled = 0;
+    this.sheetCM = { w: widthCM, h: heightCM };
+    this.drawDecor();
     this.changed();
+  }
+
+  // MARK: 装饰
+
+  private decor: Decor | null = null;
+  private sheetCM: { w: number; h: number } | null = null;
+  /** Counts the pictures asked for, so one that comes in late is not shown over a newer one. */
+  private decorAsked = 0;
+
+  /** The decoration printed on the sheet, under the ink; null for none. */
+  setDecor(decor: Decor | null | undefined) {
+    if (JSON.stringify(decor ?? null) === JSON.stringify(this.decor)) return;
+    this.decor = decor ? { ...decor } : null;
+    this.drawDecor();
+  }
+
+  /** Draws the decoration again for the sheet as it is laid (its size, its cells). */
+  private drawDecor() {
+    const asked = ++this.decorAsked;
+    const cm = this.sheetCM;
+    if (!this.decor || !cm) {
+      if (this.renderer.width > 0) this.renderer.setDecorImage(null);
+      return;
+    }
+    const side = Math.min(4096, Math.max(this.renderer.fineWidth, this.renderer.fineHeight, 1024));
+    void decorPicture(this.decor, cm.w, cm.h, this.renderer.guide, side)
+      .then((picture) => {
+        if (this.disposed || asked !== this.decorAsked) return picture?.close();
+        this.renderer.setDecorImage(picture);
+        picture?.close();
+        this.changed();
+      })
+      .catch((e) => console.warn('Decoration not drawn', e));
   }
 
   // MARK: 特效：雪
@@ -246,6 +284,7 @@ export class PaperScene implements Drawable {
   setGuide(guide: GuideConfig) {
     if (JSON.stringify(guide) === JSON.stringify(this.renderer.guide)) return;
     this.renderer.guide = { ...guide };
+    if (this.decor) this.drawDecor();
     this.changed();
   }
 

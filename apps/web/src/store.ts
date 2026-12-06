@@ -263,7 +263,7 @@ export class ArtworkStore {
     }
   }
 
-  private async rebuild(work: Artwork) {
+  private async rebuild(work: Artwork, progress?: (p: number) => void, urgent = false) {
     const recording = await this.loadRecording(work);
     if (!recording) return;
     let shown = 0;
@@ -276,9 +276,11 @@ export class ArtworkStore {
         if (p - shown < 0.01 && p < 1) return;
         shown = p;
         this.preparing.set(work.id, p);
+        progress?.(p);
         this.emit();
       },
       gone,
+      urgent,
     );
     if (!result || gone()) return;
     // The fine layer first: the ink is what says the work is ready.
@@ -405,6 +407,58 @@ export class ArtworkStore {
     }
     this.works = this.works.filter((w) => !ids.has(w.id));
     this.emit();
+  }
+
+  /**
+   * Puts a sample work back as it came with the site: its writing, paper, size, guides,
+   * decoration and effects; whatever was written or changed on it since is gone. It stays in the
+   * folder it was filed in. Its ink is written again from the recording, as the first time
+   * (`progress` 0…1). The work as it is now, or null if it is not a sample or the files could
+   * not be fetched.
+   */
+  async resetSample(work: Artwork, progress?: (p: number) => void): Promise<Artwork | null> {
+    if (!this.isSample(work)) return null;
+    let found: { dir: URL; meta: Artwork } | null = null;
+    try {
+      const base = new URL('samples/', document.baseURI);
+      const slugs = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      for (const slug of slugs) {
+        const dir = new URL(`${slug}/`, base);
+        const meta = (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork;
+        if (meta.id === work.id) {
+          found = { dir, meta };
+          break;
+        }
+      }
+      if (!found) return null;
+      const { dir } = found;
+      const [strokes, thumb] = await Promise.all([fetch(new URL('strokes.bin', dir)).then((r) => r.blob()), fetch(new URL('thumb.jpg', dir)).then((r) => r.blob())]);
+      const tx = this.db.transaction('blobs', 'readwrite');
+      for (const k of BLOBS) tx.objectStore('blobs').delete(`${work.id}/${k}`);
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      await this.putBlob(`${work.id}/strokes`, strokes);
+      await this.putBlob(`${work.id}/thumb`, thumb);
+      const old = this.thumbnails.get(work.id);
+      if (old) URL.revokeObjectURL(old);
+      this.thumbnails.set(work.id, URL.createObjectURL(thumb));
+    } catch (e) {
+      console.warn('Sample not put back', work.title, e);
+      return null;
+    }
+    const fresh: Artwork = { ...structuredClone(found.meta), folderID: work.folderID };
+    this.update(fresh);
+    this.preparing.set(work.id, 0);
+    this.emit();
+    try {
+      await this.rebuild(fresh, progress, true);
+    } finally {
+      this.preparing.delete(work.id);
+      this.emit();
+    }
+    return this.works.find((w) => w.id === work.id) ?? null;
   }
 
   /** A new picture of a work whose ink is as it was (what lies on it changed). */
