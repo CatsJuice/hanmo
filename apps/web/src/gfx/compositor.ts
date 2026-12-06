@@ -52,9 +52,23 @@ export type Op = OpBase &
         frost?: number;
         solid?: number;
         knobShadow?: boolean;
+        /** Regular glass: flows into the other glass so marked that comes near it. */
+        fuse?: boolean;
+        /** Set here: the glass it has flowed into, drawn with it as one. */
+        with?: GlassMember[];
       }
     | { kind: 'custom'; rect: Rect; bounds: Rect; drawable: Drawable; sig: string }
   );
+
+type GlassOp = Extract<Op, { kind: 'glass' }>;
+type GlassMember = Pick<GlassOp, 'rect' | 'radius' | 'tint' | 'press'>;
+
+/**
+ * How close (CSS px) glass marked to fuse comes to its neighbour before the two begin to flow into
+ * one another; the narrower the gap, the wider the bridge. Gaps of this much or more are untouched,
+ * so a row of buttons a little further apart keeps them apart until one swells or is pulled over.
+ */
+const FUSE = 8;
 
 interface Placed {
   op: Op;
@@ -67,6 +81,8 @@ interface Placed {
 
 /** How far past the first glass of a group the others may lie, in operations. */
 const GROUP_SPAN = 64;
+/** As MAX_GLASS_PARTS: the most glass drawn as one. */
+const MAX_FUSED = 8;
 /** The most separate rectangles a frame is redrawn in. */
 const MAX_RECTS = 8;
 const EMPTY: IRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
@@ -184,7 +200,9 @@ export class Compositor {
       case 'glass':
         return `g|${rs(op.rect)}|${n2(op.radius)}|${op.style}|${op.night}|${arr(op.tint)}|${
           op.press ? `${n2(op.press.amount)},${n2(op.press.x)},${n2(op.press.y)}` : ''
-        }|${n2(op.strength ?? 1)}|${op.blur ?? 0}|${n2(op.frost ?? 0)}|${n2(op.solid ?? 0)}|${op.knobShadow ? 1 : 0}|${c}`;
+        }|${n2(op.strength ?? 1)}|${op.blur ?? 0}|${n2(op.frost ?? 0)}|${n2(op.solid ?? 0)}|${op.knobShadow ? 1 : 0}|${c}|${(op.with ?? [])
+          .map((w) => `${rs(w.rect)},${n2(w.radius)},${arr(w.tint)},${w.press ? `${n2(w.press.amount)},${n2(w.press.x)},${n2(w.press.y)}` : ''}`)
+          .join(';')}`;
       case 'custom':
         return `c|${rs(op.rect)}|${op.sig}|${c}`;
     }
@@ -208,7 +226,63 @@ export class Compositor {
       frost: op.frost,
       solid: op.solid,
       knobShadow: op.knobShadow,
+      with: op.with?.map((w) => ({
+        x: w.rect.x * s,
+        y: w.rect.y * s,
+        w: w.rect.w * s,
+        h: w.rect.h * s,
+        radius: w.radius * s,
+        tint: w.tint,
+        press: w.press ? { amount: w.press.amount, x: w.press.x * s, y: w.press.y * s } : undefined,
+      })),
+      fuse: op.with ? FUSE * s : undefined,
     };
+  }
+
+  /**
+   * Glass marked to fuse that comes within FUSE of other such glass (the same look, as much of it,
+   * under the same clip) is drawn as one glass made of all their shapes, where the first of them
+   * was, so it melts into its neighbours where they meet.
+   */
+  private fuseGlass(ops: Op[]): Op[] {
+    const idx: number[] = [];
+    ops.forEach((op, i) => op.kind === 'glass' && op.fuse && op.style === 'regular' && idx.push(i));
+    if (idx.length < 2) return ops;
+    const parent = new Map(idx.map((i) => [i, i]));
+    const find = (i: number): number => {
+      while (parent.get(i) !== i) i = parent.get(i)!;
+      return i;
+    };
+    const gap = (a: Rect, b: Rect) =>
+      Math.hypot(Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w)), Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h)));
+    const like = (a: GlassOp, b: GlassOp) =>
+      a.night === b.night && n2(a.strength ?? 1) === n2(b.strength ?? 1) && (a.clip ? rs(a.clip) : '') === (b.clip ? rs(b.clip) : '');
+    let any = false;
+    for (let x = 0; x < idx.length; x++) {
+      for (let y = x + 1; y < idx.length; y++) {
+        const a = ops[idx[x]] as GlassOp, b = ops[idx[y]] as GlassOp;
+        if (!like(a, b) || gap(a.rect, b.rect) >= FUSE) continue;
+        const ra = find(idx[x]), rb = find(idx[y]);
+        if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+        any = true;
+      }
+    }
+    if (!any) return ops;
+    const groups = new Map<number, number[]>();
+    for (const i of idx) {
+      const r = find(i);
+      groups.set(r, [...(groups.get(r) ?? []), i]);
+    }
+    const into = new Map<number, GlassOp>();
+    const gone = new Set<number>();
+    for (const [lead, members] of groups) {
+      if (members.length < 2) continue;
+      const rest = members.slice(1, MAX_FUSED);
+      for (const i of rest) gone.add(i);
+      const l = ops[lead] as GlassOp;
+      into.set(lead, { ...l, with: rest.map((i) => { const o = ops[i] as GlassOp; return { rect: o.rect, radius: o.radius, tint: o.tint, press: o.press }; }) });
+    }
+    return ops.flatMap((op, i) => (gone.has(i) ? [] : [into.get(i) ?? op]));
   }
 
   private boundsOf(op: Op): IRect | null {
@@ -261,7 +335,7 @@ export class Compositor {
     this.glass.beginFrame();
     const placed: Placed[] = [];
     const byKey = new Map<string, Placed>();
-    for (const op of ops) {
+    for (const op of this.fuseGlass(ops)) {
       if (byKey.has(op.key)) op.key = `${op.key}#${placed.length}`;
       const p: Placed = { op, sig: this.sigOf(op), bounds: this.boundsOf(op), clip: op.clip ? this.dev(op.clip) : null };
       placed.push(p);
@@ -442,8 +516,15 @@ export class Compositor {
   private groupGlass(placed: Placed[]) {
     const s = this.dpr;
     const shape = (p: Placed): IRect => {
-      const r = p.op.rect;
-      return { x0: Math.floor(r.x * s), y0: Math.floor(r.y * s), x1: Math.ceil((r.x + r.w) * s), y1: Math.ceil((r.y + r.h) * s) };
+      let { x: x0, y: y0 } = p.op.rect;
+      let x1 = x0 + p.op.rect.w, y1 = y0 + p.op.rect.h;
+      for (const { rect: r } of (p.op.kind === 'glass' && p.op.with) || []) {
+        x0 = Math.min(x0, r.x);
+        y0 = Math.min(y0, r.y);
+        x1 = Math.max(x1, r.x + r.w);
+        y1 = Math.max(y1, r.y + r.h);
+      }
+      return { x0: Math.floor(x0 * s), y0: Math.floor(y0 * s), x1: Math.ceil(x1 * s), y1: Math.ceil(y1 * s) };
     };
     /** What a glass shows of itself: its shape and, unless it is a small control, its shadow. */
     const footprint = (p: Placed): IRect => {

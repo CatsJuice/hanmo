@@ -52,17 +52,20 @@ ${SOURCE}
 uniform sampler2D uWide;   // the wide blur every regular glass lays in (16 dp)
 uniform sampler2D uPanel;  // the blur under a panel (6.8 dp)
 uniform sampler2D uEdge;   // the outermost dp looks outward at this blur (5 dp)
-uniform vec2 uCenter;
-uniform vec2 uInner;
-uniform vec3 uRad;         // radius, 1 / radius, -0.43 radius
-uniform vec2 uRoom;
+// The shapes the glass is made of: one, or a few that flow into one another where they come
+// within uFuse of each other (a smooth union), as iOS glass melts into its neighbours.
+#define MAX_PARTS 8
+uniform int uCount;
+uniform vec4 uPart[MAX_PARTS];   // centre x, y, inner half-size x, y
+uniform vec4 uPartR[MAX_PARTS];  // radius, room x, room y
+uniform vec4 uPartT[MAX_PARTS];  // tint
+uniform vec4 uPartP[MAX_PARTS];  // press amount, light x, y, 1 / reach
+uniform float uFuse;             // device px, never 0
 uniform float uSide;       // the shape's smaller side, dp
 uniform vec3 uShadow;      // strength, 1 / sigma, reach (dp)
 uniform float uDensity;
 uniform float uNight;
-uniform vec4 uTint;
-uniform vec4 uPress;       // amount, finger x, y, veil
-uniform vec4 uPressK;      // 1 / glow radius, glow amount, dim, arc
+uniform float uVeil;       // light glass whitens this far when pressed
 uniform float uStrength;
 out vec4 outColor;
 
@@ -139,9 +142,31 @@ vec3 face(vec3 c, float t, float t2) {
   return clamp(grey + chroma * gain, 0.0, 1.0);
 }
 
+// How much of the earlier shapes (d) a point keeps against the next one (b): 1 all, 0 none.
+float keepOf(float d, float b) { return clamp(0.5 + 0.5 * (b - d) / uFuse, 0.0, 1.0); }
+
+// The distance to the whole glass, without the eased corners (for its shadows).
+float fastAll(vec2 p) {
+  float d = roundedFast(p, uPart[0].xy, uPart[0].zw, uPartR[0].x);
+  for (int i = 1; i < MAX_PARTS; i++) {
+    if (i >= uCount) break;
+    float b = roundedFast(p, uPart[i].xy, uPart[i].zw, uPartR[i].x);
+    float h = keepOf(d, b);
+    d = mix(b, d, h) - uFuse * h * (1.0 - h);
+  }
+  return d;
+}
+
+// A press lights the whole of its shape, brightest a little towards the finger.
+float pressLight(int i, vec2 p) {
+  vec4 P = uPartP[i];
+  if (P.x <= 0.0) return 0.0;
+  return P.x * mix(0.2, 0.1, clamp(length(p - P.yz) * P.w, 0.0, 1.0));
+}
+
 float outerShadow(vec2 p, float invD, float dropShift) {
   if (uShadow.x <= 0.0) return 0.0;
-  float dropA = roundedFast(p - vec2(0.0, dropShift), uCenter, uInner, uRad.x) * invD;
+  float dropA = fastAll(p - vec2(0.0, dropShift)) * invD;
   return dropA < uShadow.z ? uShadow.x * oneMinusBelow(dropA * uShadow.y) : 0.0;
 }
 
@@ -151,24 +176,44 @@ void main() {
   float dropShift = 8.0 * uDensity;
   bool night = uNight > 0.5;
 
-  vec2 relA = p - uCenter;
-  vec2 qA = abs(relA) - uInner;
-  float dRaw = length(max(qA, vec2(0.0))) + min(max(qA.x, qA.y), 0.0) - uRad.x;
+  // The distance to the glass, its normal, and what each part tints and lights, blended where
+  // the parts flow together.
+  float dRaw = 0.0, d = 0.0, press = 0.0, light = 0.0;
+  vec2 n = vec2(0.0, -1.0);
+  vec4 tint = vec4(0.0);
+  for (int i = 0; i < MAX_PARTS; i++) {
+    if (i >= uCount) break;
+    vec2 rel = p - uPart[i].xy;
+    vec2 q = abs(rel) - uPart[i].zw;
+    float r = uPartR[i].x;
+    float bRaw = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    float b = bRaw + easedQ(q, vec3(r, 1.0 / r, -0.43 * r), uPartR[i].yz);
+    vec2 bn = roundedGradQ(rel, q);
+    float bl = pressLight(i, p);
+    if (i == 0) {
+      dRaw = bRaw; d = b; n = bn; tint = uPartT[0]; press = uPartP[0].x; light = bl;
+      continue;
+    }
+    float h = keepOf(d, b);
+    float bridge = uFuse * h * (1.0 - h);
+    dRaw = mix(bRaw, dRaw, h) - bridge;
+    d = mix(b, d, h) - bridge;
+    vec2 mixed = mix(bn, n, h);
+    n = dot(mixed, mixed) > 1e-8 ? normalize(mixed) : n;
+    tint = mix(uPartT[i], tint, h);
+    press = mix(uPartP[i].x, press, h);
+    light = mix(bl, light, h);
+  }
   if (dRaw > max(1.0, 0.85 * uDensity)) {
     outColor = vec4(0.0, 0.0, 0.0, outerShadow(p, invD, dropShift)) * uStrength;
     return;
   }
 
-  float d = dRaw + easedQ(qA, uRad, uRoom);
   float m = uSide;
   float deep = -d * invD;
   float height = min(m * 0.25, 20.0) * uDensity;
-  vec2 n = vec2(0.0, -1.0);
   float cover = 1.0;
-  if (-d < height || deep < 8.7 || d > -1.5) {
-    n = roundedGradQ(relA, qA);
-    if (d > -1.5) cover = clamp(0.5 - d / (abs(n.x) + abs(n.y)), 0.0, 1.0);
-  }
+  if (d > -1.5) cover = clamp(0.5 - d / (abs(n.x) + abs(n.y)), 0.0, 1.0);
 
   // Just outside: the shadow, and the fine line that rings the glass.
   vec4 around = vec4(0.0);
@@ -228,12 +273,11 @@ void main() {
     if (line > 0.0) c = mix(c, cell(uEdge, p + n * (max(16.0, 0.25 * m) * 0.875 * uDensity)), line);
   }
   vec3 color = face(c, t, t2);
-  color = mix(color, uTint.rgb, uTint.a);
-  float press = uPress.x;
-  color = mix(color, vec3(1.0), uPress.w * press);
+  color = mix(color, tint.rgb, tint.a);
+  color = mix(color, vec3(1.0), uVeil * press);
 
   if (deep < 21.0) {
-    float dropped = roundedFast(p - vec2(0.0, dropShift), uCenter, uInner, uRad.x) * invD;
+    float dropped = fastAll(p - vec2(0.0, dropShift)) * invD;
     if (abs(dropped) < 13.0) color *= 1.0 - innerShadowAmt(dropped);
   }
   // The rim catches the light where it faces up or down.
@@ -253,17 +297,8 @@ void main() {
     }
   }
 
-  // A press is a light that follows the finger.
-  if (press > 0.0) {
-    float lineWidth = 0.7 * uDensity;
-    float inside = -d;
-    float away = length(p - uPress.yz) * uPressK.x;
-    float light = exp(-away * away);
-    color *= 1.0 - uPressK.z * press * (1.0 - light) * (1.0 - smoothstep(0.0, lineWidth * 10.0, inside));
-    color = mix(color, vec3(1.0), uPressK.y * press * light);
-    float arc = away * 0.52631579;
-    color = mix(color, vec3(1.0), uPressK.w * press * exp(-arc * arc) * (1.0 - smoothstep(lineWidth * 1.5, lineWidth * 5.0, inside)));
-  }
+  // A press lights the whole glass, rim and all.
+  color = min(color + light, vec3(1.0));
   outColor = (around * (1.0 - cover) + vec4(color * cover, cover)) * uStrength;
 }`;
 

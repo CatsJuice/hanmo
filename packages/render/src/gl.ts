@@ -109,6 +109,10 @@ export class Program {
     return this.uniforms.get(name)!;
   }
 
+  i1(name: string, v: number) {
+    this.gl.uniform1i(this.loc(name), v);
+    return this;
+  }
   f1(name: string, v: number) {
     this.gl.uniform1f(this.loc(name), v);
     return this;
