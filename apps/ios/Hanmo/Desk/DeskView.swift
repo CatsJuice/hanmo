@@ -24,6 +24,9 @@ struct DeskView: View {
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
     @State private var confirmingClear = false
+    /// Asking before a sample goes back to how it came, and then putting it back.
+    @State private var confirmingReset = false
+    @State private var resetting = false
     /// The writing being played back over the desk.
     @State private var replay: InkRecording?
     /// The old sheet being thrown away and the new one unrolled; the live sheet hides meanwhile.
@@ -118,11 +121,32 @@ struct DeskView: View {
                 .navigationTitle($artwork.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarRole(.editor)
+                .toolbarTitleMenu {
+                    // Only a sample has a menu here; any other work's title is renamed at a tap, as before.
+                    if store.isSample(artwork) {
+                        RenameButton()
+                        Button(role: .destructive) { confirmingReset = true } label: {
+                            Label("恢复范例", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                }
                 .toolbar { toolbar }
                 .tint(desk.textColor)
                 .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
         .overlay { dockLayer }
+        .overlay { if resetting { resetCover } }
+        .confirmationDialog("恢复成范例原样？", isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button("恢复范例", role: .destructive, action: resetSample)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。")
+        }
+        .overlay(alignment: .top) {
+            coupletSwitcher
+                .padding(.top, (ownBar ? Self.topButtonsBottom : bars.top) + 6)
+                .ignoresSafeArea()
+        }
         .overlay {
             if ownBar {
                 ZStack(alignment: .topTrailing) {
@@ -143,6 +167,11 @@ struct DeskView: View {
         }
         .onChanged(of: artwork.guide) { guide in
             canvas.setGuide(guide)
+            if artwork.printedDecor != nil { setDecor() }
+            markDirty()
+        }
+        .onChanged(of: artwork.printedDecor) { _ in
+            setDecor()
             markDirty()
         }
         .onChanged(of: artwork.title) { _ in markDirty() }
@@ -336,6 +365,9 @@ struct DeskView: View {
         }
         tallButton("换一张新纸", "doc.badge.plus", width: width) { confirmingClear = true }
             .modifier(clearConfirmation)
+        if store.isSample(artwork) {
+            tallButton("恢复范例", "arrow.counterclockwise", width: width) { confirmingReset = true }
+        }
         tallButton("字帖：铺一张图片照着写", "photo", width: width) { panel = .copybook }
             .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
         tallButton("特效", "sparkles", width: width) { panel = .effects }
@@ -396,7 +428,10 @@ struct DeskView: View {
     private var sheetInsets: EdgeInsets {
         // The canvas runs under the column down the right, but the sheet at rest keeps clear of
         // it: only zoomed does it reach in there.
-        var insets = EdgeInsets(top: topClearance, leading: 0, bottom: 0, trailing: ownBar ? bars.trailing : 0)
+        // A couplet's sheets also keep clear of the switcher between them, under the bar.
+        let switching = artwork.couplet.map { !$0.spec.single } ?? false
+        let top = switching ? (ownBar ? Self.topButtonsBottom : bars.top) + 50 : topClearance
+        var insets = EdgeInsets(top: top, leading: 0, bottom: 0, trailing: ownBar ? bars.trailing : 0)
         let canvas = canvasFrame, dock = dockFrame
         guard canvas.width > 1, dock.width > 1 else { return insets }
         if dock.width < canvas.width * 0.6 {
@@ -422,6 +457,9 @@ struct DeskView: View {
     @ViewBuilder
     private var narrowButtons: some View {
         Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
+        if store.isSample(artwork) {
+            Button { confirmingReset = true } label: { Label("恢复范例", systemImage: "arrow.counterclockwise") }
+        }
         Button { panel = .copybook } label: { Label("字帖", systemImage: "photo") }
         Button { panel = .effects } label: { Label("特效", systemImage: "sparkles") }
         Button { panel = .desk } label: { Label("桌面", systemImage: "square.stack.3d.down.right") }
@@ -492,6 +530,9 @@ struct DeskView: View {
             } else {
                 Button { confirmingClear = true } label: { Label("换一张新纸", systemImage: "doc.badge.plus") }
                     .modifier(clearConfirmation)
+                if store.isSample(artwork) {
+                    Button { confirmingReset = true } label: { Label("恢复范例", systemImage: "arrow.counterclockwise") }
+                }
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
                     .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
                 Button { panel = .effects } label: { Label("特效", systemImage: "sparkles") }
@@ -504,7 +545,20 @@ struct DeskView: View {
         }
     }
 
+    @ViewBuilder
     private var sharePanel: some View {
+        if let part = artwork.couplet, !part.spec.single {
+            CoupletSharePanel(canvas: canvas, current: artwork) { urls in
+                panel = nil
+                shareAnchor.present(urls)
+            }
+            .panelBackground()
+        } else {
+            singleSharePanel
+        }
+    }
+
+    private var singleSharePanel: some View {
         SharePanel(canvas: canvas, title: artwork.title, hasGuides: artwork.guide.style != .none,
                    hasCopybook: artwork.copybook?.isHidden == false && canvas.hasCopybookImage,
                    hasEffects: artwork.snow != nil) { url in
@@ -804,18 +858,140 @@ struct DeskView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("纸：纸质、尺寸、辅助线")
         .sheet(isPresented: panelBinding(.paper)) {
+            if let part = artwork.couplet {
+                ChangeCoupletView(current: part.spec) { spec in
+                    panel = nil
+                    changeCouplet(spec)
+                }
+                .sheetEditorSizing()
+            } else {
             ChangeSheetView(current: SheetSpec(artwork)) { spec, resized in
                 panel = nil
                 artwork.paperID = spec.paperID
                 artwork.guide = spec.guide
+                artwork.decor = spec.decor?.isEmpty == true ? nil : spec.decor
                 guard resized else { return }
                 changeSheet {
                     artwork.widthCM = spec.widthCM
                     artwork.heightCM = spec.heightCM
                     canvas.layOut(widthCM: spec.widthCM, heightCM: spec.heightCM, ink: nil)
+                    setDecor()
                 }
             }
             .sheetEditorSizing()
+            }
+        }
+    }
+
+    // MARK: 恢复范例
+
+    /// A sample work back as it came with the app, on the desk as it is: its ink is written again
+    /// from the recording first, which takes a moment.
+    private func resetSample() {
+        guard !resetting else { return }
+        resetting = true
+        panel = nil
+        saveTask?.cancel()
+        dirty = false
+        canvas.setPlacingCopybook(false)
+        Task {
+            if let fresh = await store.resetSample(artwork) {
+                artwork = fresh
+                open()
+                canvas.resetZoom()
+            }
+            // The changes to the work above are not edits to be saved: let them pass first.
+            try? await Task.sleep(for: .milliseconds(300))
+            dirty = false
+            saveTask?.cancel()
+            resetting = false
+        }
+    }
+
+    private var resetCover: some View {
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView(value: store.preparing[artwork.id] ?? 0)
+                    .frame(width: 180)
+                Text("正在恢复范例…")
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .padding(22)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// The decoration printed under the ink, drawn for the sheet as it is now laid.
+    private func setDecor() {
+        canvas.setDecor(artwork.printedDecor, widthCM: artwork.widthCM, heightCM: artwork.heightCM,
+                        diamond: artwork.couplet?.spec.single == true)
+    }
+
+    /// New paper or guides for every sheet of the couplet; their sizes stay.
+    private func changeCouplet(_ spec: CoupletSpec) {
+        var others: [Artwork] = []
+        for var sheet in store.members(of: artwork) where sheet.id != artwork.id {
+            sheet.paperID = spec.paperID
+            sheet.guide.style = spec.style
+            sheet.couplet?.spec = spec
+            store.update(sheet)
+            others.append(sheet)
+        }
+        // The other two sheets' pictures in the gallery, drawn again from their ink.
+        Task {
+            for sheet in others {
+                try? await Task.sleep(for: .milliseconds(50))
+                if let image = CoupletPictures.picture(sheet, store: store, guides: true, paper: true, maxSide: 900) {
+                    store.saveThumbnail(image, for: sheet)
+                }
+            }
+        }
+        artwork.couplet?.spec = spec
+        artwork.paperID = spec.paperID
+        artwork.guide.style = spec.style
+    }
+
+    /// The couplet's other sheets: the one on the desk is put away and `role` laid in its place.
+    private func switchSheet(to role: CoupletRole) {
+        guard artwork.couplet?.role != role, swap == nil,
+              let next = store.members(of: artwork).first(where: { $0.couplet?.role == role }) else { return }
+        save()
+        panel = nil
+        canvas.setPlacingCopybook(false)
+        artwork = next
+        open()
+        canvas.resetZoom()
+        dirty = false
+        saveTask?.cancel()
+    }
+
+    /// 上联, 下联, 横批: which of the couplet's sheets is on the desk.
+    @ViewBuilder
+    private var coupletSwitcher: some View {
+        if let part = artwork.couplet, !part.spec.single {
+            HStack(spacing: 2) {
+                ForEach([CoupletRole.banner, .upper, .lower], id: \.self) { role in
+                    let on = part.role == role
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { switchSheet(to: role) }
+                    } label: {
+                        Text(role.localizedName)
+                            .font(.system(size: 14, weight: on ? .semibold : .regular))
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background { if on { Capsule().fill(.white.opacity(desk.isLight ? 0.9 : 0.18)) } }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .deskGlass(in: Capsule(), interactive: false)
+            .foregroundStyle(desk.textColor)
+            .environment(\.colorScheme, desk.isLight ? .light : .dark)
         }
     }
 
@@ -880,6 +1056,7 @@ struct DeskView: View {
         canvas.setEvaporation(session.ink.evaporation)
         canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
                       fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
+        setDecor()
         // The snow lies again as deep as it had grown when the work was put away.
         canvas.setSnow(snow, settled: artwork.snow?.fill ?? 0)
         canvas.setCopybook(artwork.copybook)
@@ -921,6 +1098,7 @@ struct DeskView: View {
     private func markDirty() {
         // The demo writes over whichever work is open: that is never to be kept.
         if ProcessInfo.processInfo.arguments.contains("-demo") { return }
+        if resetting { return }
         dirty = true
         saveTask?.cancel()
         saveTask = Task {
@@ -937,6 +1115,8 @@ struct DeskView: View {
 
     private func save() {
         saveTask?.cancel()
+        // Whatever is on the desk while a sample is put back is not to be kept.
+        if resetting { return }
         // How deep the snow lies now goes with the work, and into its thumbnail.
         let fill = artwork.snow != nil ? canvas.snowFill : nil
         let settled = fill != nil && abs((fill ?? 0) - (artwork.snow?.fill ?? 0)) > 0.02

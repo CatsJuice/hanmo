@@ -162,7 +162,10 @@ struct ShareAnchor: UIViewRepresentable {
         }
 
         /// Brings up the system share sheet for `url`, once whatever is on top has gone away.
-        func present(_ url: URL, attempt: Int = 0) {
+        func present(_ url: URL, attempt: Int = 0) { present([url], attempt: attempt) }
+
+        /// The share sheet for several files at once.
+        func present(_ urls: [URL], attempt: Int = 0) {
             if attempt == 0 { source = nil }
             let view = shownView
             guard let window = view?.window ?? Self.keyWindow else { return }
@@ -181,12 +184,12 @@ struct ShareAnchor: UIViewRepresentable {
                     source = (popover.sourceItem, popover.sourceView, popover.sourceRect)
                 }
                 if attempt < 30 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.present(url, attempt: attempt + 1) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.present(urls, attempt: attempt + 1) }
                     return
                 }
             }
 
-            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
             if let popover = sheet.popoverPresentationController {
                 if let view {
                     popover.sourceView = view

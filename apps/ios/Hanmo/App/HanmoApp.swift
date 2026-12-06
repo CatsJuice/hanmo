@@ -129,6 +129,14 @@ struct RootView: View {
 
     private func present(_ work: Artwork) {
         guard open == nil, hero == nil else { return }
+        // A couplet is three sheets: the desk just fades in, on its first line.
+        if work.couplet != nil {
+            open = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                withAnimation(.easeOut(duration: 0.25)) { deskShown = true }
+            }
+            return
+        }
         expanded = false
         deskShown = false
         heroImage = store.thumbnail(for: work)
@@ -156,9 +164,8 @@ struct RootView: View {
     private func dismiss(_ id: UUID) {
         guard hero == nil else { return }
         // The work as saved on the way out: its picture and proportions may have changed.
-        guard let work = store.works.first(where: { $0.id == id }) else {
-            open = nil
-            deskShown = false
+        guard let work = store.works.first(where: { $0.id == id }), work.couplet == nil else {
+            withAnimation(.easeOut(duration: 0.22)) { deskShown = false } completion: { open = nil }
             return
         }
         expanded = true

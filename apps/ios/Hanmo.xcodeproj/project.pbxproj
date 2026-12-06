@@ -16,10 +16,12 @@
 		20704C7B7F9765D492F56F81 /* SampleWorks in Resources */ = {isa = PBXBuildFile; fileRef = EAD01487B1196E4506BEDCA4 /* SampleWorks */; };
 		25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E666C46B69E38D26576DE28 /* SharePanel.swift */; };
 		2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */; };
+		28EE245D1BCAA3FF5A88BC5E /* Decor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86228868D2A85012740FC94E /* Decor.swift */; };
 		3878ACB44C4FBDC3E16DD828 /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */; };
 		3E588B7CB39FCB8580485076 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F084301ECD06A473EA951A51 /* Panels.swift */; };
 		3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */; };
 		51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E7100B3E836BB080BB13B0 /* DeskObjects.swift */; };
+		54CE55E01512B90077202C27 /* Decor in Resources */ = {isa = PBXBuildFile; fileRef = 33E568EDEC1479AC546B9988 /* Decor */; };
 		55F9D92F82AAF3C93B3F1989 /* Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDEF695C7C1FDD84ECB1B270 /* Device.swift */; };
 		584E4B41059BEB3D74DBE339 /* ReplayProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A972A6088EA4A0CBBABD5CBB /* ReplayProbe.swift */; };
 		6192D4801B54A91B71D0D733 /* Glass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */; };
@@ -27,6 +29,7 @@
 		64A3D05E90B971357B3AFF66 /* PlaybackVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */; };
 		70CB8E45E8722535C41ECFD5 /* InkstoneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194EAEE2C6DFF5866FE50291 /* InkstoneView.swift */; };
 		7691C0416F00339BBE9B82DD /* Perf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 349BC33F903093B6D9B3CB37 /* Perf.swift */; };
+		776907284A29648B501373E7 /* CoupletShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767271640C70B92D488A5F0F /* CoupletShare.swift */; };
 		820F7D3166D2A833267F25A8 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = EA4B5D875DA5525EE6433CE6 /* Localizable.xcstrings */; };
 		88AE323D784DAC1505907C87 /* PaperSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9193A86ACE0FD2F679211920 /* PaperSwap.swift */; };
 		8D6260270A5A53FE07D43C5E /* DeskSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */; };
@@ -60,6 +63,7 @@
 		1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoScript.swift; sourceTree = "<group>"; };
 		1E333D4CCB3BE0A9311C141C /* PaperSwap.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = PaperSwap.metal; sourceTree = "<group>"; };
 		2E666C46B69E38D26576DE28 /* SharePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePanel.swift; sourceTree = "<group>"; };
+		33E568EDEC1479AC546B9988 /* Decor */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Decor; path = Hanmo/Decor; sourceTree = SOURCE_ROOT; };
 		349BC33F903093B6D9B3CB37 /* Perf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Perf.swift; sourceTree = "<group>"; };
 		363AB205774D602DDBA85F8F /* StrokeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeEngine.swift; sourceTree = "<group>"; };
 		420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HanmoApp.swift; sourceTree = "<group>"; };
@@ -73,8 +77,10 @@
 		6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 		706B6D63A5E5CE29C7F93169 /* ProStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStore.swift; sourceTree = "<group>"; };
 		73E7100B3E836BB080BB13B0 /* DeskObjects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskObjects.swift; sourceTree = "<group>"; };
+		767271640C70B92D488A5F0F /* CoupletShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoupletShare.swift; sourceTree = "<group>"; };
 		795F24F1A215E39DC1EA6603 /* Hanmo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Hanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskMaterial.swift; sourceTree = "<group>"; };
+		86228868D2A85012740FC94E /* Decor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Decor.swift; sourceTree = "<group>"; };
 		8FECA99E25FFE8556DCB2304 /* SnowLayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnowLayer.swift; sourceTree = "<group>"; };
 		906171B8197800249332F22C /* SampleBaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleBaker.swift; sourceTree = "<group>"; };
 		9193A86ACE0FD2F679211920 /* PaperSwap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperSwap.swift; sourceTree = "<group>"; };
@@ -105,6 +111,7 @@
 		1BCCE1A15B33E10EF15EE054 /* Desk */ = {
 			isa = PBXGroup;
 			children = (
+				767271640C70B92D488A5F0F /* CoupletShare.swift */,
 				81F0D9B41DD28C0C003687D9 /* DeskMaterial.swift */,
 				73E7100B3E836BB080BB13B0 /* DeskObjects.swift */,
 				4BB045AE0E8E3C311F852523 /* DeskView.swift */,
@@ -133,6 +140,7 @@
 			children = (
 				DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */,
 				46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */,
+				86228868D2A85012740FC94E /* Decor.swift */,
 				CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */,
 				6BB19C27D27F685BBE90BA20 /* Models.swift */,
 			);
@@ -172,6 +180,7 @@
 			isa = PBXGroup;
 			children = (
 				AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */,
+				33E568EDEC1479AC546B9988 /* Decor */,
 				06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */,
 				9A525DF8BBF5BA80BFB9AC91 /* InfoPlist.xcstrings */,
 				EA4B5D875DA5525EE6433CE6 /* Localizable.xcstrings */,
@@ -321,6 +330,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				16EF55B8535D87305BD35B91 /* Assets.xcassets in Resources */,
+				54CE55E01512B90077202C27 /* Decor in Resources */,
 				B2320E38FCADEC0AB60F9528 /* InfoPlist.xcstrings in Resources */,
 				820F7D3166D2A833267F25A8 /* Localizable.xcstrings in Resources */,
 				189970F98EC58FAE94E1F844 /* PrivacyInfo.xcprivacy in Resources */,
@@ -338,6 +348,8 @@
 				2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */,
 				3878ACB44C4FBDC3E16DD828 /* CloudSync.swift in Sources */,
 				1BF2F4105FFE1F13D14A742A /* Compat.swift in Sources */,
+				776907284A29648B501373E7 /* CoupletShare.swift in Sources */,
+				28EE245D1BCAA3FF5A88BC5E /* Decor.swift in Sources */,
 				9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */,
 				3F6172AF8B0A8B0D002C8E65 /* DeskMaterial.swift in Sources */,
 				51967DF5DA1A334BED00DBB6 /* DeskObjects.swift in Sources */,

@@ -39,7 +39,7 @@ struct GalleryView: View {
     private var scheme: ColorScheme { desk.isLight ? .light : .dark }
 
     private var folder: WorkFolder? { store.folders.first { $0.id == folderID } }
-    private var shownWorks: [Artwork] { store.works(in: folder?.id) }
+    private var shownWorks: [Artwork] { store.shown(in: folder?.id) }
     private var shownFolders: [WorkFolder] { folder == nil ? store.folders : [] }
 
     var body: some View {
@@ -312,7 +312,9 @@ struct GalleryView: View {
 
     private func thumbnail(_ work: Artwork) -> some View {
         ZStack {
-            if let image = store.thumbnail(for: work) {
+            if let part = work.couplet {
+                CoupletThumbnail(sheets: store.members(of: work), spec: part.spec)
+            } else if let image = store.thumbnail(for: work) {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -323,6 +325,14 @@ struct GalleryView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func caption(_ work: Artwork) -> String {
+        if let part = work.couplet {
+            if part.spec.single { return "\(work.paper.localizedName) · " + String(localized: "斗方") }
+            return "\(work.paper.localizedName) · " + String(localized: "\(part.spec.chars) 言对联")
+        }
+        return "\(work.paper.localizedName) · \(Int(work.widthCM))×\(Int(work.heightCM))"
     }
 
     private func card(_ work: Artwork) -> some View {
@@ -362,7 +372,7 @@ struct GalleryView: View {
                     .font(.system(size: 16, weight: .semibold, design: .serif))
                     .foregroundStyle(cream)
                     .lineLimit(1)
-                Text(verbatim: "\(work.paper.localizedName) · \(Int(work.widthCM))×\(Int(work.heightCM)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                Text(verbatim: "\(caption(work)) · \(work.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.system(size: 12))
                     .foregroundStyle(cream.opacity(0.5))
                     .lineLimit(1)
@@ -607,26 +617,44 @@ struct GalleryView: View {
 
 struct NewWorkSheet: View {
     @EnvironmentObject private var store: ArtworkStore
+    @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
     let onCreate: (Artwork) -> Void
+    @State private var paywall = false
 
     /// The sheet last laid, to start from next time.
     @AppStorage("lastSheetSpec") private var lastSheet = Data()
+    /// And the couplet last laid.
+    @AppStorage("lastCouplet") private var lastCouplet = Data()
+    @AppStorage("newWorkCouplet") private var couplet = false
     @State private var title = ""
     @State private var spec = SheetSpec()
+    @State private var coupletSpec = CoupletSpec()
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                TextField("作品名（可不填）", text: $title)
-                    .font(.system(size: 17, design: .serif))
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 10)
+                HStack(spacing: 10) {
+                    TextField(couplet ? "对联名（可不填）" : "作品名（可不填）", text: $title)
+                        .font(.system(size: 17, design: .serif))
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+                    Picker("纸", selection: $couplet) {
+                        Text("单张").tag(false)
+                        Text("对联").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
                 Divider()
-                SheetEditor(spec: $spec)
+                if couplet {
+                    CoupletEditor(spec: $coupletSpec)
+                } else {
+                    SheetEditor(spec: $spec)
+                }
             }
             .navigationTitle("铺一张纸")
             .navigationBarTitleDisplayMode(.inline)
@@ -635,19 +663,44 @@ struct NewWorkSheet: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("开始写") {
-                        let name = title.trimmingCharacters(in: .whitespaces)
-                        if let data = try? JSONEncoder().encode(spec) { lastSheet = data }
-                        let work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name, spec: spec)
-                        onCreate(work)
-                    }
-                    .fontWeight(.semibold)
+                    Button("开始写") { create() }
+                        .fontWeight(.semibold)
                 }
             }
         }
         .onAppear {
             if let last = try? JSONDecoder().decode(SheetSpec.self, from: lastSheet) { spec = last }
+            if var last = try? JSONDecoder().decode(CoupletSpec.self, from: lastCouplet) {
+                // Laid before there was decoration to choose.
+                if last.decor == nil { last.decor = .couplet }
+                coupletSpec = last
+            }
         }
+        .sheet(isPresented: $paywall) { PaywallView(reason: .decor) }
+    }
+
+    private func create() {
+        let name = title.trimmingCharacters(in: .whitespaces)
+        let work: Artwork
+        if (couplet ? coupletSpec.decor : spec.decor)?.needsPro == true, !pro.isPro {
+            paywall = true
+            return
+        }
+        if couplet {
+            if let data = try? JSONEncoder().encode(coupletSpec) { lastCouplet = data }
+            work = store.createCouplet(title: name.isEmpty ? String(localized: "对联 \(store.ownCount + 1)") : name, spec: coupletSpec)
+            // Blank sheets have no pictures of their own yet: the gallery shows them decorated.
+            for sheet in store.members(of: work) {
+                if let image = SheetPictures.preview.picture(SheetSpec(sheet), decor: coupletSpec.decor, diamond: coupletSpec.single,
+                                                             longSide: 900) {
+                    store.saveThumbnail(image, for: sheet)
+                }
+            }
+        } else {
+            if let data = try? JSONEncoder().encode(spec) { lastSheet = data }
+            work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name, spec: spec)
+        }
+        onCreate(work)
     }
 }
 
@@ -662,6 +715,67 @@ private extension View {
         } else {
             toolbarBackground(.hidden, for: .navigationBar)
         }
+    }
+}
+
+/// A couplet's three sheets as they hang, for its card in the gallery.
+struct CoupletThumbnail: View {
+    @EnvironmentObject private var store: ArtworkStore
+    let sheets: [Artwork]
+    let spec: CoupletSpec
+
+    var body: some View {
+        if spec.single { doufang } else { hung }
+    }
+
+    /// A 斗方: its picture is the diamond already, the corners clear.
+    private var doufang: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                ZStack {
+                    Color.black.opacity(0.12)
+                    if let work = sheets.first, let image = store.thumbnail(for: work) {
+                        // Thumbnails are kept without transparency: the diamond is cut out again here.
+                        Image(uiImage: image).resizable().clipShape(PaperOutline(diamond: true)).padding(8)
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var hung: some View {
+        let banner = sheets.first { $0.couplet?.role == .banner }
+        let line = sheets.first { $0.couplet?.role != .banner }
+        let hanging = CoupletHanging(
+            banner: CGSize(width: banner?.widthCM ?? spec.sheet(.banner).widthCM, height: banner?.heightCM ?? spec.sheet(.banner).heightCM),
+            line: CGSize(width: line?.widthCM ?? spec.sheet(.upper).widthCM, height: line?.heightCM ?? spec.sheet(.upper).heightCM),
+            rightToLeft: spec.rightToLeft)
+        // A little room round the hanging, in the paper's own scale.
+        let pad = hanging.size.width * 0.035
+        Color.clear
+            .aspectRatio((hanging.size.width + 2 * pad) / (hanging.size.height + 2 * pad), contentMode: .fit)
+            .overlay {
+                GeometryReader { geo in
+                    let k = geo.size.width / (hanging.size.width + 2 * pad)
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.12)
+                        ForEach(hanging.places, id: \.role) { place in
+                            let work = sheets.first { $0.couplet?.role == place.role }
+                            Group {
+                                if let work, let image = store.thumbnail(for: work) {
+                                    Image(uiImage: image).resizable()
+                                } else {
+                                    PaperKind.find(spec.paperID).tint.color
+                                }
+                            }
+                            .frame(width: place.rect.width * k, height: place.rect.height * k)
+                            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                            .offset(x: (place.rect.minX + pad) * k, y: (place.rect.minY + pad) * k)
+                        }
+                    }
+                }
+            }
     }
 }
 

@@ -44,6 +44,9 @@ final class CanvasController: ObservableObject {
     func redraw() { view?.redraw() }
     func setPaper(_ paper: PaperKind) { view?.setPaper(paper) }
     func setGuide(_ guide: GuideConfig) { view?.setGuide(guide) }
+    func setDecor(_ decor: Decor?, widthCM: Double, heightCM: Double, diamond: Bool = false) {
+        view?.setDecor(decor, widthCM: widthCM, heightCM: heightCM, diamond: diamond)
+    }
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
     /// nil puts the brush back in the hand.
     func setRubber(_ rubber: Rubber?) { view?.setRubber(rubber) }
@@ -321,6 +324,20 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func setGuide(_ guide: GuideConfig) {
         renderer?.guide = guide
         wake()
+    }
+
+    /// 装饰 printed on the sheet, drawn for its size and its cells.
+    /// `diamond`: a 斗方, the paper a square stood on its corner inside the sheet.
+    func setDecor(_ decor: Decor?, widthCM: Double, heightCM: Double, diamond: Bool = false) {
+        guard let renderer else { return }
+        let side = min(6144, max(renderer.fineWidth, renderer.fineHeight))
+        let image = decor.flatMap {
+            DecorPainter.image($0, widthCM: widthCM, heightCM: heightCM,
+                               layout: renderer.guide.layout(widthCM: widthCM, heightCM: heightCM), longSide: side, diamond: diamond)
+        }
+        renderer.diamond = diamond
+        renderer.setDecorImage(image)
+        redraw()
     }
 
     // MARK: Copybook

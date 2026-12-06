@@ -12,3 +12,4 @@ dist/
 !.claude/launch.json
 _site/
 
+scripts/decor/raw/

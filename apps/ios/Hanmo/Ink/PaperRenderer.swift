@@ -243,26 +243,41 @@ final class PaperRenderer {
     func setCopybookImage(_ image: UIImage?) {
         copyTex = nil
         guard let cg = image?.cgImage else { return }
+        copyTex = imageTexture(cg, maxSide: 2400)
+    }
+
+    // MARK: Decoration
+
+    /// 装饰: printed on the paper, under the guides, the copybook and the ink. Covers the sheet.
+    private var decorTex: MTLTexture?
+    /// A 斗方: only the square stood on its corner inside the sheet is paper.
+    var diamond = false
+    func setDecorImage(_ image: UIImage?) {
+        decorTex = image?.cgImage.flatMap { imageTexture($0, maxSide: 8192) }
+    }
+
+    /// A premultiplied, mipmapped texture of a picture, no more than `maxSide` along either side.
+    private func imageTexture(_ cg: CGImage, maxSide: Int) -> MTLTexture? {
         let side = max(cg.width, cg.height)
-        let k = min(1, 2400.0 / Double(max(1, side)))
+        let k = min(1, Double(maxSide) / Double(max(1, side)))
         let w = max(1, Int((Double(cg.width) * k).rounded())), h = max(1, Int((Double(cg.height) * k).rounded()))
         // Premultiplied RGBA, top row first, in the screen's own colours.
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let bytes = ctx.data else { return }
+        guard let bytes = ctx.data else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: true)
         d.usage = [.shaderRead, .renderTarget]
-        guard let tex = device.makeTexture(descriptor: d) else { return }
+        guard let tex = device.makeTexture(descriptor: d) else { return nil }
         tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: ctx.bytesPerRow)
         if let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
             blit.generateMipmaps(for: tex)
             blit.endEncoding()
             cb.commit()
         }
-        copyTex = tex
+        return tex
     }
 
     // MARK: Sheet setup
@@ -282,7 +297,14 @@ final class PaperRenderer {
         height = h
         // 16 Mpx of RGBA16F is 128 MB, and there are two such textures.
         let cap = (16_000_000 / Float(max(1, w * h))).squareRoot()
-        fineScale = max(1, min(detail, cap))
+        // Nor longer on a side than a texture may be: a couplet's lines run nearly two metres.
+        #if targetEnvironment(simulator)
+        let maxSide: Float = 8192
+        #else
+        let maxSide: Float = device.supportsFamily(.apple3) ? 16384 : 8192
+        #endif
+        let sideCap = maxSide / Float(max(w, h))
+        fineScale = max(1, min(detail, cap, sideCap))
         fineWidth = Int((Float(w) * fineScale).rounded())
         fineHeight = Int((Float(h) * fineScale).rounded())
         fine = makeTexture(.rgba16Float, fineWidth, fineHeight)
@@ -947,7 +969,7 @@ final class PaperRenderer {
             copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0),
             fineBounds: sampleBounds(fineContent), strokeBounds: sampleBounds(fineBox),
             guideGrid: layout.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.cell.x), Float($0.cell.y)) } ?? SIMD4(0, 0, 1, 1),
-            guideGap: layout.map { SIMD4(Float($0.gap.x), Float($0.gap.y), 0, 0) } ?? SIMD4(0, 0, 0, 0))
+            guideGap: SIMD4(Float(layout?.gap.x ?? 0), Float(layout?.gap.y ?? 0), decorTex == nil ? 0 : 1, diamond ? 1 : 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
@@ -955,6 +977,7 @@ final class PaperRenderer {
         enc.setFragmentTexture(fine, index: 3)
         enc.setFragmentTexture(fineStroke, index: 4)
         enc.setFragmentTexture(shown != nil ? copyTex : paperTex, index: 5)
+        enc.setFragmentTexture(decorTex ?? paperTex, index: 6)
         enc.setFragmentSamplerState(sampler, index: 0)
         enc.setFragmentSamplerState(mipSampler, index: 1)
         enc.setFragmentBytes(&u, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
@@ -1107,7 +1130,7 @@ final class PaperRenderer {
 
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         target.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let info = CGBitmapInfo.byteOrder32Little.rawValue | (bare ? CGImageAlphaInfo.first : CGImageAlphaInfo.noneSkipFirst).rawValue
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | (bare || diamond ? CGImageAlphaInfo.first : CGImageAlphaInfo.noneSkipFirst).rawValue
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: info),

@@ -60,8 +60,101 @@ final class ArtworkStore: ObservableObject {
 
     func isSample(_ work: Artwork) -> Bool { Self.sampleIDs.contains(work.id) }
 
-    /// How many works count towards the free plan's limit: all but the samples.
-    var ownCount: Int { works.reduce(0) { $0 + (isSample($1) ? 0 : 1) } }
+    /// The folder in the app a sample work came from.
+    private func sampleSource(_ id: UUID) -> URL? {
+        guard let samples = Bundle.main.url(forResource: "SampleWorks", withExtension: nil) else { return nil }
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: samples, includingPropertiesForKeys: nil)) ?? []
+        return dirs.first { dir in
+            (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+                .flatMap { try? JSONDecoder().decode(Artwork.self, from: $0) }?.id == id
+        }
+    }
+
+    /// Puts a sample work back as it came with the app: its writing, paper, size, guides,
+    /// decoration and effects; whatever was written or changed on it since is gone. It stays in
+    /// the folder it was filed in. Its ink is written again from the recording, as the first time,
+    /// and the work comes back as it is now; nil if it is not a sample.
+    func resetSample(_ work: Artwork) async -> Artwork? {
+        guard let source = sampleSource(work.id),
+              let data = try? Data(contentsOf: source.appendingPathComponent("meta.json")),
+              var fresh = try? JSONDecoder().decode(Artwork.self, from: data) else { return nil }
+        let fm = FileManager.default
+        let here = dir(work.id)
+        try? fm.createDirectory(at: here, withIntermediateDirectories: true)
+        // Everything of its own goes (ink, its detail, a copybook), and the sample's files come back.
+        for file in (try? fm.contentsOfDirectory(at: here, includingPropertiesForKeys: nil)) ?? [] {
+            try? fm.removeItem(at: file)
+        }
+        for file in (try? fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)) ?? [] {
+            try? fm.copyItem(at: file, to: here.appendingPathComponent(file.lastPathComponent))
+        }
+        fresh.folderID = work.folderID
+        thumbnails[work.id] = nil
+        loaded[work.id] = nil
+        update(fresh)
+        preparing[work.id] = 0
+        await rebuildInk(for: fresh)
+        preparing[work.id] = nil
+        // New ink, for syncing to send on to the other devices.
+        inkLanded(work.id)
+        return works.first { $0.id == work.id }
+    }
+
+    /// How many works count towards the free plan's limit: all but the samples. A couplet's
+    /// three sheets are one work.
+    var ownCount: Int { works.reduce(0) { $0 + (isSample($1) || !isLead($1) ? 0 : 1) } }
+
+    // MARK: 对联
+
+    /// The sheets of the couplet `work` belongs to, 上联, 下联, 横批; just the work if it is not one.
+    func members(of work: Artwork) -> [Artwork] {
+        guard let set = work.couplet?.setID else { return [work] }
+        return works.filter { $0.couplet?.setID == set }.sorted { ($0.couplet?.role.order ?? 0) < ($1.couplet?.role.order ?? 0) }
+    }
+
+    /// The sheet that stands for its couplet in the gallery: 上联, or whichever is left.
+    func isLead(_ work: Artwork) -> Bool {
+        guard work.couplet != nil else { return true }
+        return members(of: work).first?.id == work.id
+    }
+
+    /// Every sheet of every couplet among `ids`.
+    private func withMembers(_ ids: Set<UUID>) -> Set<UUID> {
+        let sets = Set(works.filter { ids.contains($0.id) }.compactMap { $0.couplet?.setID })
+        return ids.union(works.filter { $0.couplet.map { sets.contains($0.setID) } ?? false }.map(\.id))
+    }
+
+    /// The works shown in a folder (or on the top level): one card for each couplet, placed by
+    /// the last change to any of its sheets.
+    func shown(in folder: UUID?) -> [Artwork] {
+        let here = works(in: folder)
+        var latest: [UUID: Date] = [:]
+        for work in here { if let set = work.couplet?.setID { latest[set] = max(latest[set] ?? .distantPast, work.updatedAt) } }
+        return here.filter(isLead).sorted {
+            let a = $0.couplet.flatMap { latest[$0.setID] } ?? $0.updatedAt
+            let b = $1.couplet.flatMap { latest[$0.setID] } ?? $1.updatedAt
+            return a > b
+        }
+    }
+
+    /// Lays the three sheets of a new couplet. Returns 上联, the one to write first.
+    @discardableResult
+    func createCouplet(title: String, spec: CoupletSpec) -> Artwork {
+        let set = UUID()
+        var made: [Artwork] = []
+        // 横批 first, so 上联 ends up on top of the list.
+        for role in [CoupletRole.banner, .lower, .upper] where spec.roles.contains(role) {
+            let sheet = spec.sheet(role)
+            var work = Artwork(title: title, paperID: sheet.paperID, widthCM: sheet.widthCM, heightCM: sheet.heightCM, guide: sheet.guide)
+            work.couplet = CoupletPart(setID: set, role: role, spec: spec)
+            try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
+            writeMeta(work)
+            works.insert(work, at: 0)
+            made.append(work)
+        }
+        sync()
+        return made.last!
+    }
 
     /// The samples the first versions came with. An app that added its samples before each was
     /// kept track of by name has offered these, and no others.
@@ -222,6 +315,7 @@ final class ArtworkStore: ObservableObject {
     }
 
     func move(_ ids: Set<UUID>, to folder: UUID?) {
+        let ids = withMembers(ids)
         for i in works.indices where ids.contains(works[i].id) && works[i].folderID != folder {
             works[i].folderID = folder
             works[i].changedAt = Date()
@@ -231,16 +325,19 @@ final class ArtworkStore: ObservableObject {
     }
 
     func delete(_ ids: Set<UUID>) {
-        for work in works where ids.contains(work.id) { delete(work) }
+        let ids = withMembers(ids)
+        for work in works where ids.contains(work.id) { deleteOne(work) }
     }
 
     @discardableResult
     func create(title: String, spec: SheetSpec) -> Artwork {
-        create(title: title, paperID: spec.paperID, size: PaperSize(name: "", widthCM: spec.widthCM, heightCM: spec.heightCM), guide: spec.guide)
+        create(title: title, paperID: spec.paperID, size: PaperSize(name: "", widthCM: spec.widthCM, heightCM: spec.heightCM),
+               guide: spec.guide, decor: spec.decor)
     }
 
-    func create(title: String, paperID: String, size: PaperSize, guide: GuideConfig) -> Artwork {
-        let work = Artwork(title: title, paperID: paperID, widthCM: size.widthCM, heightCM: size.heightCM, guide: guide)
+    func create(title: String, paperID: String, size: PaperSize, guide: GuideConfig, decor: Decor? = nil) -> Artwork {
+        var work = Artwork(title: title, paperID: paperID, widthCM: size.widthCM, heightCM: size.heightCM, guide: guide)
+        work.decor = decor?.isEmpty == true ? nil : decor
         try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
         writeMeta(work)
         works.insert(work, at: 0)
@@ -248,14 +345,27 @@ final class ArtworkStore: ObservableObject {
         return work
     }
 
-    /// A second copy of a work, ink and all, filed next to the original.
+    /// A second copy of a work, ink and all, filed next to the original. A couplet is copied
+    /// whole, as a couplet of its own; its 上联 is returned.
     @discardableResult
     func duplicate(_ work: Artwork) -> Artwork {
+        let set = work.couplet != nil ? UUID() : nil
+        let title = work.title + " " + String(localized: "副本")
+        var lead: Artwork?
+        for member in members(of: work).reversed() {
+            let copy = duplicateOne(member, title: title, set: set)
+            if lead == nil || member.id == work.id || copy.couplet?.role == .upper { lead = copy }
+        }
+        return lead!
+    }
+
+    private func duplicateOne(_ work: Artwork, title: String, set: UUID?) -> Artwork {
         var copy = work
         copy.id = UUID()
-        copy.title = work.title + " " + String(localized: "副本")
+        copy.title = title
         copy.createdAt = Date()
         copy.updatedAt = Date()
+        if let set { copy.couplet?.setID = set }
         // Everything the work has on disk goes along; the record is then written over.
         do {
             try FileManager.default.copyItem(at: dir(work.id), to: dir(copy.id))
@@ -282,9 +392,24 @@ final class ArtworkStore: ObservableObject {
             works.insert(work, at: 0)
         }
         works.sort { $0.updatedAt > $1.updatedAt }
+        // A couplet's sheets share their name and folder.
+        if let set = work.couplet?.setID {
+            for i in works.indices where works[i].couplet?.setID == set && works[i].id != work.id
+                && (works[i].title != work.title || works[i].folderID != work.folderID) {
+                works[i].title = work.title
+                works[i].folderID = work.folderID
+                works[i].changedAt = Date()
+                writeMeta(works[i])
+            }
+        }
     }
 
+    /// Deletes the work, and with a couplet the other two sheets as well.
     func delete(_ work: Artwork) {
+        for member in members(of: work) { deleteOne(member) }
+    }
+
+    private func deleteOne(_ work: Artwork) {
         try? FileManager.default.removeItem(at: dir(work.id))
         noteDeleted(work.id)
         defer { sync() }

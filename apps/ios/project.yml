@@ -17,8 +17,13 @@ targets:
       - path: Hanmo
         excludes:
           - Samples/SampleWorks
+          - Decor
       # Kept as a folder, so each work keeps its own directory in the app.
       - path: Hanmo/Samples/SampleWorks
+        type: folder
+        buildPhase: resources
+      # The decoration pictures made by scripts/decor, looked up by name.
+      - path: Hanmo/Decor
         type: folder
         buildPhase: resources
     settings:

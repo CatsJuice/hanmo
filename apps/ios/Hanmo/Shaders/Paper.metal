@@ -392,7 +392,7 @@ struct CompU {
     float4 copy2;      // cos, sin of its turn, opacity (0 = none)
     float4 fineBounds, strokeBounds; // UV bounds that can sample nonzero detail
     float4 guideGrid;  // first cell's top left uv.xy, cell size uv.xy
-    float4 guideGap;   // gap between cells uv.xy
+    float4 guideGap;   // gap between cells uv.xy, decoration on (z), 斗方 diamond paper (w)
 };
 
 static float lineMask(float dist, float halfWidth) {
@@ -406,20 +406,35 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
                                texture2d<float> fineT [[texture(3)]],
                                texture2d<float> strokeT [[texture(4)]],
                                texture2d<float> copyT [[texture(5)]],
+                               texture2d<float> decorT [[texture(6)]],
                                sampler smp [[sampler(0)]],
                                sampler mipSmp [[sampler(1)]],
                                constant CompU &u [[buffer(0)]]) {
     float2 fp = in.pos.xy;
     float2 uv = (fp - u.rect.xy) / u.rect.zw;
 
-    if (any(uv < 0.0) || any(uv > 1.0)) {
-        if (u.misc.y < 0.5) return float4(0.0);
-        float lift = u.rect.w * 0.006 + 3.0;
-        float2 q = fp - float2(0.0, lift * 0.3);
-        float2 dd = max(max(u.rect.xy - q, q - (u.rect.xy + u.rect.zw)), float2(0.0));
+    // A 斗方: the paper is the square stood on its corner inside the sheet; round it is desk.
+    bool diamond = u.guideGap.w > 0.5;
+    float lift = u.rect.w * 0.006 + 3.0;
+    float2 q = fp - float2(0.0, lift * 0.3);
+    float cover = 1.0;
+    if (diamond) {
+        float2 c = abs(uv - 0.5);
+        cover = saturate((0.5 - c.x - c.y) * min(u.rect.z, u.rect.w) + 0.5);
+    }
+    if (any(uv < 0.0) || any(uv > 1.0) || cover <= 0.0) {
+        if (u.misc.y < 0.5 || u.misc.y > 1.5) return float4(0.0);
+        float away;
+        if (diamond) {
+            // How far outside the diamond's edge, in pixels.
+            float2 c = abs((q - u.rect.xy) / u.rect.zw - 0.5);
+            away = max(0.0, c.x + c.y - 0.5) * min(u.rect.z, u.rect.w) * 0.70710678;
+        } else {
+            float2 dd = max(max(u.rect.xy - q, q - (u.rect.xy + u.rect.zw)), float2(0.0));
+            away = length(dd);
+        }
         // Dies away completely within the margin around the sheet, so the shadow is never cut
         // off by the edge of the view (which shows as a faint box on a pale desk).
-        float away = length(dd);
         // Faint and wide: a sheet lying flat barely leaves the desk.
         float fade = 1.0 - smoothstep(0.0, 1.0, away / (lift * 2.3));
         float a = 0.09 * fade * fade * fade;
@@ -436,6 +451,14 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     if (!bare) {
         col *= 1.0 - u.tint.a * (0.045 * (pt.g - 0.5) + 0.028 * pt.b);
         col = mix(col, float3(0.93, 0.76, 0.38) * (0.85 + 0.3 * pt.g), pt.a * u.misc.x);
+    }
+
+    // The decoration (premultiplied) is printed on the paper, under everything else. It takes a
+    // little of the paper's grain, as ink printed on it would.
+    if (u.guideGap.z > 0.5 && !bare) {
+        float4 d = decorT.sample(mipSmp, uv);
+        float3 printed = d.rgb * (1.0 - u.tint.a * (0.05 * (pt.g - 0.5)));
+        col = col * (1.0 - d.a) + printed;
     }
 
     // The copybook (premultiplied) lies on the paper, under the guides and the ink.
@@ -535,7 +558,7 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
     if (bare) {
         // The least see-through cover that gives this colour over white (straight alpha).
         float a = 1.0 - min(col.r, min(col.g, col.b));
-        return float4(a > 1e-4 ? saturate((col - (1.0 - a)) / a) : float3(0.0), a);
+        return float4(a > 1e-4 ? saturate((col - (1.0 - a)) / a) : float3(0.0), a * cover);
     }
 
     // Shadow of the hovering brush tip.
@@ -547,5 +570,5 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
 
     // Soft light falling across the desk.
     col *= 0.97 + 0.05 * (1.0 - uv.y) - 0.02 * uv.x;
-    return float4(col, 1.0);
+    return float4(col, cover);
 }

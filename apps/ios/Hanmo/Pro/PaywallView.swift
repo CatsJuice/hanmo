@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What brought the user to the paywall, said at the top of it.
 enum PaywallReason: String, Identifiable {
-    case general, works, export, cloud
+    case general, works, export, cloud, decor
     var id: String { rawValue }
 
     var line: LocalizedStringKey {
@@ -11,6 +11,7 @@ enum PaywallReason: String, Identifiable {
         case .works: "免费版最多存放 \(ProStore.freeWorks) 件自己的作品"
         case .export: "导出书写回放视频是 Pro 功能"
         case .cloud: "iCloud 同步是 Pro 功能"
+        case .decor: "精致装饰素材是 Pro 功能"
         }
     }
 }

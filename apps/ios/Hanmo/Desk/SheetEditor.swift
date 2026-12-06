@@ -22,8 +22,10 @@ final class SheetPictures {
     }
 
     /// The sheet with its guides, `longSide` pixels along its longer side.
-    func picture(_ spec: SheetSpec, longSide: Int) -> UIImage? {
-        if cached, let kept = cache[spec] { return kept }
+    func picture(_ spec: SheetSpec, decor: Decor? = nil, diamond: Bool = false, longSide: Int) -> UIImage? {
+        // A sheet's own decoration unless another is given (a couplet's).
+        let decor = decor ?? spec.decor
+        if cached, decor == nil, !diamond, let kept = cache[spec] { return kept }
         if renderer == nil, let device = MTLCreateSystemDefaultDevice() { renderer = PaperRenderer(device: device) }
         guard let renderer, spec.widthCM > 0, spec.heightCM > 0 else { return nil }
         // The paper is simulated small and its detail drawn at the size asked for.
@@ -42,8 +44,14 @@ final class SheetPictures {
         }
         renderer.pxPerCM = Float(k)
         renderer.guide = spec.guide
+        renderer.setDecorImage(decor.flatMap {
+            DecorPainter.image($0, widthCM: spec.widthCM, heightCM: spec.heightCM,
+                               layout: spec.guide.layout(widthCM: spec.widthCM, heightCM: spec.heightCM), longSide: longSide,
+                               diamond: diamond)
+        })
+        renderer.diamond = diamond
         let image = renderer.image(maxSide: longSide)
-        if cached, let image { cache[spec] = image }
+        if cached, decor == nil, !diamond, let image { cache[spec] = image }
         return image
     }
 }
@@ -110,6 +118,8 @@ struct SheetEditor: View {
                 paperSection
                 sizeSection
                 guideSection
+                // A plain sheet is mostly for practice: its decoration is there, folded away.
+                DecorSection(decor: $spec.decor, paperID: spec.paperID, sample: spec, startsOpen: false)
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 24)
@@ -161,33 +171,7 @@ struct SheetEditor: View {
 
     private var paperSection: some View {
         EditorSection(title: "纸质", summary: spec.paper.localizedDetail) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(PaperKind.presets) { kind in
-                        let selected = kind.id == spec.paperID
-                        Button {
-                            spec.paperID = kind.id
-                        } label: {
-                            VStack(spacing: 5) {
-                                PaperSwatch(kind: kind)
-                                    .frame(width: 58, height: 44)
-                                    .overlay {
-                                        if selected {
-                                            RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentInk, lineWidth: 2).padding(-4)
-                                        }
-                                    }
-                                Text(kind.localizedName)
-                                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                                    .lineLimit(1)
-                            }
-                            .padding(.top, 4)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
+            PaperRow(paperID: $spec.paperID)
         }
     }
 
@@ -297,7 +281,7 @@ extension Color {
 
 extension SheetSpec {
     init(_ work: Artwork) {
-        self.init(paperID: work.paperID, widthCM: work.widthCM, heightCM: work.heightCM, guide: work.guide)
+        self.init(paperID: work.paperID, widthCM: work.widthCM, heightCM: work.heightCM, guide: work.guide, decor: work.decor)
     }
 }
 
@@ -418,22 +402,42 @@ private struct Measure: View {
 
 // MARK: - Parts
 
+/// One group of settings, under a heading that folds it away.
 private struct EditorSection<Content: View>: View {
     let title: LocalizedStringKey
     var summary: String = ""
     @ViewBuilder var content: Content
+    @State private var open: Bool
+
+    init(title: LocalizedStringKey, summary: String = "", startsOpen: Bool = true, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.summary = summary
+        self.content = content()
+        _open = State(initialValue: startsOpen)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.system(size: 14, weight: .semibold, design: .serif))
-                Spacer(minLength: 8)
-                Text(summary)
-                    .font(.system(size: 12.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title).font(.system(size: 14, weight: .semibold, design: .serif))
+                    Spacer(minLength: 8)
+                    Text(summary)
+                        .font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 0 : -90))
+                }
+                .contentShape(Rectangle())
             }
-            content
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? Text("已展开") : Text("已收起"))
+            if open { content }
         }
         .padding(.vertical, 14)
         .overlay(alignment: .bottom) { Divider() }
@@ -844,6 +848,517 @@ extension View {
             presentationSizing(.page)
         } else {
             presentationDetents([.large])
+        }
+    }
+}
+
+// MARK: - 对联
+
+/// Lays out a couplet: how many characters, how large, on what paper. The three sheets are
+/// shown hung round a door, as they will be.
+struct CoupletEditor: View {
+    @Binding var spec: CoupletSpec
+    /// On the desk the sheets are already written on: only the paper and guides can change.
+    var sizeFixed = false
+
+    var body: some View {
+        GeometryReader { geo in
+            if geo.size.width >= 700 {
+                HStack(spacing: 0) {
+                    CoupletPreview(spec: spec)
+                    Divider()
+                    inspector.frame(width: 384)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    CoupletPreview(spec: spec)
+                        .frame(height: min(380, max(240, geo.size.height * 0.42)))
+                    Divider()
+                    inspector
+                }
+            }
+        }
+    }
+
+    private var sizes: String {
+        if let side = spec.squareCM { return String(localized: "斗方 \(cm(side))×\(cm(side)) cm") }
+        let line = spec.sheet(.upper), banner = spec.sheet(.banner)
+        return String(localized: "联 \(cm(line.widthCM))×\(cm(line.heightCM)) · 横批 \(cm(banner.widthCM))×\(cm(banner.heightCM)) cm")
+    }
+
+    private var inspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if !sizeFixed { specSection }
+                EditorSection(title: "纸质", summary: PaperKind.find(spec.paperID).localizedDetail) {
+                    PaperRow(paperID: $spec.paperID)
+                }
+                decorSection
+                EditorSection(title: "字格辅助线") {
+                    FlowChips(items: GuideStyle.allCases) { style in
+                        EditorChip(title: LocalizedStringKey(style.name), selected: spec.style == style, icon: { GuideIcon(style: style) }) {
+                            spec.style = style
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var decorSection: some View {
+        DecorSection(decor: $spec.decor, paperID: spec.paperID, sample: spec.sheet(.upper), diamond: spec.single)
+    }
+
+    private var specSection: some View {
+        EditorSection(title: "对联规格", summary: sizes) {
+            // 0 stands for 单字, a 斗方.
+            FlowChips(items: [0, 5, 7, 9, 11]) { n in
+                if n == 0 {
+                    EditorChip(title: "单字", selected: spec.single) { if !spec.single { spec.squareCM = 50 } }
+                } else {
+                    EditorChip(title: "\(n) 言", selected: !spec.single && spec.chars == n) {
+                        spec.squareCM = nil
+                        spec.chars = n
+                    }
+                }
+            }
+            if let side = spec.squareCM {
+                // A 斗方 is laid as the paper comes: only its size is chosen.
+                FlowChips(items: CoupletSpec.squareSizes) { size in
+                    EditorChip(title: "\(cm(size)) cm", selected: side == size) { spec.squareCM = size }
+                }
+                Text("斗方斜放成菱形，字正写在中间。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ScrubField(label: "每联", value: Binding(get: { Double(spec.chars) }, set: { spec.chars = Int($0) }),
+                               range: Double(CoupletSpec.charsRange.lowerBound)...Double(CoupletSpec.charsRange.upperBound), step: 1, unit: "")
+                    ScrubField(label: "横批", value: Binding(get: { Double(spec.bannerChars) }, set: { spec.bannerChars = Int($0) }),
+                               range: Double(CoupletSpec.bannerRange.lowerBound)...Double(CoupletSpec.bannerRange.upperBound), step: 1, unit: "")
+                    ScrubField(label: "字格", value: $spec.cellCM, range: CoupletSpec.cellRange, step: 1, unit: "cm")
+                    ScrubField(label: "字距", value: $spec.gapCM, range: CoupletSpec.gapRange, step: 0.5, unit: "cm")
+                }
+                Picker("读向", selection: $spec.rightToLeft) {
+                    Text("右起（传统）").tag(true)
+                    Text("左起").tag(false)
+                }
+                .pickerStyle(.segmented)
+                Text(spec.rightToLeft ? "上联贴在门的右边，横批从右往左读。" : "上联贴在门的左边，横批从左往右读。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// 换纸 for a couplet, from the desk: paper and guides, for all three sheets at once.
+struct ChangeCoupletView: View {
+    let onDone: (CoupletSpec) -> Void
+    @EnvironmentObject private var pro: ProStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var spec: CoupletSpec
+    @State private var paywall = false
+
+    init(current: CoupletSpec, onDone: @escaping (CoupletSpec) -> Void) {
+        self.onDone = onDone
+        _spec = State(initialValue: current)
+    }
+
+    var body: some View {
+        NavigationStack {
+            CoupletEditor(spec: $spec, sizeFixed: true)
+                .navigationTitle("换纸")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            if spec.decor?.needsPro == true, !pro.isPro { paywall = true } else { onDone(spec) }
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+                .sheet(isPresented: $paywall) { PaywallView(reason: .decor) }
+        }
+    }
+}
+
+/// The paper swatches in a row.
+private struct PaperRow: View {
+    @Binding var paperID: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(PaperKind.presets) { kind in
+                    let selected = kind.id == paperID
+                    Button {
+                        paperID = kind.id
+                    } label: {
+                        VStack(spacing: 5) {
+                            PaperSwatch(kind: kind)
+                                .frame(width: 58, height: 44)
+                                .overlay {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentInk, lineWidth: 2).padding(-4)
+                                    }
+                                }
+                            Text(kind.localizedName)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .padding(.top, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+}
+
+extension SheetPictures {
+    /// One for 横批 and one for the two lines, which are the same blank sheet.
+    static let banner = SheetPictures()
+    static let line = SheetPictures()
+}
+
+/// The three blank sheets hung round a door on the desk.
+private struct CoupletPreview: View {
+    let spec: CoupletSpec
+    @Environment(\.displayScale) private var displayScale
+    @State private var banner: UIImage?
+    @State private var line: UIImage?
+
+    private struct Key: Equatable {
+        var spec: CoupletSpec
+        var side: Int
+    }
+
+    var body: some View {
+        if spec.single { doufang } else { hung }
+    }
+
+    /// A 斗方 alone, stood on its corner.
+    private var doufang: some View {
+        GeometryReader { geo in
+            let sheet = spec.sheet(.upper)
+            // The diamond's diagonal is the sheet's side times √2; it is shown that wide.
+            let box = max(40, min(geo.size.width, geo.size.height) - 2 * 56)
+            let side = min(1400, max(240, Int((box * displayScale / 160).rounded(.up)) * 160))
+            ZStack {
+                WoodSurface()
+                Group {
+                    if let image = line {
+                        Image(uiImage: image).resizable().interpolation(.high)
+                    } else {
+                        PaperOutline(diamond: true).fill(PaperKind.find(spec.paperID).tint.color)
+                    }
+                }
+                .frame(width: box, height: box)
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                Measure(text: String(localized: "斗方  \(cm(sheet.widthCM)) × \(cm(sheet.heightCM)) cm"))
+                    .fixedSize()
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2 + box / 2 + 18)
+            }
+            .clipped()
+            .task(id: Key(spec: spec, side: side)) {
+                line = SheetPictures.line.picture(sheet, decor: spec.decor, diamond: true, longSide: side)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("斗方预览")
+            .accessibilityValue(String(localized: "\(cm(sheet.widthCM)) × \(cm(sheet.heightCM)) cm"))
+        }
+    }
+
+    private var hung: some View {
+        GeometryReader { geo in
+            let hanging = CoupletHanging(spec)
+            let pad: CGFloat = 44
+            let scale = max(0.05, min((geo.size.width - 2 * pad) / hanging.size.width, (geo.size.height - 2 * pad) / hanging.size.height))
+            let origin = CGPoint(x: (geo.size.width - hanging.size.width * scale) / 2, y: (geo.size.height - hanging.size.height * scale) / 2)
+            let side = min(1400, max(240, Int((max(spec.sheet(.upper).heightCM, spec.sheet(.banner).widthCM) * scale * displayScale / 160).rounded(.up)) * 160))
+            ZStack(alignment: .topLeading) {
+                WoodSurface()
+                ForEach(hanging.places, id: \.role) { place in
+                    let r = CGRect(x: origin.x + place.rect.minX * scale, y: origin.y + place.rect.minY * scale,
+                                   width: place.rect.width * scale, height: place.rect.height * scale)
+                    Group {
+                        if let image = place.role == .banner ? banner : line {
+                            Image(uiImage: image).resizable().interpolation(.high)
+                        } else {
+                            Rectangle().fill(PaperKind.find(spec.paperID).tint.color)
+                        }
+                    }
+                    .frame(width: r.width, height: r.height)
+                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                    .position(x: r.midX, y: r.midY)
+                    let sheet = spec.sheet(place.role)
+                    // Under the two lines the sizes only fit where the doorway is wide.
+                    let roomy = place.role == .banner || hanging.door.width * scale > 230
+                    // The two lines' labels stand out from the doorway, each from its own sheet's inner edge.
+                    let onLeft = place.role != .banner && r.midX < origin.x + hanging.size.width * scale / 2
+                    Measure(text: roomy ? "\(place.role.localizedName)  \(cm(sheet.widthCM)) × \(cm(sheet.heightCM)) cm" : place.role.localizedName)
+                        .fixedSize()
+                        .frame(width: 0, alignment: place.role == .banner ? .center : onLeft ? .trailing : .leading)
+                        .position(x: place.role == .banner ? r.midX : onLeft ? r.maxX - 2 : r.minX + 2,
+                                  y: place.role == .banner ? r.minY - 16 : r.maxY + 16)
+                }
+            }
+            .clipped()
+            .task(id: Key(spec: spec, side: side)) {
+                banner = SheetPictures.banner.picture(spec.sheet(.banner), decor: spec.decor, longSide: side)
+                line = SheetPictures.line.picture(spec.sheet(.upper), decor: spec.decor, longSide: side)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("对联预览")
+            .accessibilityValue(sizes(spec))
+        }
+    }
+
+    private func sizes(_ spec: CoupletSpec) -> String {
+        let line = spec.sheet(.upper), banner = spec.sheet(.banner)
+        return String(localized: "联 \(cm(line.widthCM))×\(cm(line.heightCM)) · 横批 \(cm(banner.widthCM))×\(cm(banner.heightCM)) cm")
+    }
+}
+
+
+/// 装饰: a whole look in one tap, or a colour and a piece for each place, mixed freely.
+private struct DecorSection: View {
+    @Binding var decor: Decor?
+    let paperID: String
+    /// The sheet the looks are shown on.
+    let sample: SheetSpec
+    var diamond = false
+    var startsOpen = true
+
+    private var value: Decor { decor ?? Decor() }
+    private func set(_ change: (inout Decor) -> Void) {
+        var d = value
+        change(&d)
+        decor = d.isEmpty ? nil : d
+    }
+
+    private var summary: String {
+        guard let decor, !decor.isEmpty else { return String(localized: "无") }
+        if let style = DecorStyle.all.first(where: { $0.decor == decor }) { return style.localizedName }
+        return DecorSlot.allCases.compactMap { decor[$0].flatMap(DecorAsset.find)?.localizedName }.joined(separator: "、")
+    }
+
+    var body: some View {
+        EditorSection(title: "装饰", summary: summary, startsOpen: startsOpen) {
+            HStack(spacing: 6) {
+                ForEach(DecorTone.allCases) { tone in
+                    EditorChip(title: LocalizedStringKey(tone.name), selected: value.tone == tone, icon: {
+                        Circle().fill(Color(tone.color)).frame(width: 14, height: 14)
+                            .overlay(Circle().strokeBorder(.primary.opacity(0.2), lineWidth: 0.5))
+                    }) {
+                        set { $0.tone = tone }
+                    }
+                }
+            }
+            row("款式") {
+                DecorStyleTile(style: nil, sample: sample, diamond: diamond, paperID: paperID, selected: decor == nil) { decor = nil }
+                ForEach(DecorStyle.all) { style in
+                    DecorStyleTile(style: style, sample: sample, diamond: diamond, paperID: paperID,
+                                   selected: decor == style.decor) { decor = style.decor }
+                }
+            }
+            ForEach(DecorSlot.allCases) { slot in
+                row(LocalizedStringKey(slot.name)) {
+                    DecorTile(asset: nil, slot: slot, tone: value.tone, paperID: paperID,
+                              selected: value[slot] == nil) { set { $0[slot] = nil } }
+                    // A 斗方 has no ends to dress, only a foot for the year's mark.
+                    ForEach(DecorAsset.for(slot).filter { !diamond || slot != .ends || $0.mark }) { asset in
+                        DecorTile(asset: asset, slot: slot, tone: value.tone, paperID: paperID,
+                                  selected: value[slot] == asset.id) { set { $0[slot] = asset.id } }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row<Tiles: View>(_ title: LocalizedStringKey, @ViewBuilder tiles: () -> Tiles) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .bottom, spacing: 8) { tiles() }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+/// A whole look, shown on the sheet it would go on; nil for none.
+private struct DecorStyleTile: View {
+    let style: DecorStyle?
+    let sample: SheetSpec
+    var diamond = false
+    let paperID: String
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: UIImage?
+
+    /// The sheet shown: a long line cut down to three characters, so the look can be seen.
+    private var shown: SheetSpec {
+        var spec = sample
+        let g = spec.guide
+        if spec.heightCM > spec.widthCM * 2.6, g.rows > 3 {
+            spec.heightCM = spec.heightCM * (3 / Double(g.rows)) + spec.widthCM * 0.3
+            spec.guide.rows = 3
+        } else if spec.widthCM > spec.heightCM * 2.6, g.cols > 3 {
+            spec.widthCM = spec.widthCM * (3 / Double(g.cols)) + spec.heightCM * 0.3
+            spec.guide.cols = 3
+        }
+        return spec
+    }
+
+    private var tileSize: CGSize {
+        let s = shown
+        let k = min(110 / s.heightCM, 90 / s.widthCM)
+        return CGSize(width: s.widthCM * k, height: s.heightCM * k)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                ZStack {
+                    PaperKind.find(paperID).tint.color
+                    if style == nil {
+                        Image(systemName: "nosign").font(.system(size: 18)).foregroundStyle(.secondary)
+                    } else if let image {
+                        Image(uiImage: image).resizable().interpolation(.high)
+                    }
+                }
+                .frame(width: tileSize.width, height: tileSize.height)
+                .clipShape(PaperOutline(diamond: diamond))
+                .frame(height: 110)
+                .overlay(alignment: .topTrailing) {
+                    if style?.pro == true {
+                        Text(verbatim: "Pro")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 3).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentInk))
+                            .foregroundStyle(.white)
+                            .padding(2)
+                    }
+                }
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentInk, lineWidth: 2)
+                            .frame(width: tileSize.width + 6, height: tileSize.height + 6)
+                    }
+                }
+                Text(style?.localizedName ?? String(localized: "无"))
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .frame(width: 96)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .task(id: TileKey(style: style?.id, spec: shown, diamond: diamond)) {
+            guard let style else { image = nil; return }
+            let s = shown
+            image = DecorPainter.image(style.decor, widthCM: s.widthCM, heightCM: s.heightCM,
+                                       layout: s.guide.layout(widthCM: s.widthCM, heightCM: s.heightCM),
+                                       longSide: Int(110 * displayScale), diamond: diamond)
+        }
+    }
+
+    private struct TileKey: Equatable {
+        var style: String?
+        var spec: SheetSpec
+        var diamond: Bool
+    }
+}
+
+/// A sheet's outline in a picker: a rounded rectangle, or a 斗方 stood on its corner.
+struct PaperOutline: Shape {
+    var diamond = false
+    func path(in rect: CGRect) -> Path {
+        guard diamond else { return RoundedRectangle(cornerRadius: 6).path(in: rect) }
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct DecorTile: View {
+    let asset: DecorAsset?
+    let slot: DecorSlot
+    let tone: DecorTone
+    let paperID: String
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: UIImage?
+
+    private struct Key: Equatable {
+        var id: String?
+        var tone: DecorTone
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                ZStack {
+                    PaperKind.find(paperID).tint.color
+                    if asset == nil {
+                        Image(systemName: "nosign").font(.system(size: 18)).foregroundStyle(.secondary)
+                    } else if let image {
+                        Image(uiImage: image).resizable().interpolation(.high)
+                    }
+                }
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topTrailing) {
+                    if asset?.pro == true {
+                        Text(verbatim: "Pro")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 4).padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.accentInk))
+                            .foregroundStyle(.white)
+                            .padding(3)
+                    }
+                }
+                .overlay {
+                    if selected { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.accentInk, lineWidth: 2).padding(-3) }
+                }
+                Text(asset?.localizedName ?? String(localized: "无"))
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .frame(width: 70)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .task(id: Key(id: asset?.id, tone: tone)) {
+            guard let asset else { image = nil; return }
+            var decor = Decor(tone: tone)
+            decor[slot] = asset.id
+            // A small square sheet with one cell in the middle: 字底 fill it, the rest show at
+            // a size that reads.
+            let cm = slot == .cell ? 12.0 : slot == .ground ? 18.0 : 9.0
+            let guide = GuideConfig(style: .none, rows: 1, cols: 1, margin: 0.08, fit: .square, autoRows: false)
+            image = DecorPainter.image(decor, widthCM: cm, heightCM: cm, layout: guide.layout(widthCM: cm, heightCM: cm),
+                                       longSide: Int(64 * displayScale))
         }
     }
 }

@@ -280,6 +280,8 @@ struct SheetSpec: Codable, Hashable {
     var widthCM: Double = 46
     var heightCM: Double = 34
     var guide = GuideConfig(style: .mi, rows: 4, cols: 6, fit: .square, autoRows: true)
+    /// 装饰 printed on the paper, under the ink.
+    var decor: Decor?
 
     static let sizeRange = 10.0...300.0
 
@@ -417,9 +419,146 @@ struct Artwork: Identifiable, Codable, Hashable {
     var copybook: Copybook?
     /// 特效：雪 falls on the sheet. It shows in the work's thumbnail too.
     var snow: SnowEffect?
+    /// 对联: this sheet is one of three that make one work.
+    var couplet: CoupletPart?
+    /// 装饰 of a sheet on its own; a couplet's is its spec's, the same on all its sheets.
+    var decor: Decor?
 
     var paper: PaperKind { PaperKind.find(paperID) }
+    /// The decoration printed on this sheet.
+    var printedDecor: Decor? { couplet.map { $0.spec.decor } ?? decor }
     var stamp: Date { changedAt ?? updatedAt }
+}
+
+// MARK: - 对联
+
+/// Which of a couplet's three sheets.
+enum CoupletRole: String, Codable, CaseIterable, Identifiable {
+    /// 横批, across the top.
+    case banner
+    /// 上联.
+    case upper
+    /// 下联.
+    case lower
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .banner: "横批"
+        case .upper: "上联"
+        case .lower: "下联"
+        }
+    }
+    var localizedName: String { localized(name) }
+    /// The order they are written in and listed: 上联, 下联, 横批.
+    var order: Int {
+        switch self {
+        case .upper: 0
+        case .lower: 1
+        case .banner: 2
+        }
+    }
+}
+
+/// How a couplet is made: how many characters, how large, and on what paper. Each sheet is laid
+/// from it with one guide cell per character.
+struct CoupletSpec: Codable, Hashable {
+    /// Characters in each of 上联 and 下联.
+    var chars = 7
+    /// Characters in 横批.
+    var bannerChars = 4
+    /// The side of one character's cell.
+    var cellCM = 22.0
+    /// Between two characters.
+    var gapCM = 2.0
+    /// 横批 read from the right, with 上联 hung on the right (the old way); otherwise from the left,
+    /// with 上联 on the left.
+    var rightToLeft = true
+    var paperID = "sajin"
+    /// The guide drawn in each cell.
+    var style: GuideStyle = .none
+    /// 底纹、字底、边框、角花, printed on all three sheets.
+    var decor: Decor? = .couplet
+    /// 斗方: one character (a 福) on a square of this side stood on its corner, instead of the
+    /// three sheets. Its size is all there is to choose.
+    var squareCM: Double?
+
+    var single: Bool { squareCM != nil }
+    static let squareSizes: [Double] = [33, 40, 50, 60, 70]
+
+    static let charsRange = 3...15
+    static let bannerRange = 2...8
+    static let cellRange = 6.0...40.0
+    static let gapRange = 0.0...10.0
+
+    /// Paper beside the characters, across a sheet.
+    var sideCM: Double { cellCM * 0.22 }
+    /// Paper above the first character and below the last.
+    var endCM: Double { cellCM * 0.45 }
+
+    /// The roles there are sheets for: a 斗方 has only one, kept as 上联.
+    var roles: [CoupletRole] { single ? [.upper] : [.banner, .upper, .lower] }
+
+    /// The sheet for one of the three.
+    func sheet(_ role: CoupletRole) -> SheetSpec {
+        if let side = squareCM {
+            // The character upright in the middle of the diamond, in the square that fits inside it.
+            let guide = GuideConfig(style: style, rows: 1, cols: 1, margin: 0.27, fit: .square, autoRows: false)
+            return SheetSpec(paperID: paperID, widthCM: side, heightCM: side, guide: guide)
+        }
+        let n = role == .banner ? bannerChars : chars
+        let long = Double(n) * cellCM + Double(n - 1) * gapCM + 2 * endCM
+        let short = cellCM + 2 * sideCM
+        let w = role == .banner ? long : short, h = role == .banner ? short : long
+        // Square cells, centred: the margin sets the space either side, and the ends take the rest.
+        let guide = GuideConfig(style: style, rows: role == .banner ? 1 : n, cols: role == .banner ? n : 1,
+                                margin: sideCM / short, fit: .square, autoRows: false, gap: gapCM)
+        return SheetSpec(paperID: paperID, widthCM: (w * 10).rounded() / 10, heightCM: (h * 10).rounded() / 10, guide: guide)
+    }
+}
+
+/// One sheet of a couplet, as the work holding it knows it.
+struct CoupletPart: Codable, Hashable {
+    /// The same for all three sheets.
+    var setID: UUID
+    var role: CoupletRole
+    var spec: CoupletSpec
+}
+
+/// Where a couplet's three sheets hang, in centimetres: 横批 across the top over the door, and
+/// the two lines either side of it.
+struct CoupletHanging {
+    struct Place {
+        var role: CoupletRole
+        var rect: CGRect
+    }
+    var size: CGSize
+    var places: [Place]
+    /// The door between the two lines.
+    var door: CGRect
+
+    init(banner: CGSize, line: CGSize, rightToLeft: Bool) {
+        // The banner spans the doorway from the outer edge of one line to that of the other. A
+        // banner too short for that leaves the lines a narrow doorway, with the banner centred.
+        let doorWidth = max(banner.width - 2 * line.width, line.width * 0.6)
+        let width = max(2 * line.width + doorWidth, banner.width)
+        let top = banner.height + line.width * 0.15
+        let left = (width - 2 * line.width - doorWidth) / 2
+        let leftRole: CoupletRole = rightToLeft ? .lower : .upper
+        let rightRole: CoupletRole = rightToLeft ? .upper : .lower
+        size = CGSize(width: width, height: top + line.height)
+        door = CGRect(x: left + line.width, y: top, width: doorWidth, height: line.height)
+        places = [
+            Place(role: .banner, rect: CGRect(x: (width - banner.width) / 2, y: 0, width: banner.width, height: banner.height)),
+            Place(role: leftRole, rect: CGRect(x: left, y: top, width: line.width, height: line.height)),
+            Place(role: rightRole, rect: CGRect(x: left + line.width + doorWidth, y: top, width: line.width, height: line.height)),
+        ]
+    }
+
+    init(_ spec: CoupletSpec) {
+        let b = spec.sheet(.banner), l = spec.sheet(.upper)
+        self.init(banner: CGSize(width: b.widthCM, height: b.heightCM), line: CGSize(width: l.widthCM, height: l.heightCM),
+                  rightToLeft: spec.rightToLeft)
+    }
 }
 
 /// A folder of works on the gallery's top level.
@@ -436,6 +575,12 @@ struct WorkFolder: Identifiable, Codable, Hashable {
 /// Simulation resolution for a sheet of the given physical size.
 func simulationSize(widthCM: Double, heightCM: Double) -> (width: Int, height: Int, pxPerCM: Double) {
     let maxPixels = 4_200_000.0
-    let ppc = min(40, (maxPixels / (widthCM * heightCM)).squareRoot())
+    // A long, narrow sheet also keeps each side within what a texture may be.
+    #if targetEnvironment(simulator)
+    let maxSide = 8000.0
+    #else
+    let maxSide = 16000.0
+    #endif
+    let ppc = min(40, (maxPixels / (widthCM * heightCM)).squareRoot(), maxSide / max(widthCM, heightCM))
     return (Int((widthCM * ppc).rounded()), Int((heightCM * ppc).rounded()), ppc)
 }
