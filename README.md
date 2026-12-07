@@ -101,7 +101,7 @@ pnpm dev
 
 打开 http://localhost:5178 。网址加 `?demo` 直接打开书桌并写示范笔画。`pnpm build` 输出静态文件到 `apps/web/dist`，可部署到任意静态托管。
 
-线上地址：https://hanmo.oooo.so/ （官网），网页版在 [/app](https://hanmo.oooo.so/app/)。官网有简体中文、繁体中文、英文、日文、韩文、法文、德文、西班牙文八种语言，页面由 `apps/site/pages.mjs` 的模板和 `apps/site/locales/` 的文案经 `pnpm build:site` 生成；首页 iPad 里先放一张作品集的图，页面空闲后换成真正的网页版。官网、`/privacy`、`/support` 推送到 `main` 后由 GitHub Actions 执行 `pnpm build:pages`，把它们和网页版拼进 `_site/` 部署到 GitHub Pages。
+线上地址：https://hanmo.oooo.so/ （官网），网页版在 [/app](https://hanmo.oooo.so/app/)。官网有简体中文、繁体中文、英文、日文、韩文、法文、德文、西班牙文八种语言，页面由 `apps/site/pages.mjs` 的模板和 `apps/site/locales/` 的文案经 `pnpm build:site` 生成；首页 iPad 里先放一张作品集的图，页面空闲后换成真正的网页版。官网、`/privacy`、`/support` 推送到 `main` 后由 GitHub Actions 执行 `pnpm build:pages`，把它们和网页版拼进 `_site/`，再用 `wrangler deploy` 部署到 Cloudflare（配置见 `wrangler.jsonc`，需要仓库 secrets `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`）。本地也可以 `pnpm cf:deploy`。
 
 ![Web 版](docs/web-desk.webp)
 

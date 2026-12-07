@@ -38,7 +38,7 @@ export default {
       '<b>Version web :</b> vos œuvres sont stockées dans le stockage local de votre navigateur (IndexedDB et localStorage) et ne sont jamais transmises. Effacer les données du navigateur les supprime.',
     ],
     hostingTitle: 'Hébergement',
-    hosting: 'Ce site et la version web sont hébergés sur GitHub Pages. GitHub peut enregistrer l’adresse IP des visiteurs à des fins de sécurité et d’exploitation ; voir la <a href="{github}">Déclaration de confidentialité de GitHub</a>. Le site mémorise la langue choisie dans le localStorage de votre navigateur ; ce réglage n’est jamais transmis.',
+    hosting: 'Ce site et la version web sont hébergés sur Cloudflare. Cloudflare peut enregistrer l’adresse IP des visiteurs à des fins de sécurité et d’exploitation ; voir la <a href="{host}">Politique de confidentialité de Cloudflare</a>. Le site mémorise la langue choisie dans le localStorage de votre navigateur ; ce réglage n’est jamais transmis.',
     childrenTitle: 'Enfants',
     children: 'L’app ne collecte aucune donnée personnelle, y compris auprès des enfants de moins de 13 ans.',
     changesTitle: 'Modifications et contact',

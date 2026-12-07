@@ -38,7 +38,7 @@ export default {
       '<b>网页版：</b>作品保存在你浏览器的本地存储（IndexedDB 与 localStorage）中，不会上传。清除浏览器数据会一并删除这些作品。',
     ],
     hostingTitle: '网站托管',
-    hosting: '本网站与网页版托管在 GitHub Pages 上。GitHub 可能出于安全和运维目的记录访问者的 IP 地址等访问日志，详见 <a href="{github}">GitHub 隐私声明</a>。网站会在你的浏览器里记住你选择的语言（localStorage），这项设置不会上传。',
+    hosting: '本网站与网页版托管在 Cloudflare 上。Cloudflare 可能出于安全和运维目的记录访问者的 IP 地址等访问日志，详见 <a href="{host}">Cloudflare 隐私政策</a>。网站会在你的浏览器里记住你选择的语言（localStorage），这项设置不会上传。',
     childrenTitle: '儿童',
     children: '本应用不收集任何人的个人信息，包括 13 岁以下的儿童。',
     changesTitle: '政策变更与联系',

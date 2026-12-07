@@ -38,7 +38,7 @@ export default {
       '<b>Versión web:</b> las obras se guardan en el almacenamiento local del navegador (IndexedDB y localStorage) y nunca se suben. Al borrar los datos del navegador, se eliminan.',
     ],
     hostingTitle: 'Alojamiento',
-    hosting: 'Este sitio y la versión web están alojados en GitHub Pages. GitHub puede registrar las direcciones IP de los visitantes por motivos de seguridad y operación; consulta la <a href="{github}">Declaración de privacidad de GitHub</a>. El sitio recuerda el idioma que eliges en el localStorage de tu navegador; este ajuste nunca se sube.',
+    hosting: 'Este sitio y la versión web están alojados en Cloudflare. Cloudflare puede registrar las direcciones IP de los visitantes por motivos de seguridad y operación; consulta la <a href="{host}">Política de privacidad de Cloudflare</a>. El sitio recuerda el idioma que eliges en el localStorage de tu navegador; este ajuste nunca se sube.',
     childrenTitle: 'Menores',
     children: 'La app no recopila datos personales de nadie, incluidos los menores de 13 años.',
     changesTitle: 'Cambios y contacto',

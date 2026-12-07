@@ -1,0 +1,14 @@
+// The website and the web version, served from Cloudflare as static assets.
+// `pnpm build:pages` assembles _site/: the website at / and the web version at /app/.
+{
+  "name": "hanmo",
+  "compatibility_date": "2026-12-07",
+  "assets": {
+    "directory": "./_site",
+    // /en and /en/ both serve en/index.html.
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [{ "pattern": "hanmo.oooo.so", "custom_domain": true }],
+  "workers_dev": true
+}

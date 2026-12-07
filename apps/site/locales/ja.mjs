@@ -38,7 +38,7 @@ export default {
       '<b>Web 版：</b>作品はブラウザのローカルストレージ（IndexedDB と localStorage）に保存され、アップロードされることはありません。ブラウザのデータを消去すると作品も削除されます。',
     ],
     hostingTitle: 'ホスティング',
-    hosting: '本サイトと Web 版は GitHub Pages でホストされています。GitHub はセキュリティおよび運用のために訪問者の IP アドレスなどのアクセスログを記録することがあります。詳しくは <a href="{github}">GitHub プライバシーステートメント</a>をご覧ください。また、本サイトは選択した言語をブラウザの localStorage に記憶しますが、この設定が送信されることはありません。',
+    hosting: '本サイトと Web 版は Cloudflare でホストされています。Cloudflare はセキュリティおよび運用のために訪問者の IP アドレスなどのアクセスログを記録することがあります。詳しくは <a href="{host}">Cloudflare プライバシーポリシー</a>をご覧ください。また、本サイトは選択した言語をブラウザの localStorage に記憶しますが、この設定が送信されることはありません。',
     childrenTitle: '子どものプライバシー',
     children: '本アプリは 13 歳未満の子どもを含め、誰の個人情報も収集しません。',
     changesTitle: '改定とお問い合わせ',
