@@ -101,7 +101,7 @@ fragment float4 snow_cap_frag(SnowFS in [[stage_in]],
 // `SnowLayer.Speck`.
 struct Speck {
     float4 a;   // sheet x, y, radius (sheet pixels), opacity
-    float4 b;   // softness, seed, 0, 0
+    float4 b;   // softness, seed, defocus, 0
 };
 
 struct SpeckV {
@@ -110,6 +110,7 @@ struct SpeckV {
     float alpha [[flat]];
     float soft [[flat]];
     float seed [[flat]];
+    float defocus [[flat]];
 };
 
 vertex SpeckV snow_speck_vert(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -127,15 +128,25 @@ vertex SpeckV snow_speck_vert(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.alpha = s.a.w * u.view.z;
     o.soft = s.b.x;
     o.seed = s.b.y;
+    o.defocus = s.b.z;
     return o;
 }
 
 fragment float4 snow_speck_frag(SpeckV in [[stage_in]]) {
-    // Not quite round.
-    float ang = atan2(in.q.y, in.q.x);
-    float len = length(in.q) * (1.0 + 0.12 * sin(ang * 3.0 + in.seed * 6.283) * (1.0 - in.soft));
+    float2 q = in.q;
+    float len = length(q);
+    if (len >= 1.0) discard_fragment();
+    // Not quite round, while it is sharp enough to tell.
+    if (in.soft < 0.9) len *= 1.0 + 0.12 * sin(atan2(q.y, q.x) * 3.0 + in.seed * 6.283) * (1.0 - in.soft);
     float a = (1.0 - smoothstep(1.0 - in.soft, 1.0, len)) * in.alpha;
     // Shaded underneath, so that it shows against white paper too.
-    float3 col = mix(float3(1.0), float3(0.76, 0.83, 0.94), saturate(in.q.y * 0.55 + in.q.x * 0.25 + 0.2));
+    float3 col = mix(float3(1.0), float3(0.76, 0.83, 0.94), saturate(q.y * 0.55 + q.x * 0.25 + 0.2));
+    if (in.defocus > 0.0) {
+        // Out of focus, close to the lens: no edge and no shading left, only a soft haze of
+        // light that thins out from the middle.
+        float haze = (exp(-4.0 * len * len) - 0.0183) / 0.9817;
+        a = mix(a, haze * in.alpha, in.defocus);
+        col = mix(col, float3(0.97, 0.98, 1.0), in.defocus);
+    }
     return float4(col * a, a);
 }

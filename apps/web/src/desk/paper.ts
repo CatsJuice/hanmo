@@ -980,6 +980,12 @@ export class PaperScene implements Drawable {
         y0: (box.y0 - sr.y * d) * ky,
         x1: (box.x1 - sr.x * d) * kx,
         y1: (box.y1 - sr.y * d) * ky,
+      }, {
+        // The whole view, for the flakes out of focus: they belong to the lens, not the sheet.
+        x0: (a.x - sr.x) * d * kx,
+        y0: (a.y - sr.y) * d * ky,
+        x1: (a.x + a.w - sr.x) * d * kx,
+        y1: (a.y + a.h - sr.y) * d * ky,
       });
       this.lastActivity = t;
       // Snow that settled, slid or was knocked off: the sheet's picture changes there.
