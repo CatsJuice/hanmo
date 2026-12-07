@@ -38,7 +38,7 @@ export default {
       '<b>웹 버전:</b> 작품은 브라우저의 로컬 저장소(IndexedDB 및 localStorage)에 저장되며 업로드되지 않습니다. 브라우저 데이터를 지우면 작품도 함께 삭제됩니다.',
     ],
     hostingTitle: '호스팅',
-    hosting: '이 웹사이트와 웹 버전은 GitHub Pages에서 호스팅됩니다. GitHub는 보안 및 운영 목적으로 방문자의 IP 주소 등 접속 기록을 남길 수 있습니다. 자세한 내용은 <a href="{github}">GitHub 개인정보 보호정책</a>을 참고하세요. 웹사이트는 선택한 언어를 브라우저의 localStorage에 기억하며, 이 설정은 업로드되지 않습니다.',
+    hosting: '이 웹사이트와 웹 버전은 Cloudflare에서 호스팅됩니다. Cloudflare는 보안 및 운영 목적으로 방문자의 IP 주소 등 접속 기록을 남길 수 있습니다. 자세한 내용은 <a href="{host}">Cloudflare 개인정보 처리방침</a>을 참고하세요. 웹사이트는 선택한 언어를 브라우저의 localStorage에 기억하며, 이 설정은 업로드되지 않습니다.',
     childrenTitle: '아동',
     children: '앱은 13세 미만 아동을 포함하여 누구의 개인정보도 수집하지 않습니다.',
     changesTitle: '변경 및 문의',

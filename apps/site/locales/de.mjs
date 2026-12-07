@@ -38,7 +38,7 @@ export default {
       '<b>Webversion:</b> Werke werden im lokalen Speicher Ihres Browsers (IndexedDB und localStorage) abgelegt und nie hochgeladen. Wenn Sie die Browserdaten löschen, werden sie mitgelöscht.',
     ],
     hostingTitle: 'Hosting',
-    hosting: 'Diese Website und die Webversion werden auf GitHub Pages gehostet. GitHub kann IP-Adressen von Besuchern zu Sicherheits- und Betriebszwecken protokollieren; siehe die <a href="{github}">Datenschutzerklärung von GitHub</a>. Die Website merkt sich die gewählte Sprache im localStorage Ihres Browsers; diese Einstellung wird nie übertragen.',
+    hosting: 'Diese Website und die Webversion werden bei Cloudflare gehostet. Cloudflare kann IP-Adressen von Besuchern zu Sicherheits- und Betriebszwecken protokollieren; siehe die <a href="{host}">Datenschutzrichtlinie von Cloudflare</a>. Die Website merkt sich die gewählte Sprache im localStorage Ihres Browsers; diese Einstellung wird nie übertragen.',
     childrenTitle: 'Kinder',
     children: 'Die App erhebt von niemandem personenbezogene Daten, auch nicht von Kindern unter 13 Jahren.',
     changesTitle: 'Änderungen und Kontakt',

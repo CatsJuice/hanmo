@@ -38,7 +38,7 @@ export default {
       '<b>網頁版：</b>作品儲存在瀏覽器的本機儲存空間（IndexedDB 與 localStorage）中，不會上傳。清除瀏覽器資料會一併刪除這些作品。',
     ],
     hostingTitle: '網站託管',
-    hosting: '本網站與網頁版託管於 GitHub Pages。GitHub 可能基於安全與維運目的記錄訪客的 IP 位址等存取紀錄，詳見 <a href="{github}">GitHub 隱私權聲明</a>。網站會在你的瀏覽器中記住你選擇的語言（localStorage），這項設定不會上傳。',
+    hosting: '本網站與網頁版託管於 Cloudflare。Cloudflare 可能基於安全與維運目的記錄訪客的 IP 位址等存取紀錄，詳見 <a href="{host}">Cloudflare 隱私權政策</a>。網站會在你的瀏覽器中記住你選擇的語言（localStorage），這項設定不會上傳。',
     childrenTitle: '兒童',
     children: '本 App 不蒐集任何人的個人資料，包括 13 歲以下的兒童。',
     changesTitle: '政策變更與聯絡方式',

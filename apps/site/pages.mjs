@@ -3,7 +3,7 @@
 
 export const ORIGIN = 'https://hanmo.oooo.so';
 const GITHUB = 'https://github.com/CatsJuice/hanmo';
-const GITHUB_PRIVACY = 'https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement';
+const HOST_PRIVACY = 'https://www.cloudflare.com/privacypolicy/';
 
 export const PAGES = [
   { id: 'home', path: '', render: home },
@@ -188,7 +188,7 @@ function liveApp(src, title) {
 function privacy(ctx) {
   const { t } = ctx;
   const p = t.privacyPage;
-  const fill = (s) => s.replace('{github}', GITHUB_PRIVACY).replace('{support}', ctx.href('support'));
+  const fill = (s) => s.replace('{host}', HOST_PRIVACY).replace('{support}', ctx.href('support'));
   const list = (items) => `    <ul>\n${items.map((li) => `      <li>${li}</li>`).join('\n')}\n    </ul>`;
   return `${head(ctx, { title: `${t.privacy} — ${t.siteName}` })}
 <body>

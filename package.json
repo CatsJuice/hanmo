@@ -10,7 +10,8 @@
     "test": "pnpm -r test",
     "ios:generate": "cd apps/ios && xcodegen generate",
     "build:site": "node scripts/build-site.mjs",
-    "build:pages":"pnpm build && node scripts/build-pages.mjs"
+    "build:pages": "pnpm build && node scripts/build-pages.mjs",
+    "cf:deploy": "pnpm build:pages && npx wrangler deploy"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

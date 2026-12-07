@@ -1,8 +1,8 @@
-// Assemble the GitHub Pages site in _site/:
+// Assemble the site in _site/, served from Cloudflare (see wrangler.jsonc):
 //   /            the website in every language (see scripts/build-site.mjs)
 //   /app/        the web version (apps/web/dist)
 // Run `pnpm build` first so apps/web/dist exists.
-import { cpSync, existsSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildSite } from './build-site.mjs';
 
@@ -17,5 +17,4 @@ if (!existsSync(`${app}/index.html`)) {
 
 buildSite(out);
 cpSync(app, `${out}/app`, { recursive: true });
-writeFileSync(`${out}/.nojekyll`, '');
 console.log('Site assembled in _site/');
