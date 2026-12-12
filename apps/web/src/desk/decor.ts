@@ -1,6 +1,8 @@
 // Port of DecorPainter in apps/ios/Hanmo/Models/Decor.swift: draws a sheet's 装饰 (底纹、字底、
 // 边框、角花、天头地脚) on a clear ground, for the renderer to print between paper and ink. The site
 // only shows it on the works that come with it; the pictures they use are in public/decor.
+import { host } from '../host';
+import { add, LCG_A, LCG_C, mul, or, shr, toNumber, u64, type U64 } from '../u64';
 import { guideLayout, type Decor, type DecorTone, type GuideConfig } from '@hanmo/core';
 
 type RGB = [number, number, number];
@@ -50,10 +52,7 @@ const masks = new Map<string, Promise<ImageBitmap | null>>();
 function mask(file: string): Promise<ImageBitmap | null> {
   let kept = masks.get(file);
   if (!kept) {
-    kept = fetch(new URL(`decor/${file}.png`, document.baseURI))
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((b) => (b ? createImageBitmap(b) : null))
-      .catch(() => null);
+    kept = host.asset.bitmap(`decor/${file}.png`).catch(() => null);
     masks.set(file, kept);
   }
   return kept;
@@ -209,13 +208,13 @@ function drawGround(ctx: Ctx, asset: Asset, image: HTMLCanvasElement | null, rec
 
 /** The same numbers for the same seed, as on iOS (a 64-bit LCG). */
 class Seeded {
-  private seed: bigint;
+  private seed: U64;
   constructor(seed: number) {
-    this.seed = BigInt.asUintN(64, BigInt(Math.max(0, Math.trunc(seed))) | 1n);
+    this.seed = or(u64(Math.max(0, Math.trunc(seed))), u64(1));
   }
   unit() {
-    this.seed = BigInt.asUintN(64, this.seed * 6364136223846793005n + 1442695040888963407n);
-    return Number(this.seed >> 11n) / 2 ** 53;
+    this.seed = add(mul(this.seed, LCG_A), LCG_C);
+    return toNumber(shr(this.seed, 11)) / 2 ** 53;
   }
 }
 

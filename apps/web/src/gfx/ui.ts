@@ -2,6 +2,7 @@
 // (drawing operations) and where they listen (regions), from their state. Pointer events go to
 // the topmost region under the pointer, which keeps them until the pointer lifts.
 import type { GlassStyle, RectStyle, SpriteStyle } from '@hanmo/render';
+import { host } from '../host';
 import type { Compositor, Drawable, Op, Rect } from './compositor';
 import type { Sprite, TextStyle } from './sprites';
 
@@ -480,7 +481,7 @@ export class UI {
             const r = this.find(c.region);
             if (!c.moved && r?.onDragStart?.(this.pev(e, c))) {
               c.dragging = true;
-              navigator.vibrate?.(10);
+              host.haptic();
             }
             this.onInvalidate();
           }, 380);

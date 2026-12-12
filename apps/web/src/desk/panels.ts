@@ -13,6 +13,7 @@ import {
 } from '@hanmo/core';
 import type { UI } from '../gfx/ui';
 import { alpha, button, chipRows, note, panelInk, rowChoice, sectionTitle, SERIF, slider, toggle, type Look } from '../gfx/widgets';
+import { host } from '../host';
 import { setDeskMaterial, type Desk } from '../prefs';
 import type { DeskSession } from '../session';
 import { drawBrushHead } from './brushHead';
@@ -373,8 +374,8 @@ export function eraserPanel(ui: UI, key: string, session: DeskSession, hasGuides
 
 // MARK: Sharing
 
-const readFlag = (k: string) => localStorage.getItem(`hanmo.${k}`) === 'true';
-const writeFlag = (k: string, v: boolean) => localStorage.setItem(`hanmo.${k}`, String(v));
+const readFlag = (k: string) => host.kv.get(`hanmo.${k}`) === 'true';
+const writeFlag = (k: string, v: boolean) => host.kv.set(`hanmo.${k}`, String(v));
 
 export interface ShareSource {
   hasGuides: boolean;

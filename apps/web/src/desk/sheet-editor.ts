@@ -21,6 +21,7 @@ import type { Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
 import { alpha, button, dialog, menuItem, panelInk, popover, SANS, scroller, SERIF, textField, type C, type Look } from '../gfx/widgets';
 import type { Desk } from '../prefs';
+import { add, LCG_A, LCG_C, mul, shr, toNumber, u64 } from '../u64';
 import { previewPictures, sheetSig, thumbnailPictures } from './sheet-pictures';
 import { deletePreset, renamePreset, savePreset, userPresets } from './sheet-presets';
 
@@ -799,10 +800,10 @@ function swatch(ui: UI, paperID: string) {
     if (p.flecks > 0) {
       ctx.save();
       ctx.clip();
-      let seed = 7n;
+      let seed = u64(7);
       const next = () => {
-        seed = (seed * 6364136223846793005n + 1442695040888963407n) & 0xffffffffffffffffn;
-        return Number(seed >> 33n) / 2147483647;
+        seed = add(mul(seed, LCG_A), LCG_C);
+        return toNumber(shr(seed, 33)) / 2147483647;
       };
       ctx.fillStyle = 'rgba(242, 204, 102, 0.85)';
       for (let i = 0; i < 40; i++) {

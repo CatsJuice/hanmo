@@ -4,6 +4,8 @@ import { BrushState, findPaper, type Artwork, type InkRecording } from '@hanmo/c
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
 import { alpha, deskText, glassButton, SANS, SERIF } from '../gfx/widgets';
+import { host } from '../host';
+import { freeSpan, topEdge } from '../insets';
 import { currentDesk } from '../prefs';
 import { PaperScene } from './paper';
 
@@ -38,7 +40,10 @@ export class PlaybackScreen {
   }
 
   private area(w: number, h: number): Rect {
-    return { x: 0, y: 64, w, h: h - 64 - 84 };
+    // Under the title, over the controls, and inside what the host keeps of the edges.
+    const ins = host.insets();
+    const top = topEdge(12) + 52;
+    return { x: ins.left, y: top, w: w - ins.left - ins.right, h: h - top - 84 - ins.bottom };
   }
 
   get active() {
@@ -101,16 +106,19 @@ export class PlaybackScreen {
     }
 
     // Header: close, the title, and putting the zoom back.
-    glassButton(ui, 'pb.close', { x: 12, y: 12, icon: 'close', look, label: '关闭回放', onClick: () => this.hooks.close() });
-    deskText(ui, 'pb.title', this.artwork.title || '未命名', SERIF(18, 600), 72, 23, look, { maxWidth: W - 160 });
-    if (p.zoomed) glassButton(ui, 'pb.zoom', { x: W - 56, y: 12, icon: 'shrink', look, label: '还原缩放', onClick: () => p.resetZoom() });
+    const top = topEdge(12);
+    const ins = host.insets();
+    const [left, right] = freeSpan(top, 44, 12 + ins.left, W - 12 - ins.right);
+    glassButton(ui, 'pb.close', { x: left, y: top, icon: 'close', look, label: '关闭回放', onClick: () => this.hooks.close() });
+    deskText(ui, 'pb.title', this.artwork.title || '未命名', SERIF(18, 600), left + 60, top + 11, look, { maxWidth: right - left - 136 });
+    if (p.zoomed) glassButton(ui, 'pb.zoom', { x: right - 44, y: top, icon: 'shrink', look, label: '还原缩放', onClick: () => p.resetZoom() });
 
     // Controls along the bottom, in a glass capsule.
     const playing = p.isPlaying;
     const barW = Math.max(80, Math.min(260, W - 320));
     const cw = 14 + 36 + 8 + 40 + 14 + barW + 14 + 86 + 8 + 44 + 14;
     const ch = 56;
-    const cx = W / 2 - cw / 2, cy = H - 24 - ch;
+    const cx = W / 2 - cw / 2, cy = H - 24 - ins.bottom - ch;
     ui.glass('pb.controls', { x: cx, y: cy, w: cw, h: ch }, ch / 2, 'regular', look.night);
     const ink: [number, number, number, number] = look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82];
     const mid = cy + ch / 2;
