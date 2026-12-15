@@ -43,12 +43,12 @@
   },
   "en": {
     "hero": [
-      "A desk with real ink",
+      "A desk with lifelike ink",
       "Lay the paper, load the brush, write and rinse: brush calligraphy on screen"
     ],
     "desk": [
       "The brush follows your hand",
-      "Pressure sets the width, a tilted pencil lays the brush on its side, and the hairs trail through each turn"
+      "Pressure sets the width, tilting lays the brush on its side, and the hairs trail through each turn"
     ],
     "ink": [
       "Ink bleeds, then dries",
@@ -174,7 +174,7 @@
     ],
     "desk": [
       "붓끝이 손을 따라와요",
-      "필압으로 굵기를, Pencil을 눕혀 측봉을. 꺾이는 곳에선 붓털이 뒤따라와요"
+      "필압으로 굵기를, 펜을 눕혀 측봉을. 꺾이는 곳에선 붓털이 뒤따라와요"
     ],
     "ink": [
       "번지고, 마르는 먹",
@@ -258,7 +258,7 @@
     ],
     "desk": [
       "Le pinceau suit la main",
-      "La pression règle l’épaisseur, le Pencil incliné couche le pinceau, les poils suivent"
+      "La pression règle l’épaisseur, le stylet incliné couche le pinceau, les poils suivent"
     ],
     "ink": [
       "L’encre diffuse et sèche",
@@ -289,7 +289,7 @@
       "Parcourez vos œuvres sur l’écran extérieur"
     ],
     "duoOpen": [
-      "Ouvert, un vrai bureau",
+      "Ouvert, un grand bureau",
       "Sur iPhone Duo, la pierre à encre et les pinceaux se rangent à côté de la feuille"
     ]
   },
@@ -300,7 +300,7 @@
     ],
     "desk": [
       "El pincel sigue tu mano",
-      "La presión marca el grosor, inclinar el Pencil tumba el pincel y las cerdas te siguen"
+      "La presión marca el grosor, inclinar el lápiz tumba el pincel y las cerdas te siguen"
     ],
     "ink": [
       "La tinta se corre y seca",
@@ -342,7 +342,7 @@
     ],
     "desk": [
       "Il pennello ti segue",
-      "La pressione dà lo spessore, il Pencil inclinato corica il pennello, i peli seguono"
+      "La pressione dà lo spessore, la penna inclinata corica il pennello, i peli seguono"
     ],
     "ink": [
       "L’inchiostro si spande",
@@ -379,12 +379,12 @@
   },
   "nl": {
     "hero": [
-      "Echte inkt op je bureau",
+      "Levensechte inkt op je bureau",
       "Papier neerleggen, penseel vullen, schrijven en spoelen: kalligrafie op je scherm"
     ],
     "desk": [
       "Penseel volgt je hand",
-      "Druk bepaalt de dikte, een gekantelde Pencil legt het penseel plat, de haren slepen mee"
+      "Druk bepaalt de dikte, een gekantelde pen legt het penseel plat, de haren slepen mee"
     ],
     "ink": [
       "Inkt vloeit en droogt",
@@ -421,12 +421,12 @@
   },
   "pl": {
     "hero": [
-      "Prawdziwy tusz na biurku",
+      "Realistyczny tusz na biurku",
       "Rozłóż papier, nabierz tuszu, pisz i płucz pędzel: kaligrafia na ekranie"
     ],
     "desk": [
       "Pędzel idzie za ręką",
-      "Nacisk daje grubość, pochylony Pencil kładzie pędzel, a włosie wlecze się w zakrętach"
+      "Nacisk daje grubość, pochylony rysik kładzie pędzel, a włosie wlecze się w zakrętach"
     ],
     "ink": [
       "Tusz płynie i schnie",
@@ -468,7 +468,7 @@
     ],
     "desk": [
       "O pincel segue sua mão",
-      "A pressão define a espessura, o Pencil inclinado deita o pincel e as cerdas acompanham"
+      "A pressão define a espessura, a caneta inclinada deita o pincel e as cerdas acompanham"
     ],
     "ink": [
       "A tinta espalha e seca",
@@ -505,12 +505,12 @@
   },
   "ru": {
     "hero": [
-      "Стол с настоящей тушью",
+      "Стол с реалистичной тушью",
       "Положите бумагу, наберите тушь, пишите и промывайте кисть — каллиграфия на экране"
     ],
     "desk": [
       "Кисть идёт за рукой",
-      "Нажим задаёт толщину, наклон Pencil кладёт кисть набок, ворс тянется на поворотах"
+      "Нажим задаёт толщину, наклон стилуса кладёт кисть набок, ворс тянется на поворотах"
     ],
     "ink": [
       "Тушь течёт и сохнет",
@@ -547,12 +547,12 @@
   },
   "uk": {
     "hero": [
-      "Стіл зі справжньою тушшю",
+      "Стіл з реалістичною тушшю",
       "Покладіть папір, наберіть туш, пишіть і промивайте пензель — каліграфія на екрані"
     ],
     "desk": [
       "Пензель іде за рукою",
-      "Натиск задає товщину, нахил Pencil кладе пензель набік, ворс тягнеться на поворотах"
+      "Натиск задає товщину, нахил стилуса кладе пензель набік, ворс тягнеться на поворотах"
     ],
     "ink": [
       "Туш розтікається й сохне",
@@ -589,12 +589,12 @@
   },
   "tr": {
     "hero": [
-      "Gerçek mürekkepli masa",
+      "Gerçekçi mürekkepli masa",
       "Kâğıdı ser, fırçayı doldur, yaz ve çalkala: ekranda fırçayla hat"
     ],
     "desk": [
       "Fırça elini izler",
-      "Baskı kalınlığı belirler, eğik Pencil fırçayı yatırır, kıllar dönüşlerde arkadan gelir"
+      "Baskı kalınlığı belirler, eğik kalem fırçayı yatırır, kıllar dönüşlerde arkadan gelir"
     ],
     "ink": [
       "Mürekkep yayılır, kurur",
@@ -631,12 +631,12 @@
   },
   "th": {
     "hero": [
-      "โต๊ะเขียนที่มีหมึกจริง",
+      "โต๊ะเขียนที่หมึกเหมือนจริง",
       "ปูกระดาษ จุ่มหมึก ลงพู่กัน แล้วล้าง คัดอักษรพู่กันบนหน้าจอ"
     ],
     "desk": [
       "พู่กันไปตามมือ",
-      "แรงกดกำหนดความหนา เอียง Pencil ได้เส้นข้างพู่กัน ขนพู่กันลากตามตรงหัวเลี้ยว"
+      "แรงกดกำหนดความหนา เอียงปากกา ได้เส้นข้างพู่กัน ขนพู่กันลากตามตรงหัวเลี้ยว"
     ],
     "ink": [
       "หมึกซึม แล้วก็แห้ง",
@@ -673,12 +673,12 @@
   },
   "vi": {
     "hero": [
-      "Bàn viết có mực thật",
+      "Bàn viết có mực như thật",
       "Trải giấy, chấm mực, hạ bút, rửa bút: viết thư pháp ngay trên màn hình"
     ],
     "desk": [
       "Ngòi bút theo tay",
-      "Lực nhấn quyết định độ đậm, nghiêng Pencil để viết nét ngả, lông bút kéo theo khi ngoặt"
+      "Lực nhấn quyết định độ đậm, nghiêng bút để viết nét ngả, lông bút kéo theo khi ngoặt"
     ],
     "ink": [
       "Mực loang, rồi khô",
@@ -715,12 +715,12 @@
   },
   "id": {
     "hero": [
-      "Meja dengan tinta asli",
+      "Meja dengan tinta serasa nyata",
       "Bentangkan kertas, celup kuas, tulis, lalu bilas: kaligrafi kuas di layar"
     ],
     "desk": [
       "Kuas mengikuti tangan",
-      "Tekanan mengatur tebal, Pencil dimiringkan merebahkan kuas, bulu kuas ikut di tikungan"
+      "Tekanan mengatur tebal, pena dimiringkan merebahkan kuas, bulu kuas ikut di tikungan"
     ],
     "ink": [
       "Merembes, lalu mengering",
@@ -757,12 +757,12 @@
   },
   "hi": {
     "hero": [
-      "असली स्याही वाली मेज़",
+      "असली-सी स्याही वाली मेज़",
       "कागज़ बिछाएँ, ब्रश डुबोएँ, लिखें और धोएँ: स्क्रीन पर ब्रश कैलिग्राफ़ी"
     ],
     "desk": [
       "ब्रश हाथ के साथ चले",
-      "दबाव से मोटाई, Pencil झुकाने पर ब्रश का किनारा, और मोड़ों पर बाल पीछे खिंचते हैं"
+      "दबाव से मोटाई, पेन झुकाने पर ब्रश का किनारा, और मोड़ों पर बाल पीछे खिंचते हैं"
     ],
     "ink": [
       "स्याही फैले, फिर सूखे",
