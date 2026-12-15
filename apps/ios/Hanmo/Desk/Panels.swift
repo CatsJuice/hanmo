@@ -386,7 +386,7 @@ struct BrushPanel: View {
                     Circle().fill(.primary).frame(width: 15, height: 15)
                 }
             }
-            Text("用力下压笔画变粗；放倒 Pencil 可出侧锋；行笔快、墨少时出飞白。")
+            Text("用力下压笔画变粗；放倒笔杆可出侧锋；行笔快、墨少时出飞白。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

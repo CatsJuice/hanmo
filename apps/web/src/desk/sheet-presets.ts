@@ -1,4 +1,5 @@
 // 常用纸样 the visitor keeps, in this browser.
+import { host } from '../host';
 import { type SheetPreset, type SheetSpec } from '@hanmo/core';
 
 const KEY = 'hanmo.sheetPresets';
@@ -7,7 +8,7 @@ let presets: SheetPreset[] | null = null;
 export function userPresets(): SheetPreset[] {
   if (!presets) {
     try {
-      const v = JSON.parse(localStorage.getItem(KEY) ?? '[]');
+      const v = JSON.parse(host.kv.get(KEY) ?? '[]');
       presets = Array.isArray(v) ? v.filter((p) => p && typeof p.id === 'string' && p.spec) : [];
     } catch {
       presets = [];
@@ -19,7 +20,7 @@ export function userPresets(): SheetPreset[] {
 function keep(next: SheetPreset[]) {
   presets = next;
   try {
-    localStorage.setItem(KEY, JSON.stringify(next));
+    host.kv.set(KEY, JSON.stringify(next));
   } catch {
     // Full or blocked: kept for this visit only.
   }

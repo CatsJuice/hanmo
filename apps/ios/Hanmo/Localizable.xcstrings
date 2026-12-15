@@ -20510,115 +20510,115 @@
         }
       }
     },
-    "用力下压笔画变粗；放倒 Pencil 可出侧锋；行笔快、墨少时出飞白。" : {
+    "用力下压笔画变粗；放倒笔杆可出侧锋；行笔快、墨少时出飞白。" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fester Druck macht die Striche breiter; ein geneigter Pencil ergibt Seitenstriche; schnelle Striche mit wenig Tusche ergeben Trockenspuren (Feibai)."
+            "value" : "Fester Druck macht die Striche breiter; ein geneigter Stift ergibt Seitenstriche; schnelle Striche mit wenig Tusche ergeben Trockenspuren (Feibai)."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Press harder for thicker strokes; tilt the Pencil for side-of-brush strokes; move fast with little ink for dry-brush streaks."
+            "value" : "Press harder for thicker strokes; tilt the pen for side-of-brush strokes; move fast with little ink for dry-brush streaks."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Presiona más para engrosar el trazo; inclina el Pencil para trazar con el lateral del pincel; un trazo rápido con poca tinta deja vetas secas (feibai)."
+            "value" : "Presiona más para engrosar el trazo; inclina el lápiz para trazar con el lateral del pincel; un trazo rápido con poca tinta deja vetas secas (feibai)."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Appuyez plus fort pour épaissir le trait ; inclinez le Pencil pour tracer avec le flanc du pinceau ; un geste rapide avec peu d’encre donne du blanc volant (feibai)."
+            "value" : "Appuyez plus fort pour épaissir le trait ; inclinez le stylet pour tracer avec le flanc du pinceau ; un geste rapide avec peu d’encre donne du blanc volant (feibai)."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ज़ोर से दबाने पर स्ट्रोक मोटा होता है; Pencil को झुकाने पर ब्रश के किनारे से स्ट्रोक बनते हैं; तेज़ चलाने और कम स्याही होने पर सूखे ब्रश की धारियाँ बनती हैं।"
+            "value" : "ज़ोर से दबाने पर स्ट्रोक मोटा होता है; पेन को झुकाने पर ब्रश के किनारे से स्ट्रोक बनते हैं; तेज़ चलाने और कम स्याही होने पर सूखे ब्रश की धारियाँ बनती हैं।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tekan lebih kuat untuk goresan lebih tebal; rebahkan Pencil untuk goresan sisi kuas; goresan cepat dengan sedikit tinta menghasilkan efek kuas kering."
+            "value" : "Tekan lebih kuat untuk goresan lebih tebal; rebahkan pena untuk goresan sisi kuas; goresan cepat dengan sedikit tinta menghasilkan efek kuas kering."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Premi di più per ingrossare il tratto; inclina Pencil per tracciare con il fianco del pennello; un tratto veloce con poco inchiostro lascia striature asciutte (feibai)."
+            "value" : "Premi di più per ingrossare il tratto; inclina la penna per tracciare con il fianco del pennello; un tratto veloce con poco inchiostro lascia striature asciutte (feibai)."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "強く押すと線が太くなります。Pencilを寝かせると側筆に、速く運んで墨が少ないとかすれが出ます。"
+            "value" : "強く押すと線が太くなります。ペンを寝かせると側筆に、速く運んで墨が少ないとかすれが出ます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "세게 누르면 획이 굵어지고, Pencil을 눕히면 측봉을 쓸 수 있으며, 빠르게 긋거나 먹이 적으면 비백이 나옵니다."
+            "value" : "세게 누르면 획이 굵어지고, 펜을 눕히면 측봉을 쓸 수 있으며, 빠르게 긋거나 먹이 적으면 비백이 나옵니다."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Harder drukken maakt de streken dikker; een schuin gehouden Pencil geeft zijstreken; snelle streken met weinig inkt geven droge sporen (feibai)."
+            "value" : "Harder drukken maakt de streken dikker; een schuin gehouden pen geeft zijstreken; snelle streken met weinig inkt geven droge sporen (feibai)."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mocniejszy nacisk pogrubia kreski; pochylony Pencil daje pociągnięcia bokiem pędzla; szybkie ruchy przy małej ilości tuszu dają suche smugi (feibai)."
+            "value" : "Mocniejszy nacisk pogrubia kreski; pochylony rysik daje pociągnięcia bokiem pędzla; szybkie ruchy przy małej ilości tuszu dają suche smugi (feibai)."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pressione mais para engrossar o traço; incline o Pencil para traços com a lateral do pincel; com movimento rápido e pouca tinta surge o traço seco (feibai)."
+            "value" : "Pressione mais para engrossar o traço; incline a caneta para traços com a lateral do pincel; com movimento rápido e pouca tinta surge o traço seco (feibai)."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Нажимайте сильнее, чтобы штрих стал толще; наклоните Pencil, чтобы писать боком кисти; при быстром движении и малом запасе туши получается сухой штрих (фэйбай)."
+            "value" : "Нажимайте сильнее, чтобы штрих стал толще; наклоните стилус, чтобы писать боком кисти; при быстром движении и малом запасе туши получается сухой штрих (фэйбай)."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "กดแรงเส้นจะหนาขึ้น เอียง Pencil เพื่อเขียนด้วยด้านข้างพู่กัน ลากเร็วหรือหมึกน้อยจะได้เส้นแห้งแตกลาย (เฟยไป๋)"
+            "value" : "กดแรงเส้นจะหนาขึ้น เอียงปากกาเพื่อเขียนด้วยด้านข้างพู่กัน ลากเร็วหรือหมึกน้อยจะได้เส้นแห้งแตกลาย (เฟยไป๋)"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bastırdıkça çizgi kalınlaşır; Pencil’ı yatırınca fırçanın yanıyla yazılır; hızlı ve az mürekkeple yazınca kuru fırça izleri oluşur."
+            "value" : "Bastırdıkça çizgi kalınlaşır; kalemi yatırınca fırçanın yanıyla yazılır; hızlı ve az mürekkeple yazınca kuru fırça izleri oluşur."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Натискайте сильніше, щоб штрих став товщим; нахиліть Pencil, щоб писати боком пензля; за швидкого руху й малого запасу туші виходить сухий штрих (фейбай)."
+            "value" : "Натискайте сильніше, щоб штрих став товщим; нахиліть стилус, щоб писати боком пензля; за швидкого руху й малого запасу туші виходить сухий штрих (фейбай)."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nhấn mạnh để nét dày hơn; nghiêng Pencil để viết bằng cạnh ngòi (trắc phong); đưa bút nhanh hoặc ít mực sẽ tạo nét khô (phi bạch)."
+            "value" : "Nhấn mạnh để nét dày hơn; nghiêng bút để viết bằng cạnh ngòi (trắc phong); đưa bút nhanh hoặc ít mực sẽ tạo nét khô (phi bạch)."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用力下壓筆畫變粗；放倒 Pencil 可出側鋒；行筆快、墨少時出飛白。"
+            "value" : "用力下壓筆畫變粗；放倒筆桿可出側鋒；行筆快、墨少時出飛白。"
           }
         }
       }

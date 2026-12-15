@@ -1,12 +1,13 @@
 // Port of BrushHead in apps/ios/Hanmo/Desk/DeskObjects.swift: the head of a brush lying on its
 // side, tip to the left; the handle runs off the right edge.
 import type { BrushKind, RGB } from '@hanmo/core';
+import { add, mod, mul, shr, u64, xor } from '../u64';
 
 function hash01(i: number, salt: number) {
-  let x = BigInt.asUintN(64, BigInt(i) * 374_761_393n + BigInt(salt) * 668_265_263n);
-  x = BigInt.asUintN(64, (x ^ (x >> 13n)) * 1_274_126_177n);
-  x ^= x >> 16n;
-  return Number(x % 10_000n) / 10_000;
+  let x = add(mul(u64(i), u64(374_761_393)), mul(u64(salt), u64(668_265_263)));
+  x = mul(xor(x, shr(x, 13)), u64(1_274_126_177));
+  x = xor(x, shr(x, 16));
+  return mod(x, 10_000) / 10_000;
 }
 
 const shaded = (c: RGB, k: number, a = 1) =>

@@ -11,6 +11,8 @@ import { store } from '../store';
 import { BRUSH_LEAN, BrushCursor } from './brushCursor';
 import { brushMetrics } from './brushHead';
 import { rubberMetrics } from './rubber';
+import { host } from '../host';
+import { freeSpan, topEdge } from '../insets';
 import { PaperScene } from './paper';
 import { playPaperSwap, reducedMotion } from './paperSwap';
 import { brushPanel, brushSprite, copybookPanel, deskPanel, eraserPanel, inkPanel, penPanel, pickImage, rubberSprite, sharePanel, type Content } from './panels';
@@ -39,17 +41,27 @@ function brushRest(scale: number) {
 }
 
 export function deskLayout(w: number, h: number): DeskLayout {
+  // Inside what the host keeps of the window's edges.
+  const ins = host.insets();
   const landscape = w >= h;
-  const bowl = landscape ? Math.min(176, h * 0.165) : Math.min(170, w * 0.17);
-  const scale = h > 950 || w > 1300 ? 1.3 : 1.1;
+  // What is left of the width, which is what the dock along the bottom has to fit in.
+  const room = w - ins.left - ins.right;
+  const bowl = landscape ? Math.min(176, h * 0.165) : Math.min(170, room * 0.17);
+  // Brushes at the size the window has room for: larger on a large one, smaller on a phone.
+  const scale = landscape ? (h > 950 || w > 1300 ? 1.3 : 1.1) : h > 950 && room >= 700 ? 1.3 : Math.min(1.1, Math.max(0.85, room / 430));
   if (landscape) {
     const dw = bowl + 52;
-    return { landscape, bowl, scale, dock: { x: w - 12 - dw, y: 12, w: dw, h: h - 24 }, area: { x: 0, y: 0, w: w - dw - 12, h } };
+    const x = w - ins.right - 12 - dw;
+    // Down the side, and so under a button of the host's that is in that corner.
+    let y = topEdge(12);
+    for (const b of ins.blocks) if (b.x + b.w > x && b.x < x + dw && b.y < h / 2) y = Math.max(y, b.y + b.h + 8);
+    return { landscape, bowl, scale, dock: { x, y, w: dw, h: h - ins.bottom - 12 - y }, area: { x: ins.left, y: ins.top, w: x - ins.left, h: h - ins.top - ins.bottom } };
   }
   // Along the bottom the dock is as tall as its tallest piece: the brush rest can stand taller
   // than a small bowl.
   const dh = Math.max(bowl + 64, brushRest(scale).height + 28);
-  return { landscape, bowl, scale, dock: { x: 12, y: h - 12 - dh, w: w - 24, h: dh }, area: { x: 0, y: 0, w, h: h - dh - 12 } };
+  const y = h - ins.bottom - 12 - dh;
+  return { landscape, bowl, scale, dock: { x: 12 + ins.left, y, w: w - 24 - ins.left - ins.right, h: dh }, area: { x: ins.left, y: ins.top, w: w - ins.left - ins.right, h: y - ins.top } };
 }
 
 const now = () => performance.now() / 1000;
@@ -461,21 +473,7 @@ export class DeskScreen {
   private async deliver(blob: Blob) {
     this.panel = null;
     this.hooks.invalidate();
-    const name = `${this.artwork.title || '翰墨'}.png`;
-    const file = new File([blob], name, { type: 'image/png' });
-    if (navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: this.artwork.title });
-        return;
-      } catch {
-        /* fall through to a download */
-      }
-    }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    await host.deliver(blob, `${this.artwork.title || '翰墨'}.png`, this.artwork.title);
   }
 
   private async replay() {
@@ -633,33 +631,49 @@ export class DeskScreen {
     return PaperScene.restingRect(L.area, this.artwork.widthCM, this.artwork.heightCM);
   }
 
+  /** Where the header's buttons end, down from the top of the window. */
+  private headerBottom = 56;
+
   private buildHeader(ui: UI, L: DeskLayout, desk: Desk) {
     const look = desk.look;
-    const y = 12;
-    let x = L.area.x + 12;
+    const y = topEdge(12);
+    const ins = host.insets();
+    const edgeL = Math.max(L.area.x, ins.left) + 12, edgeR = Math.min(L.area.x + L.area.w, ui.width - ins.right) - 12;
+    // Beside a button of the host's that is on the row, not under it.
+    let [x, right] = freeSpan(y, 44, edgeL, edgeR);
     // Behind the row, so the gaps between the buttons keep a plain arrow rather than flicking to
     // the brush over the sheet beneath. A mouse press there does nothing; a pen still writes.
-    const right = L.area.x + L.area.w - 12;
     const zoomed = this.paper.zoomed;
     const sample = store.isSample(this.artwork);
-    const buttonsEnd = x + (HEADER_BUTTONS + (sample ? 1 : 0)) * 52;
+    const count = HEADER_BUTTONS + (sample ? 1 : 0);
+    // Where the row does not fit (a phone held upright), the buttons go in two rows and the
+    // title is left to the library.
+    const rows = right - x >= count * 52 - 8 ? 1 : 2;
+    if (rows > 1) [x, right] = freeSpan(y, 96, edgeL, edgeR);
+    const perRow = Math.ceil(count / rows);
+    const pitch = rows === 1 ? 52 : Math.min(52, (right - x + 8) / perRow);
+    const first = x;
+    const buttonsEnd = x + count * 52;
+    let placed = 0;
+    this.headerBottom = y + rows * 52 - 8;
     const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - buttonsEnd - 6));
     ui.region({
       id: 'h.strip',
       x: L.area.x,
       y: 0,
-      w: (zoomed ? right : buttonsEnd + 6 + tw) - L.area.x,
-      h: y + 44 + 8,
+      w: (zoomed || rows > 1 ? right : buttonsEnd + 6 + tw) - L.area.x,
+      h: y + rows * 52,
       cursor: 'default',
       onDown: (p) => p.e.pointerType === 'mouse',
     });
     const btn = (key: string, icon: string, label: string, onClick: (() => void) | undefined, opts: { disabled?: boolean; panel?: Panel } = {}) => {
-      const bx = x;
+      const bx = first + (placed % perRow) * pitch, by = y + Math.floor(placed / perRow) * 52;
+      placed++;
       resetTip(ui, key);
-      if (opts.panel) this.panelFrom.set(opts.panel, { key, icon, rect: { x: bx, y, w: 44, h: 44 } });
+      if (opts.panel) this.panelFrom.set(opts.panel, { key, icon, rect: { x: bx, y: by, w: 44, h: 44 } });
       glassButton(ui, key, {
         x: bx,
-        y,
+        y: by,
         icon,
         look,
         label,
@@ -667,7 +681,7 @@ export class DeskScreen {
         disabled: opts.disabled,
         active: !!opts.panel && this.panel === opts.panel,
         onClick: () => {
-          this.anchor = { x: bx, y, w: 44, h: 44 };
+          this.anchor = { x: bx, y: by, w: 44, h: 44 };
           if (opts.panel) {
             // The share panel makes a fresh preview each time it opens.
             if (opts.panel === 'share' && this.panel !== 'share') ui.forget('sharepanel');
@@ -687,7 +701,7 @@ export class DeskScreen {
     btn('h.copy', 'copybook', '字帖：铺一张图片照着写', undefined, { panel: 'copybook' });
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
-    textField(ui, 'title', {
+    if (rows === 1) textField(ui, 'title', {
       x: x + 6,
       y,
       w: tw,
@@ -708,7 +722,7 @@ export class DeskScreen {
     // Frosted and tinted, so the ink on the sheet behind does not fight the bowls and brushes.
     ui.glass('dock', d, 30, 'clear', look.night, { blur: 12, tint: look.night ? [0.13, 0.13, 0.14, 0.5] : [0.97, 0.965, 0.95, 0.5] });
     ui.pushClip(d);
-    const bowl = L.bowl;
+    let bowl = L.bowl;
     const placeBowl = (b: BowlDrawable, key: string, x: number, y: number) => {
       b.rect = { x, y, w: bowl, h: bowl };
       b.stone.locate = (e) => [(e.clientX - x) / bowl, (e.clientY - y) / bowl];
@@ -747,11 +761,13 @@ export class DeskScreen {
     };
     const rim = (key: string, bx: number, by: number, icon: string, label: string, onClick: () => void, panel?: Panel) => {
       resetTip(ui, key);
-      if (panel) this.panelFrom.set(panel, { key, icon, rect: { x: bx + bowl - 32, y: by + bowl - 32, w: 36, h: 36 } });
+      // Smaller on a small bowl, so that most of the bowl is still there to dip in.
+      const rs = bowl < 64 ? 28 : 36, ro = bowl - rs + 4;
+      if (panel) this.panelFrom.set(panel, { key, icon, rect: { x: bx + ro, y: by + ro, w: rs, h: rs } });
       glassButton(ui, key, {
-        x: bx + bowl - 32,
-        y: by + bowl - 32,
-        size: 36,
+        x: bx + ro,
+        y: by + ro,
+        size: rs,
         icon,
         look,
         label,
@@ -759,7 +775,7 @@ export class DeskScreen {
         active: !!panel && this.panel === panel,
         onClick: () => {
           if (panel) {
-            this.anchor = { x: bx + bowl - 32, y: by + bowl - 32, w: 36, h: 36 };
+            this.anchor = { x: bx + ro, y: by + ro, w: rs, h: rs };
             this.panel = this.panel === panel ? null : panel;
           } else onClick();
         },
@@ -793,29 +809,58 @@ export class DeskScreen {
       rim('rim.water', bx, waterY, 'refresh', '换一盂清水', () => this.session.changeWater());
     } else {
       const cy = d.y + d.h / 2;
-      let x = d.x + pad;
-      const by = cy - bowl / 2;
-      placeBowl(this.ink, 'bowl.ink', x, by);
-      const inkX = x;
-      x += bowl + 16;
-      placeBowl(this.water, 'bowl.water', x, by);
-      const waterX = x;
-      x += bowl + 16;
-      const cornerH = bowl + 30;
-      const stackH = cornerH - 52, stackW = stackH / Math.SQRT2;
-      const cornerW = Math.max(stackW + 32, 70);
-      // Standing up beside the bowls, so the brushes get the width.
-      const gaugeW = 24;
-      this.gaugeColumn(ui, x, by, gaugeW, bowl, look, s);
-      x += gaugeW + 16;
-      // The brushes lie against the right end as they do in landscape, their handles running off
-      // the dock's edge; the paper sits between the gauge and their tips.
-      this.brushes(ui, d.x + d.w - pad + 28, cy - brushesH / 2, true, L, look, s, metrics, itemH, brushGap, slide);
       const longest = Math.max(...metrics.map((m) => m.length + m.ferrule + 26 * L.scale)) + slide + 19 + 34;
       const tips = d.x + d.w + 14 - longest;
-      this.paperCorner(ui, Math.max(x + cornerW / 2, (x + tips) / 2), cy - cornerH / 2, cornerH, stackW, stackH, false, look);
-      rim('rim.ink', inkX, by, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
-      rim('rim.water', waterX, by, 'refresh', '换一盂清水', () => this.session.changeWater());
+      // The brushes lie against the right end as they do in landscape, their handles running off
+      // the dock's edge.
+      this.brushes(ui, d.x + d.w - pad + 28, cy - brushesH / 2, true, L, look, s, metrics, itemH, brushGap, slide);
+      const gaugeW = 24;
+      if (pad + 2 * (bowl + 16) + gaugeW + 16 + 70 + 8 > tips - d.x) {
+        // No room for the bowls, the gauge and the paper in a row before the brushes (a phone held
+        // upright): they go one over the other in what is left beside them, the bowls side by side.
+        const x = d.x + pad, colW = Math.max(96, tips - 8 - x);
+        // The paper without its size written under it: the height goes to the bowls, which are
+        // what a finger has to find.
+        const cornerMin = 44 + 26;
+        bowl = Math.max(44, Math.min((colW - 12) / 2, d.h - 2 * pad - 32 - cornerMin, 120));
+        let stackW = Math.min(colW - 44, bowl * 1.25), stackH = stackW / Math.SQRT2;
+        const stackRoom = d.h - 2 * pad - bowl - 32 - 26;
+        if (stackH > stackRoom) {
+          stackH = Math.max(28, stackRoom);
+          stackW = stackH * Math.SQRT2;
+        }
+        const bowlsW = 2 * bowl + 12;
+        const bx = x + (colW - bowlsW) / 2;
+        let y = d.y + Math.max(pad, (d.h - (bowl + 32 + stackH + 26)) / 2);
+        placeBowl(this.ink, 'bowl.ink', bx, y);
+        placeBowl(this.water, 'bowl.water', bx + bowl + 12, y);
+        const by = y;
+        y += bowl + 10;
+        this.gauge(ui, x, y, colW, look, s);
+        y += 22;
+        this.paperCorner(ui, x + colW / 2, y, colW, stackW, stackH, true, look, false);
+        rim('rim.ink', bx, by, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
+        rim('rim.water', bx + bowl + 12, by, 'refresh', '换一盂清水', () => this.session.changeWater());
+      } else {
+        let x = d.x + pad;
+        const by = cy - bowl / 2;
+        placeBowl(this.ink, 'bowl.ink', x, by);
+        const inkX = x;
+        x += bowl + 16;
+        placeBowl(this.water, 'bowl.water', x, by);
+        const waterX = x;
+        x += bowl + 16;
+        const cornerH = bowl + 30;
+        const stackH = cornerH - 52, stackW = stackH / Math.SQRT2;
+        const cornerW = Math.max(stackW + 32, 70);
+        // Standing up beside the bowls, so the brushes get the width.
+        this.gaugeColumn(ui, x, by, gaugeW, bowl, look, s);
+        x += gaugeW + 16;
+        // The paper sits between the gauge and the brushes' tips.
+        this.paperCorner(ui, Math.max(x + cornerW / 2, (x + tips) / 2), cy - cornerH / 2, cornerH, stackW, stackH, false, look);
+        rim('rim.ink', inkX, by, 'palette', '墨：颜色、浓淡、风干速度', () => {}, 'ink');
+        rim('rim.water', waterX, by, 'refresh', '换一盂清水', () => this.session.changeWater());
+      }
     }
     ui.popClip();
   }
@@ -831,7 +876,7 @@ export class DeskScreen {
     const w = ui.sprites.measure(label, style).width + 36;
     const h = 40;
     const x = L.area.x + (L.area.w - w) / 2;
-    const y = L.area.y + 68 - (1 - a) * 10;
+    const y = this.headerBottom + 12 - (1 - a) * 10;
     const bg: [number, number, number, number] = look.night ? [0.12, 0.12, 0.13, 0.92] : [1, 1, 1, 0.95];
     ui.rect('dry.bg', { x, y, w, h }, h / 2, { fill: [bg[0], bg[1], bg[2], bg[3] * a], shadow: { dx: 0, dy: 3, blur: 10, color: [0, 0, 0, 0.2 * a] } });
     ui.text('dry.tx', label, style, x + 18, y + (h - 15) / 2 - 2, look.night ? [1, 1, 1, 0.92] : [0, 0, 0, 0.82], { opacity: a });
@@ -955,7 +1000,7 @@ export class DeskScreen {
     }
   }
 
-  private paperCorner(ui: UI, cx: number, top: number, size: number, stackW: number, stackH: number, landscape: boolean, look: Desk['look']) {
+  private paperCorner(ui: UI, cx: number, top: number, size: number, stackW: number, stackH: number, landscape: boolean, look: Desk['look'], sized = true) {
     const paper = findPaper(this.artwork.paperID);
     const scy = top + 16 + stackH / 2;
     const rot = [-8, 6, -4, 3, 0], dx = [-7, 7, -4, 4, 0], dy = [6, -5, 5, -3, 0];
@@ -970,8 +1015,8 @@ export class DeskScreen {
       });
     });
     ui.text('stack.name', paper.name, SERIF(13, 500), cx, scy - 9, paper.flecks > 0 ? [0.95, 0.8, 0.4, 1] : [0, 0, 0, 0.42], { align: 'center' });
-    deskText(ui, 'stack.size', `${this.artwork.widthCM}×${this.artwork.heightCM}`, SERIF(11, 500, 2), cx, scy + stackH / 2 + 20, look, { align: 'center', opacity: 0.65 });
-    const rect = landscape ? { x: cx - size / 2, y: top, w: size, h: stackH + 52 } : { x: cx - Math.max(stackW + 32, 70) / 2, y: top, w: Math.max(stackW + 32, 70), h: size };
+    if (sized) deskText(ui, 'stack.size', `${this.artwork.widthCM}×${this.artwork.heightCM}`, SERIF(11, 500, 2), cx, scy + stackH / 2 + 20, look, { align: 'center', opacity: 0.65 });
+    const rect = landscape ? { x: cx - size / 2, y: top, w: size, h: stackH + (sized ? 52 : 26) } : { x: cx - Math.max(stackW + 32, 70) / 2, y: top, w: Math.max(stackW + 32, 70), h: size };
     ui.region({
       id: 'paper-corner',
       ...rect,

@@ -6,6 +6,7 @@ DerivedData/
 xcuserdata/
 node_modules/
 dist/
+dist-xhs/
 *.tsbuildinfo
 .vite/
 .claude/*

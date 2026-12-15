@@ -1,16 +1,17 @@
 // Port of DeskSession (apps/ios/Hanmo/Models/DeskSession.swift): the brush, ink and pen settings,
 // kept in localStorage between visits.
+import { host } from './host';
 import { BrushState, defaultInk, findBrush, inkPigment, type BrushKind, type InkSettings } from '@hanmo/core';
 
 const read = <T,>(key: string, fallback: T): T => {
   try {
-    const v = localStorage.getItem(`hanmo.${key}`);
+    const v = host.kv.get(`hanmo.${key}`);
     return v === null ? fallback : (JSON.parse(v) as T);
   } catch {
     return fallback;
   }
 };
-const write = (key: string, value: unknown) => localStorage.setItem(`hanmo.${key}`, JSON.stringify(value));
+const write = (key: string, value: unknown) => host.kv.set(`hanmo.${key}`, JSON.stringify(value));
 
 /** How the rubber takes ink off: under a round tip, or a whole guide cell at a touch. */
 export type EraserMode = 'free' | 'cell';

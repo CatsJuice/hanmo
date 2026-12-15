@@ -1,42 +1,16 @@
-// Port of apps/ios/Hanmo/Models/ArtworkStore.swift onto IndexedDB: work metadata, folders, and
-// per-work blobs (gzip-compressed ink layers and recording, and a JPEG thumbnail).
+// Port of apps/ios/Hanmo/Models/ArtworkStore.swift: work metadata, folders, and per-work blobs
+// (gzip-compressed ink layers and recording, and a JPEG thumbnail). Where they are kept is the
+// host's business (IndexedDB in a browser, see host/).
 import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
 import { firstEngaged } from './embed';
+import { host } from './host';
 import { inkPicture, rebuildInk } from './rebuild';
 
 /** Everything a work keeps in the blob store, by key suffix. */
 const BLOBS = ['ink', 'fine', 'strokes', 'thumb', 'copybook'];
 
-const DB_NAME = 'hanmo';
-const DB_VERSION = 1;
-
-function request<T>(r: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
-  });
-}
-
-function openDB(): Promise<IDBDatabase> {
-  const r = indexedDB.open(DB_NAME, DB_VERSION);
-  r.onupgradeneeded = () => {
-    const db = r.result;
-    db.createObjectStore('works', { keyPath: 'id' });
-    db.createObjectStore('folders', { keyPath: 'id' });
-    db.createObjectStore('blobs');
-  };
-  return request(r);
-}
-
-async function compress(data: ArrayBuffer | ArrayBufferView): Promise<Blob> {
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'));
-  return new Response(stream).blob();
-}
-
-async function decompress(blob: Blob): Promise<ArrayBuffer> {
-  const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).arrayBuffer();
-}
+const compress = (data: ArrayBuffer | ArrayBufferView) => host.gzip(data);
+const decompress = (blob: Blob) => host.gunzip(blob);
 
 type Listener = () => void;
 
@@ -56,7 +30,6 @@ export class ArtworkStore {
   /** Works whose ink is still being written from their recording, with how far along (0…1).
    *  They cannot be opened until it is done. */
   preparing = new Map<string, number>();
-  private db!: IDBDatabase;
   private listeners = new Set<Listener>();
   private version = 0;
 
@@ -82,13 +55,14 @@ export class ArtworkStore {
   }
 
   private async load() {
-    this.db = await openDB();
-    const tx = this.db.transaction(['works', 'folders'], 'readonly');
-    this.works = await request(tx.objectStore('works').getAll() as IDBRequest<Artwork[]>);
-    this.folders = (await request(tx.objectStore('folders').getAll() as IDBRequest<WorkFolder[]>)).sort((a, b) => a.createdAt - b.createdAt);
+    await host.ready;
+    this.sampleIDs = this.keptSampleIDs();
+    await host.db.open();
+    this.works = await host.db.all<Artwork>('works');
+    this.folders = (await host.db.all<WorkFolder>('folders')).sort((a, b) => a.createdAt - b.createdAt);
     // A first visit waits for the samples, so that the library opens with them in it. Later on
     // the library is laid out at once, and a sample added to the site since comes in after.
-    const returning = !!localStorage.getItem('hanmo.samplesAdded');
+    const returning = !!host.kv.get('hanmo.samplesAdded');
     const samples = returning ? null : await this.sampleMetas();
     this.sortWorks();
     // A work whose folder is gone belongs on the top level.
@@ -107,7 +81,7 @@ export class ArtworkStore {
 
   /** Everything that is not needed to lay the gallery out: thumbnails, then the samples' files,
    *  then (once the visitor uses the app) their ink. */
-  private async fill(first: { dir: URL; meta: Artwork; slug: string }[] | null) {
+  private async fill(first: { meta: Artwork; slug: string }[] | null) {
     let samples = first;
     if (!samples) {
       samples = await this.sampleMetas();
@@ -134,15 +108,15 @@ export class ArtworkStore {
   // MARK: Samples
 
   /** The ids of the works the site comes with, as last read from it. */
-  private sampleIDs = new Set<string>(
-    (() => {
-      try {
-        return JSON.parse(localStorage.getItem('hanmo.sampleIDs') ?? '[]') as string[];
-      } catch {
-        return [];
-      }
-    })(),
-  );
+  private sampleIDs = this.keptSampleIDs();
+
+  private keptSampleIDs() {
+    try {
+      return new Set(JSON.parse(host.kv.get('hanmo.sampleIDs') ?? '[]') as string[]);
+    } catch {
+      return new Set<string>();
+    }
+  }
 
   /** One of the works the site comes with (and not a copy of one): the gallery marks it. */
   isSample(work: Artwork) {
@@ -151,10 +125,10 @@ export class ArtworkStore {
 
   private async learnSamples() {
     try {
-      const ids = (await fetch(new URL('samples/ids.json', document.baseURI)).then((r) => r.json())) as string[];
+      const ids = await host.asset.json<string[]>('samples/ids.json');
       if (ids.length === this.sampleIDs.size && ids.every((id) => this.sampleIDs.has(id))) return;
       this.sampleIDs = new Set(ids);
-      localStorage.setItem('hanmo.sampleIDs', JSON.stringify(ids));
+      host.kv.set('hanmo.sampleIDs', JSON.stringify(ids));
       this.emit();
     } catch {
       /* offline: marked as they were last time */
@@ -166,20 +140,16 @@ export class ArtworkStore {
    * (all at once) so they can be laid out straight away; their recording and thumbnail follow in
    * `addSamples`, and their ink is written from the recording afterwards (see `prepareInk`).
    */
-  private async sampleMetas(): Promise<{ dir: URL; meta: Artwork; slug: string }[]> {
+  private async sampleMetas(): Promise<{ meta: Artwork; slug: string }[]> {
     try {
-      const base = new URL('samples/', document.baseURI);
-      const all = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      const all = await host.asset.json<string[]>('samples/index.json');
       // Each sample is offered once: the first visit, or the first after it was added to the site.
       const offered = this.offeredSamples();
       const slugs = all.filter((slug) => !offered.has(slug));
       if (!slugs.length) return [];
       const known = new Set(this.works.map((w) => w.id));
       const metas = await Promise.all(
-        slugs.map(async (slug) => {
-          const dir = new URL(`${slug}/`, base);
-          return { dir, slug, meta: (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork };
-        }),
+        slugs.map(async (slug) => ({ slug, meta: await host.asset.json<Artwork>(`samples/${slug}/meta.json`) })),
       );
       const fresh = metas.filter((m) => !known.has(m.meta.id));
       // Already in the library: nothing more to fetch for those.
@@ -203,27 +173,27 @@ export class ArtworkStore {
 
   private offeredSamples(): Set<string> {
     try {
-      const kept = localStorage.getItem('hanmo.samplesOffered');
+      const kept = host.kv.get('hanmo.samplesOffered');
       if (kept) return new Set(JSON.parse(kept) as string[]);
     } catch {
       /* unreadable: as if nothing had been offered since the first samples */
     }
-    return new Set(localStorage.getItem('hanmo.samplesAdded') ? ArtworkStore.firstSamples : []);
+    return new Set(host.kv.get('hanmo.samplesAdded') ? ArtworkStore.firstSamples : []);
   }
 
   private noteOffered(slugs: string[]) {
     if (!slugs.length) return;
     const offered = this.offeredSamples();
     for (const slug of slugs) offered.add(slug);
-    localStorage.setItem('hanmo.samplesOffered', JSON.stringify([...offered].sort()));
-    localStorage.setItem('hanmo.samplesAdded', '1');
+    host.kv.set('hanmo.samplesOffered', JSON.stringify([...offered].sort()));
+    host.kv.set('hanmo.samplesAdded', '1');
   }
 
-  private async addSamples(samples: { dir: URL; meta: Artwork; slug: string }[]) {
+  private async addSamples(samples: { meta: Artwork; slug: string }[]) {
     await Promise.all(
-      samples.map(async ({ dir, meta, slug }) => {
+      samples.map(async ({ meta, slug }) => {
         try {
-          const [strokes, thumb] = await Promise.all([fetch(new URL('strokes.bin', dir)).then((r) => r.blob()), fetch(new URL('thumb.jpg', dir)).then((r) => r.blob())]);
+          const [strokes, thumb] = await Promise.all([host.asset.blob(`samples/${slug}/strokes.bin`), host.asset.blob(`samples/${slug}/thumb.jpg`)]);
           await this.putBlob(`${meta.id}/strokes`, strokes);
           await this.putBlob(`${meta.id}/thumb`, thumb);
           // The work last: once it is on record, it is never fetched again.
@@ -245,7 +215,7 @@ export class ArtworkStore {
   private async prepareInk() {
     const todo: Artwork[] = [];
     for (const w of this.works) {
-      if (await this.getBlob(`${w.id}/ink`)) continue;
+      if (await host.db.hasBlob(`${w.id}/ink`)) continue;
       const recording = await this.loadRecording(w);
       if (isReplayable(recording)) todo.push(w);
     }
@@ -295,16 +265,16 @@ export class ArtworkStore {
     }
   }
 
-  private put(store: 'works' | 'folders', value: unknown) {
-    return request(this.db.transaction(store, 'readwrite').objectStore(store).put(value));
+  private put(store: 'works' | 'folders', value: { id: string }) {
+    return host.db.put(store, value);
   }
 
   private putBlob(key: string, blob: Blob) {
-    return request(this.db.transaction('blobs', 'readwrite').objectStore('blobs').put(blob, key));
+    return host.db.putBlob(key, blob);
   }
 
-  private async getBlob(key: string): Promise<Blob | undefined> {
-    return request(this.db.transaction('blobs', 'readonly').objectStore('blobs').get(key) as IDBRequest<Blob | undefined>);
+  private getBlob(key: string): Promise<Blob | undefined> {
+    return host.db.getBlob(key);
   }
 
   // MARK: Folders
@@ -333,7 +303,7 @@ export class ArtworkStore {
   deleteFolder(id: string) {
     this.move(new Set(this.worksIn(id).map((w) => w.id)), null);
     this.folders = this.folders.filter((f) => f.id !== id);
-    void request(this.db.transaction('folders', 'readwrite').objectStore('folders').delete(id));
+    void host.db.remove('folders', id);
     this.emit();
   }
 
@@ -370,7 +340,7 @@ export class ArtworkStore {
     void (async () => {
       const thumb = this.thumbnails.get(work.id);
       if (thumb) {
-        const blob = await fetch(thumb).then((r) => r.blob()).catch(() => null);
+        const blob = await host.blobFromURL(thumb);
         if (blob) {
           this.thumbnails.set(copy.id, URL.createObjectURL(blob));
           this.emit();
@@ -397,10 +367,8 @@ export class ArtworkStore {
   }
 
   delete(ids: Set<string>) {
-    const tx = this.db.transaction(['works', 'blobs'], 'readwrite');
+    host.db.removeWorks([...ids], [...ids].flatMap((id) => BLOBS.map((k) => `${id}/${k}`)));
     for (const id of ids) {
-      tx.objectStore('works').delete(id);
-      for (const k of BLOBS) tx.objectStore('blobs').delete(`${id}/${k}`);
       const url = this.thumbnails.get(id);
       if (url) URL.revokeObjectURL(url);
       this.thumbnails.delete(id);
@@ -418,27 +386,20 @@ export class ArtworkStore {
    */
   async resetSample(work: Artwork, progress?: (p: number) => void): Promise<Artwork | null> {
     if (!this.isSample(work)) return null;
-    let found: { dir: URL; meta: Artwork } | null = null;
+    let found: { slug: string; meta: Artwork } | null = null;
     try {
-      const base = new URL('samples/', document.baseURI);
-      const slugs = (await fetch(new URL('index.json', base)).then((r) => r.json())) as string[];
+      const slugs = await host.asset.json<string[]>('samples/index.json');
       for (const slug of slugs) {
-        const dir = new URL(`${slug}/`, base);
-        const meta = (await fetch(new URL('meta.json', dir)).then((r) => r.json())) as Artwork;
+        const meta = await host.asset.json<Artwork>(`samples/${slug}/meta.json`);
         if (meta.id === work.id) {
-          found = { dir, meta };
+          found = { slug, meta };
           break;
         }
       }
       if (!found) return null;
-      const { dir } = found;
-      const [strokes, thumb] = await Promise.all([fetch(new URL('strokes.bin', dir)).then((r) => r.blob()), fetch(new URL('thumb.jpg', dir)).then((r) => r.blob())]);
-      const tx = this.db.transaction('blobs', 'readwrite');
-      for (const k of BLOBS) tx.objectStore('blobs').delete(`${work.id}/${k}`);
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      const { slug } = found;
+      const [strokes, thumb] = await Promise.all([host.asset.blob(`samples/${slug}/strokes.bin`), host.asset.blob(`samples/${slug}/thumb.jpg`)]);
+      await host.db.deleteBlobs(BLOBS.map((k) => `${work.id}/${k}`));
       await this.putBlob(`${work.id}/strokes`, strokes);
       await this.putBlob(`${work.id}/thumb`, thumb);
       const old = this.thumbnails.get(work.id);
@@ -494,7 +455,7 @@ export class ArtworkStore {
       await this.putBlob(`${work.id}/thumb`, thumbnail);
     }
     if (recording) await this.putBlob(`${work.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(recording))));
-    else await request(this.db.transaction('blobs', 'readwrite').objectStore('blobs').delete(`${work.id}/strokes`));
+    else await host.db.deleteBlob(`${work.id}/strokes`);
     await this.putBlob(`${work.id}/ink`, await compress(ink));
     if (fine) await this.putBlob(`${work.id}/fine`, await compress(fine));
   }
@@ -513,7 +474,7 @@ export class ArtworkStore {
   /** 字帖: the picture a work is written over, kept as the image file it is; null takes it away. */
   async saveCopybook(work: Artwork, picture: Blob | null) {
     if (picture) await this.putBlob(`${work.id}/copybook`, picture);
-    else await request(this.db.transaction('blobs', 'readwrite').objectStore('blobs').delete(`${work.id}/copybook`));
+    else await host.db.deleteBlob(`${work.id}/copybook`);
   }
 
   async loadCopybook(work: Artwork): Promise<Blob | null> {

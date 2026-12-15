@@ -7,6 +7,8 @@ import type { Sprite } from '../gfx/sprites';
 import type { PEvent, UI } from '../gfx/ui';
 import { alpha, BLUE, deskText, dialog, glassButton, inside, menuItem, menuWidth, pill, popover, resetTip, SANS, SERIF, textField, type Look } from '../gfx/widgets';
 import { sheetEditor } from '../desk/sheet-editor';
+import { host } from '../host';
+import { freeSpan, topEdge } from '../insets';
 import { currentDesk } from '../prefs';
 import { store } from '../store';
 
@@ -53,7 +55,7 @@ const FIRST_HINT: Hint[] = [0.5, 0.72, 1.4, 0.5, 0.72, 1, 0.5, 1.4].map((a, i) =
 /** What the top level of the gallery looked like last time, to lay the skeleton out with. */
 function readHint(): Hint[] {
   try {
-    const h = JSON.parse(localStorage.getItem(HINT_KEY) ?? 'null') as Hint[] | null;
+    const h = JSON.parse(host.kv.get(HINT_KEY) ?? 'null') as Hint[] | null;
     if (Array.isArray(h) && h.every((x) => Array.isArray(x) && typeof x[0] === 'string' && x[1] > 0)) return h;
   } catch {
     // Unreadable: the first-visit skeleton will do.
@@ -65,6 +67,17 @@ function readHint(): Hint[] {
  * Decodes thumbnails into bitmaps, once each. While a work's new thumbnail (after saving) is
  * being decoded, its previous one is shown, so the card never drops to a blank sheet.
  */
+interface HeadLayout {
+  top: number;
+  titleLeft: number;
+  titleRight: number;
+  stacked: boolean;
+  /** The row of controls, and how far it runs. */
+  y: number;
+  left: number;
+  right: number;
+}
+
 class Thumbs {
   private bitmaps = new Map<string, ImageBitmap | null>();
   /** The newest decoded thumbnail of each work. */
@@ -73,9 +86,8 @@ class Thumbs {
 
   private decode(url: string) {
     this.bitmaps.set(url, null);
-    void fetch(url)
-      .then((r) => r.blob())
-      .then((blob) => createImageBitmap(blob))
+    void host
+      .bitmapFromURL(url)
       .then((bm) => {
         this.bitmaps.set(url, bm);
         this.invalidate();
@@ -138,9 +150,12 @@ export class GalleryScreen {
   private drag: { ids: string[]; x: number; y: number; w: number; h: number; sprite: Sprite | null; tint: [number, number, number] } | null = null;
   private dropTarget: string | null = null;
   private dropRects = new Map<string, Rect>();
-  private scroll = { y: 0, v: 0, drag: null as null | { y: number; start: number } };
+  /** Where the works are scrolled to (past either end while a finger pulls them there), how fast
+   *  they are still going, and the finger that has them: where it has been in the last moments
+   *  says how fast it was going when it let go. */
+  private scroll = { y: 0, v: 0, max: 0, drag: null as null | { y: number; start: number; trail: { t: number; y: number }[] } };
   /** Sheets packed in columns at their own proportions, without captions, instead of the captioned grid. */
-  private waterfall = localStorage.getItem('hanmo.galleryWaterfall') !== 'false';
+  private waterfall = host.kv.get('hanmo.galleryWaterfall') !== 'false';
   private thumbs: Thumbs;
   /** Where each work's thumbnail was last drawn, for the flight to and from the desk. */
   readonly thumbRects = new Map<string, Rect>();
@@ -160,7 +175,8 @@ export class GalleryScreen {
 
   /** Still moving after a flick. */
   get gliding() {
-    return !this.scroll.drag && Math.abs(this.scroll.v) > 2;
+    const sc = this.scroll;
+    return !sc.drag && (Math.abs(sc.v) > 2 || sc.y < 0 || sc.y > sc.max);
   }
 
   private get folder() {
@@ -225,7 +241,7 @@ export class GalleryScreen {
     if (v === this.hintVersion) return;
     this.hintVersion = v;
     const hint = JSON.stringify(items.slice(0, 60).map((it) => [it.key, Math.round(it.aspect * 1000) / 1000]));
-    if (localStorage.getItem(HINT_KEY) !== hint) localStorage.setItem(HINT_KEY, hint);
+    if (host.kv.get(HINT_KEY) !== hint) host.kv.set(HINT_KEY, hint);
   }
 
   build(ui: UI) {
@@ -235,7 +251,9 @@ export class GalleryScreen {
     const folder = this.folder;
     const works = store.worksIn(folder?.id ?? null);
     const folders = folder ? [] : store.folders;
-    const padX = W < 600 ? 20 : 36;
+    const ins = host.insets();
+    const edge = W < 600 ? 20 : 36;
+    const padX = edge + ins.left, padR = edge + ins.right;
     this.dropRects.clear();
     this.thumbRects.clear();
 
@@ -246,7 +264,7 @@ export class GalleryScreen {
     const small = W < 600;
     const colMin = small ? 150 : 230;
     const gapX = waterfall ? 12 : small ? 18 : 34, gapY = waterfall ? 12 : 38;
-    const innerW = W - 2 * padX;
+    const innerW = W - padX - padR;
     const cols = Math.max(1, Math.floor((innerW + gapX) / (colMin + gapX)));
     const colW = (innerW - gapX * (cols - 1)) / cols;
     // A card never grows past this, however wide the column.
@@ -259,7 +277,10 @@ export class GalleryScreen {
       ? this.hint.map(([key, aspect]) => ({ key, aspect }))
       : [...folders.map((f) => ({ key: `folder.${f.id}`, aspect: 1, folder: f })), ...works.map((w) => ({ key: `card.${w.id}`, aspect: w.widthCM / w.heightCM, work: w }))];
     if (!loading && !folder) this.keepHint(items);
-    const gridTop = 34 + 52 + 34;
+    // The header starts under whatever the host keeps along the top of the window.
+    const head = this.headLayout(W, padX, padR);
+    const headTop = head.top;
+    const gridTop = head.y + 52 + 34;
     const colX = (c: number) => padX + c * (colW + gapX) + (colW - cardW) / 2;
     const frames: Rect[] = [];
     let layoutH = 0;
@@ -278,20 +299,63 @@ export class GalleryScreen {
       items.forEach((_, i) => frames.push({ x: colX(i % cols), y: Math.floor(i / cols) * (thumbH + 54 + gapY), w: cardW, h: thumbH }));
       layoutH = Math.max(0, Math.ceil(items.length / cols) * (thumbH + 54 + gapY) - gapY);
     }
-    const contentH = gridTop + layoutH + 48;
+    const contentH = gridTop + layoutH + 48 + ins.bottom;
     // Captions go at once when the cards start to move and come back once they have landed.
     const caption = ui.spring('g.caption', waterfall ? 0 : 1, waterfall ? { stiffness: 900, damping: 60 } : { stiffness: 120, damping: 24 });
 
-    // Scrolling, with a little glide after a flick.
+    // Scrolling as a phone's own lists do: the works stay under the finger, pull a little way
+    // past either end and come back, and go on after a flick as fast as the finger was going.
     const sc = this.scroll;
     const maxScroll = Math.max(0, contentH - H);
-    if (!sc.drag && Math.abs(sc.v) > 2) {
-      sc.y += sc.v * ui.dt;
-      sc.v *= Math.pow(0.05, ui.dt);
-      ui.wantsFrame = true;
+    sc.max = maxScroll;
+    if (!sc.drag) {
+      const dt = Math.min(ui.dt, 1 / 30);
+      const bound = sc.y < 0 ? 0 : sc.y > maxScroll ? maxScroll : null;
+      if (bound !== null) {
+        // Past an end: drawn back to it, without a bounce.
+        const k = 220;
+        sc.v += (-k * (sc.y - bound) - 2 * Math.sqrt(k) * sc.v) * dt;
+        sc.y += sc.v * dt;
+        if (Math.abs(sc.y - bound) < 0.5 && Math.abs(sc.v) < 20) {
+          sc.y = bound;
+          sc.v = 0;
+        }
+        ui.wantsFrame = true;
+      } else if (Math.abs(sc.v) > 2) {
+        const before = sc.y;
+        sc.y += sc.v * dt;
+        sc.v *= Math.pow(0.998, dt * 1000);
+        // Reaching an end at speed, it runs a little past it rather than far.
+        if ((sc.y < 0 || sc.y > maxScroll) && before >= 0 && before <= maxScroll) sc.v = Math.max(-1200, Math.min(1200, sc.v * 0.4));
+        ui.wantsFrame = true;
+      } else sc.v = 0;
     }
-    sc.y = Math.min(maxScroll, Math.max(0, sc.y));
     const oy = -sc.y;
+    // Pulled past an end the works follow the finger less and less.
+    const band = (d: number) => (1 - 1 / ((d * 0.55) / H + 1)) * H;
+    const under = (raw: number) => (raw < 0 ? -band(-raw) : raw > maxScroll ? maxScroll + band(raw - maxScroll) : raw);
+    // Where a finger would have to have started to hold the works where they are now.
+    const unband = (y: number) => {
+      const d = y < 0 ? -y : y - maxScroll;
+      if (d <= 0) return y;
+      const raw = (H * (1 / (1 - Math.min(0.95, d / H)) - 1)) / 0.55;
+      return y < 0 ? -raw : maxScroll + raw;
+    };
+    const letGo = (t: number) => {
+      const d = sc.drag;
+      sc.drag = null;
+      if (!d) return;
+      // How fast the finger was going over its last tenth of a second; one that had stopped
+      // before it lifted leaves the works where they are.
+      const trail = d.trail.filter((s) => t - s.t <= 100);
+      const first = trail[0], last = trail[trail.length - 1];
+      sc.v = 0;
+      if (trail.length >= 2 && t - last.t < 60 && last.t > first.t) {
+        const v = (-(last.y - first.y) / (last.t - first.t)) * 1000;
+        if (Math.abs(v) > 60) sc.v = Math.max(-7000, Math.min(7000, v));
+      }
+      ui.wantsFrame = true;
+    };
     ui.region({
       id: 'grid.scroll',
       x: 0,
@@ -306,26 +370,30 @@ export class GalleryScreen {
       },
       onDown: (p) => {
         if (p.e.pointerType === 'mouse') return true;
-        sc.drag = { y: p.e.clientY, start: sc.y };
+        // A finger put down on works still moving stops them there.
+        sc.drag = { y: p.e.clientY, start: unband(sc.y), trail: [{ t: p.e.timeStamp, y: p.e.clientY }] };
         sc.v = 0;
       },
       onMove: (p) => {
-        if (!sc.drag) return;
-        const ny = Math.min(maxScroll, Math.max(0, sc.drag.start - (p.y - sc.drag.y)));
-        sc.v = (ny - sc.y) / Math.max(ui.dt, 1 / 120);
-        sc.y = ny;
+        const d = sc.drag;
+        if (!d) return;
+        sc.y = under(d.start - (p.y - d.y));
+        d.trail.push({ t: p.e.timeStamp, y: p.y });
+        if (d.trail.length > 12) d.trail.shift();
       },
-      onUp: () => (sc.drag = null),
-      onCancel: () => (sc.drag = null),
+      onUp: (p) => letGo(p.e.timeStamp),
+      onCancel: (p) => letGo(p.e.timeStamp),
     });
 
     // Title, scrolling with the works.
-    const titleX = folder ? padX + 56 : padX;
+    const titleX = head.titleLeft + (folder && !head.stacked ? 56 : 0);
     const titleStyle = SERIF(folder ? 34 : 40, 700);
-    const tw = deskText(ui, 'title', folder ? folder.name : '翰墨', titleStyle, titleX, 30 + oy + (folder ? 4 : 0), look, { maxWidth: W * 0.45 });
+    const tw = deskText(ui, 'title', folder ? folder.name : '翰墨', titleStyle, titleX, headTop - 4 + oy + (folder ? 4 : 0), look, { maxWidth: W * 0.45 });
     const count = this.selecting ? `已选 ${this.selection.size} 件` : `${works.length} 件作品`;
-    if (loading) ui.rect('count.skel', { x: titleX + tw + 14, y: 53 + oy, w: 58, h: 14 }, 4, { fill: this.skeletonFill(ui, look) });
-    else deskText(ui, 'count', count, SERIF(14), titleX + tw + 14, 52 + oy, look, { opacity: 0.55 });
+    if (loading) ui.rect('count.skel', { x: titleX + tw + 14, y: headTop + 19 + oy, w: 58, h: 14 }, 4, { fill: this.skeletonFill(ui, look) });
+    // Not where the view toggle is, on a row too short for both.
+    else if (!head.stacked || titleX + tw + 14 + count.length * 14 <= head.titleRight - 52)
+      deskText(ui, 'count', count, SERIF(14), titleX + tw + 14, headTop + 18 + oy, look, { opacity: 0.55 });
 
     if (!items.length && !loading) {
       const cx = W / 2, cy = H / 2;
@@ -336,7 +404,10 @@ export class GalleryScreen {
     ui.pushClip({ x: 0, y: 0, w: W, h: H });
     items.forEach((it, i) => {
       const f = frames[i];
-      const box = this.slide(ui, it.key, { x: f.x, y: gridTop + f.y + oy, w: f.w, h: f.h });
+      // The slide is between places in the layout; the scroll is not part of it, or the cards
+      // would trail after the finger instead of staying under it.
+      const box = this.slide(ui, it.key, { x: f.x, y: gridTop + f.y, w: f.w, h: f.h });
+      box.y += oy;
       if (box.y > H + 20 || box.y + box.h + 54 < -20) return;
       if (it.folder) this.folderCard(ui, it.folder, box, caption, look);
       else if (it.work) this.workCard(ui, it.work, box, caption, look);
@@ -346,7 +417,7 @@ export class GalleryScreen {
     this.mores = [];
     ui.popClip();
 
-    this.header(ui, look, padX, loading ? 0 : works.length);
+    this.header(ui, look, head, loading ? 0 : works.length);
     this.overlays(ui, look);
 
     // What is being dragged follows the pointer.
@@ -367,9 +438,22 @@ export class GalleryScreen {
     }
   }
 
-  private header(ui: UI, look: Look, padX: number, workCount: number) {
-    const W = ui.width;
-    const y = 34;
+  /**
+   * Where the title and the glass controls sit. The controls go beside the title, or under it
+   * where there is no room for both (a phone held upright); either row stops short of a button
+   * of the host's that is on it, and uses what is left beside it.
+   */
+  private headLayout(W: number, padL: number, padR: number): HeadLayout {
+    const top = topEdge(34);
+    const [titleLeft, titleRight] = freeSpan(top - 6, 50, padL, W - padR);
+    const stacked = titleRight - titleLeft < 520;
+    const y = top + (stacked ? 50 : 0);
+    const [left, right] = stacked ? freeSpan(y, 44, padL, W - padR) : [titleLeft, titleRight];
+    return { top, titleLeft, titleRight, stacked, y, left, right };
+  }
+
+  private header(ui: UI, look: Look, head: HeadLayout, workCount: number) {
+    const y = head.y, padX = head.left;
     const folder = this.folder;
     if (folder) {
       const dropping = this.dropTarget === 'back';
@@ -418,26 +502,31 @@ export class GalleryScreen {
             onClick: () => (this.creating = { title: '', spec: defaultSheet() }),
           },
         ];
-    let x = W - padX;
+    let x = head.right;
+    const widths = pills.map((p) => pill(ui, p.key, { x: 0, y, icon: p.icon, label: p.label, look, dry: true }));
+    // On a row too short for the words (the smallest phones), the same buttons without them.
+    const bare = widths.reduce((a, b) => a + b, 0) + 10 * (pills.length - 1) > head.right - head.left;
     for (let i = pills.length - 1; i >= 0; i--) {
       const p = pills[i];
-      const w = pill(ui, p.key, { x: 0, y, icon: p.icon, label: p.label, look, dry: true });
+      const w = bare ? 44 : widths[i];
       x -= w;
       const rect = { x, y, w, h: 44 };
-      pill(ui, p.key, { x, y, icon: p.icon, label: p.label, look, disabled: p.disabled, onClick: (e) => p.onClick(e, rect) });
+      if (bare) glassButton(ui, p.key, { x, y, icon: p.icon, look, label: p.label, disabled: p.disabled, onClick: (e) => p.onClick(e, rect) });
+      else pill(ui, p.key, { x, y, icon: p.icon, label: p.label, look, disabled: p.disabled, onClick: (e) => p.onClick(e, rect) });
       x -= 10;
     }
     if (viewToggle) {
       resetTip(ui, 'g.view');
+      // Under the title there is no room for it beside the pills: it goes up beside the title.
       glassButton(ui, 'g.view', {
-        x: x - 44,
-        y,
+        x: head.stacked ? head.titleRight - 44 : x - 44,
+        y: head.stacked ? head.top - 6 : y,
         icon: this.waterfall ? 'grid' : 'waterfall',
         look,
         label: this.waterfall ? '切换到网格视图' : '切换到瀑布流视图',
         onClick: () => {
           this.waterfall = !this.waterfall;
-          localStorage.setItem('hanmo.galleryWaterfall', String(this.waterfall));
+          host.kv.set('hanmo.galleryWaterfall', String(this.waterfall));
         },
       });
     }

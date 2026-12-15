@@ -381,7 +381,7 @@ export function playPaperSwap(o: PaperSwapOptions) {
 
   const root = document.createElement('div');
   // Nothing gets written while the sheets change.
-  Object.assign(root.style, { position: 'fixed', inset: '0', zIndex: '20', overflow: 'hidden', touchAction: 'none' });
+  Object.assign(root.style, { position: 'fixed', left: '0', top: '0', right: '0', bottom: '0', zIndex: '20', overflow: 'hidden', touchAction: 'none' });
   root.setAttribute('aria-hidden', 'true');
 
   const r0 = Math.min(44, Math.max(14, to.h * 0.07));
