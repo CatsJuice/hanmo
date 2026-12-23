@@ -92,6 +92,7 @@ export const host: Host = {
       .then((r) => r.blob())
       .catch(() => null),
 
+  deliverLabel: '分享',
   /** The system share sheet, or a download. */
   async deliver(blob, name, title) {
     const file = new File([blob], name, { type: 'image/png' });

@@ -54,6 +54,8 @@ export interface Host {
   /** The file behind an object URL, or null. */
   blobFromURL(url: string): Promise<Blob | null>;
 
+  /** What the button that calls `deliver` says. */
+  deliverLabel: string;
   /** Hands a finished PNG on: the share sheet, a download, or the photo album. */
   deliver(blob: Blob, name: string, title: string): Promise<void>;
 

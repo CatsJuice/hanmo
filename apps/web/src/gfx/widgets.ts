@@ -2,6 +2,7 @@
 // (sliders, chips, steppers, rows, menu items, text fields), plus popovers and dialogs.
 import type { Rect } from './compositor';
 import type { TextStyle } from './sprites';
+import { clearArea } from '../insets';
 import type { PEvent, Region, UI } from './ui';
 
 export type C = [number, number, number, number];
@@ -707,6 +708,9 @@ export function scroller(ui: UI, key: string, frame: Rect, contentH: number) {
 
 /** A glass panel by `anchor`; a press outside it closes it. */
 export function popover(ui: UI, key: string, o: PopoverOpts): number {
+  const clear = clearArea(ui.width, ui.height);
+  // No wider than a small phone leaves room for.
+  o = { ...o, width: Math.min(o.width, clear.w - 20) };
   if (o.morph) return morphPopover(ui, key, o, o.morph);
   const shown = ui.spring(`${key}.shown`, o.open ? 1 : 0, { stiffness: 520, damping: 34 });
   const st = ui.state(`${key}.place`, () => ({ x: 0, y: 0, h: 0 }));
@@ -714,7 +718,7 @@ export function popover(ui: UI, key: string, o: PopoverOpts): number {
   const pad = o.padding ?? 20;
   const innerW = o.width - 2 * pad;
   const contentH = ui.measure(() => o.content(0, 0, innerW));
-  const maxH = Math.min(o.maxHeight ?? Infinity, ui.height - 20);
+  const maxH = Math.min(o.maxHeight ?? Infinity, clear.h - 20);
   const h = Math.min(contentH + 2 * pad, maxH);
   if (o.open) {
     const a = o.anchor, m = 10;
@@ -725,10 +729,10 @@ export function popover(ui: UI, key: string, o: PopoverOpts): number {
     } else {
       x = a.x + a.w / 2 - o.width / 2;
       y = a.y + a.h + m;
-      if (y + h > ui.height - m) y = a.y - h - m;
+      if (y + h > clear.y + clear.h - m) y = a.y - h - m;
     }
-    st.x = Math.max(m, Math.min(ui.width - o.width - m, x));
-    st.y = Math.max(m, Math.min(ui.height - h - m, y));
+    st.x = Math.max(clear.x + m, Math.min(clear.x + clear.w - o.width - m, x));
+    st.y = Math.max(clear.y + m, Math.min(clear.y + clear.h - h - m, y));
     st.h = h;
   }
   // A press anywhere else closes it.
@@ -773,7 +777,8 @@ function morphPopover(ui: UI, key: string, o: PopoverOpts, m: NonNullable<Popove
   const pad = o.padding ?? 20;
   const innerW = o.width - 2 * pad;
   const contentH = ui.measure(() => o.content(0, 0, innerW));
-  const h = Math.min(contentH + 2 * pad, Math.min(o.maxHeight ?? Infinity, ui.height - 20));
+  const clear = clearArea(ui.width, ui.height);
+  const h = Math.min(contentH + 2 * pad, Math.min(o.maxHeight ?? Infinity, clear.h - 20));
   const a = o.anchor, mg = 10, gap = 10;
   if (o.open) {
     // Its side in line with the control's nearer one; over the control, corner on corner, or under
@@ -783,10 +788,10 @@ function morphPopover(ui: UI, key: string, o: PopoverOpts, m: NonNullable<Popove
     let y: number;
     if (m.place === 'below') {
       y = a.y + a.h + gap;
-      if (y + h > ui.height - mg) y = a.y - gap - h;
-    } else y = a.y + h > ui.height - mg ? a.y + a.h - h : a.y;
-    st.x = Math.max(mg, Math.min(ui.width - o.width - mg, x));
-    st.y = Math.max(mg, Math.min(ui.height - h - mg, y));
+      if (y + h > clear.y + clear.h - mg) y = a.y - gap - h;
+    } else y = a.y + h > clear.y + clear.h - mg ? a.y + a.h - h : a.y;
+    st.x = Math.max(clear.x + mg, Math.min(clear.x + clear.w - o.width - mg, x));
+    st.y = Math.max(clear.y + mg, Math.min(clear.y + clear.h - h - mg, y));
     st.h = h;
   }
   const k = Math.max(0, grow);
@@ -856,7 +861,8 @@ export interface DialogOpts {
 export function dialog(ui: UI, key: string, o: DialogOpts) {
   const shown = ui.spring(`${key}.shown`, o.open ? 1 : 0, { stiffness: 480, damping: 34 });
   if (!o.open && shown < 0.02) return;
-  const width = Math.min(o.width ?? 380, ui.width - 32);
+  const clear = clearArea(ui.width, ui.height);
+  const width = Math.min(o.width ?? 380, clear.w - 32);
   const pad = 22;
   const ink = panelInk(o.look);
   const body = (x: number, y: number, w: number) => {
@@ -877,12 +883,12 @@ export function dialog(ui: UI, key: string, o: DialogOpts) {
     return cy + 40 - y;
   };
   const contentH = ui.measure(() => body(0, 0, width - 2 * pad));
-  const h = Math.min(contentH + 2 * pad, ui.height - 40);
+  const h = Math.min(contentH + 2 * pad, clear.h - 40);
   ui.rect(`${key}.dim`, { x: 0, y: 0, w: ui.width, h: ui.height }, 0, { fill: [0, 0, 0, 0.3 * Math.min(1, shown)] });
   if (o.open) ui.region({ id: `${key}.backdrop`, x: 0, y: 0, w: ui.width, h: ui.height, onClick: (p) => !p.moved && o.onClose(), onWheel: () => true });
   const k = 0.92 + 0.08 * shown;
-  const x = ui.width / 2 - width / 2, y = ui.height / 2 - h / 2;
-  const frame = { x: ui.width / 2 - (width * k) / 2, y: ui.height / 2 - (h * k) / 2, w: width * k, h: h * k };
+  const x = clear.x + (clear.w - width) / 2, y = clear.y + (clear.h - h) / 2;
+  const frame = { x: x + (width * (1 - k)) / 2, y: y + (h * (1 - k)) / 2, w: width * k, h: h * k };
   ui.glass(key, frame, 28 * k, 'regular', o.look.night, { strength: Math.min(1, shown), tint: o.look.night ? [0.1, 0.1, 0.11, 0.45] : [1, 1, 1, 0.55] });
   if (shown < 0.6) {
     ui.wantsFrame = true;

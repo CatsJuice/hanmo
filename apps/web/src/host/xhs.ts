@@ -5,25 +5,12 @@
 // to the browser's own storage, which the container does not keep.
 import { gunzipSync, gzipSync } from 'fflate';
 import type { DocStore, Host, Insets } from './types';
+import { windowInsets, type WindowInfo } from './xhs-window';
 
 type Options = Record<string, unknown>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Call = (options?: Options) => Promise<any>;
 type MiniTool = Record<string, Call | undefined>;
-interface Rect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width: number;
-  height: number;
-}
-interface WindowInfo {
-  windowWidth?: number;
-  windowHeight?: number;
-  safeArea?: Partial<Rect>;
-  menuButtons?: Record<string, Rect | null | undefined>;
-}
 interface LaunchOptions {
   miniToolEnv?: { buildVersion?: number | string; userDataPath?: string; windowInfo?: WindowInfo };
 }
@@ -257,11 +244,12 @@ function sampleFiles(slug: string): Promise<SampleFiles> {
 
 let insets: Insets = { top: 0, left: 0, right: 0, bottom: 0, blocks: [] };
 
-/** The page's own safe area, as the WebView reports it. */
+/** The page's own safe area, as the WebView reports it, or as the platform's simulator sets it
+ *  (in variables: a desktop browser has no `env()` of its own to give). */
 function cssInsets() {
   const probe = document.createElement('div');
   probe.style.cssText =
-    'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+    'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding:var(--safe-area-inset-top,env(safe-area-inset-top,0px)) var(--safe-area-inset-right,env(safe-area-inset-right,0px)) var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)) var(--safe-area-inset-left,env(safe-area-inset-left,0px))';
   document.body.appendChild(probe);
   const s = getComputedStyle(probe);
   const v = { top: parseFloat(s.paddingTop) || 0, right: parseFloat(s.paddingRight) || 0, bottom: parseFloat(s.paddingBottom) || 0, left: parseFloat(s.paddingLeft) || 0 };
@@ -270,42 +258,41 @@ function cssInsets() {
 }
 
 function lookAtWindow(info: WindowInfo | undefined) {
-  const next: Insets = { ...cssInsets(), blocks: [] };
-  if (info) {
-    const W = info.windowWidth || innerWidth, H = info.windowHeight || innerHeight;
-    const safe = info.safeArea;
-    if (safe) {
-      next.top = Math.max(next.top, safe.top ?? 0);
-      next.left = Math.max(next.left, safe.left ?? 0);
-      if (typeof safe.right === 'number' && safe.right > 0) next.right = Math.max(next.right, W - safe.right);
-      if (typeof safe.bottom === 'number' && safe.bottom > 0) next.bottom = Math.max(next.bottom, H - safe.bottom);
-    }
-    const buttons = info.menuButtons ?? {};
-    const shown = (r: Rect | null | undefined): r is Rect => !!r && r.width > 0 && r.height > 0;
-    const rects = shown(buttons.capsule) ? [buttons.capsule] : [buttons.back, buttons.me, buttons.share].filter(shown);
-    for (const r of rects) {
-      // Buttons standing one over the other down the side of a wide window (a folded-out phone)
-      // make a column of that side: the page keeps out of all of it. Buttons side by side take
-      // only their own corner, and the row beside them stays in use.
-      const upright = r.height > r.width * 1.2;
-      if (upright && r.left > W * 0.75) next.right = Math.max(next.right, W - r.left + 8);
-      else if (upright && r.right < W * 0.25) next.left = Math.max(next.left, r.right + 8);
-      else next.blocks.push({ x: r.left, y: r.top, w: r.width, h: r.height });
-    }
-  }
+  // What the container measured is the whole answer; the page's own safe area only stands in for it.
+  const next = windowInsets(info, client) ?? { ...cssInsets(), blocks: [] };
   if (JSON.stringify(next) === JSON.stringify(insets)) return;
   insets = next;
   // The app lays everything out again on `resize`.
   dispatchEvent(new Event('resize'));
 }
 
+let asked = 0;
 async function measureWindow() {
   if (!can(9490, 'getWindowInfo')) return lookAtWindow(undefined);
+  const id = ++asked;
   try {
-    lookAtWindow(await call('getWindowInfo'));
+    const info = (await call('getWindowInfo')) as WindowInfo;
+    // An answer from before the phone was turned or opened out says nothing about it now.
+    if (id === asked) lookAtWindow(info);
   } catch {
-    lookAtWindow(undefined);
+    /* what was last measured stands */
   }
+}
+
+/** Turned round, folded or opened out: what was measured no longer holds. */
+function watchWindow() {
+  let W = innerWidth, H = innerHeight;
+  addEventListener('resize', () => {
+    if (innerWidth === W && innerHeight === H) return;
+    W = innerWidth;
+    H = innerHeight;
+    asked++;
+    lookAtWindow(undefined);
+    void measureWindow();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void measureWindow();
+  });
 }
 
 // MARK: Start
@@ -328,7 +315,7 @@ async function boot() {
   lookAtWindow(env?.windowInfo);
   // The buttons may not have been laid out when the page was launched.
   void measureWindow();
-  addEventListener('resize', () => void measureWindow());
+  watchWindow();
 
   storage = can(9460, 'setStorage', 'getStorage', 'getStorageInfo');
   if (storage) {
@@ -525,6 +512,7 @@ export const host: Host = {
       })
       .catch(() => null),
 
+  deliverLabel: '存到相册',
   /** To the photo album (§3.4, §3.21). */
   async deliver(blob) {
     const unified = can(9560, 'saveMediaToPhotosAlbum');
