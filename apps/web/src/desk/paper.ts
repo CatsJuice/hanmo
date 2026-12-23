@@ -89,6 +89,7 @@ export class PaperScene implements Drawable {
   private pan = { x: 0, y: 0 };
   /** The part of the desk the sheet lies in, CSS px. */
   area: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  private rest: Rect = this.area;
   dpr = 1;
   private drawingPointer: number | null = null;
   private pencilSeen = false;
@@ -266,9 +267,12 @@ export class PaperScene implements Drawable {
     return this.renderer.image(maxSide, true, false, true, snow ? (w, h) => snow.drawStill(w, h) : undefined);
   }
 
-  setArea(r: Rect) {
-    if (r.x === this.area.x && r.y === this.area.y && r.w === this.area.w && r.h === this.area.h) return;
-    this.area = r;
+  /** `area` is what the sheet can be moved about in, `rest` the part of it where it lies at rest. */
+  setArea(area: Rect, rest = area) {
+    const same = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+    if (same(area, this.area) && same(rest, this.rest)) return;
+    this.area = area;
+    this.rest = rest;
     this.clampPan();
     this.changed();
   }
@@ -616,7 +620,7 @@ export class PaperScene implements Drawable {
   /** The sheet on the page, CSS px. */
   get sheetRect(): Rect {
     const r = this.renderer;
-    const a = this.area;
+    const a = this.rest;
     if (r.width === 0) return { x: a.x + a.w / 2, y: a.y + a.h / 2, w: 0, h: 0 };
     const pad = 16;
     const fit = Math.min((a.w - 2 * pad) / r.width, (a.h - 2 * pad) / r.height);

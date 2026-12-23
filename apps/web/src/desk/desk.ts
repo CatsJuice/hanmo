@@ -23,9 +23,23 @@ type Panel = 'brush' | 'ink' | 'paper' | 'desk' | 'pen' | 'share' | 'eraser' | '
 /** A copybook's picture is kept no larger than this on its long side. */
 const COPYBOOK_MAX_SIDE = 2400;
 
+interface HeaderLayout {
+  x: number;
+  y: number;
+  /** Where the row ends, short of a button of the host's. */
+  right: number;
+  rows: number;
+  perRow: number;
+  pitch: number;
+  bottom: number;
+}
+
 export interface DeskLayout {
   landscape: boolean;
   area: Rect;
+  /** Where in `area` the sheet lies at rest; zoomed in, it takes all of it. */
+  rest: Rect;
+  header: HeaderLayout;
   dock: Rect;
   bowl: number;
   scale: number;
@@ -40,7 +54,21 @@ function brushRest(scale: number) {
   return { metrics, itemH, gap, height: itemH.reduce((a, b) => a + b, 0) + gap * (itemH.length - 1) };
 }
 
-export function deskLayout(w: number, h: number): DeskLayout {
+/** The buttons along the top: beside a button of the host's that is on the row, not under it. */
+function headerLayout(area: Rect, count: number): HeaderLayout {
+  const y = topEdge(12);
+  const edgeL = area.x + 12, edgeR = area.x + area.w - 12;
+  let [x, right] = freeSpan(y, 44, edgeL, edgeR);
+  // Where the row does not fit (a phone held upright), the buttons go in two rows and the
+  // title is left to the library.
+  const rows = right - x >= count * 52 - 8 ? 1 : 2;
+  if (rows > 1) [x, right] = freeSpan(y, 96, edgeL, edgeR);
+  const perRow = Math.ceil(count / rows);
+  const pitch = rows === 1 ? 52 : Math.min(52, (right - x + 8) / perRow);
+  return { x, y, right, rows, perRow, pitch, bottom: y + rows * 52 - 8 };
+}
+
+export function deskLayout(w: number, h: number, buttons: number): DeskLayout {
   // Inside what the host keeps of the window's edges.
   const ins = host.insets();
   const landscape = w >= h;
@@ -55,13 +83,21 @@ export function deskLayout(w: number, h: number): DeskLayout {
     // Down the side, and so under a button of the host's that is in that corner.
     let y = topEdge(12);
     for (const b of ins.blocks) if (b.x + b.w > x && b.x < x + dw && b.y < h / 2) y = Math.max(y, b.y + b.h + 8);
-    return { landscape, bowl, scale, dock: { x, y, w: dw, h: h - ins.bottom - 12 - y }, area: { x: ins.left, y: ins.top, w: x - ins.left, h: h - ins.top - ins.bottom } };
+    const area = { x: ins.left, y: ins.top, w: x - ins.left, h: h - ins.top - ins.bottom };
+    return { landscape, bowl, scale, dock: { x, y, w: dw, h: h - ins.bottom - 12 - y }, area, rest: area, header: headerLayout(area, buttons) };
   }
   // Along the bottom the dock is as tall as its tallest piece: the brush rest can stand taller
   // than a small bowl.
   const dh = Math.max(bowl + 64, brushRest(scale).height + 28);
   const y = h - ins.bottom - 12 - dh;
-  return { landscape, bowl, scale, dock: { x: 12 + ins.left, y, w: w - 24 - ins.left - ins.right, h: dh }, area: { x: ins.left, y: ins.top, w: w - ins.left - ins.right, h: y - ins.top } };
+  const area = { x: ins.left, y: ins.top, w: w - ins.left - ins.right, h: y - ins.top };
+  const header = headerLayout(area, buttons);
+  // With the host's buttons along the top (a phone of one piece), the sheet at rest starts under
+  // them and the desk's own, as it does under the bar on iOS. With them down the side (the Duo),
+  // the top is the desk's alone and the sheet has all of it.
+  const top = ins.blocks.reduce((t, b) => Math.max(t, b.y + b.h), header.bottom) - 4;
+  const rest = ins.blocks.length ? { ...area, y: top, h: area.y + area.h - top } : area;
+  return { landscape, bowl, scale, dock: { x: 12 + ins.left, y, w: w - 24 - ins.left - ins.right, h: dh }, area, rest, header };
 }
 
 const now = () => performance.now() / 1000;
@@ -523,16 +559,16 @@ export class DeskScreen {
   build(ui: UI) {
     const desk = currentDesk();
     const look = desk.look;
-    const L = deskLayout(ui.width, ui.height);
+    const L = deskLayout(ui.width, ui.height, this.headerButtons);
     this.layout = L;
     const s = this.session.get();
-    this.paper.setArea(L.area);
+    this.paper.setArea(L.area, L.rest);
 
     ui.op({ kind: 'desk', key: 'desk', rect: { x: 0, y: 0, w: ui.width, h: ui.height }, material: desk.material, layout: { w: ui.width, h: ui.height }, name: 'desk' });
 
     // The sheet.
     if (this.error) {
-      ui.text('gl-error', '这个浏览器无法运行纸面模拟', SERIF(17, 600), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 - 20, look.deskInk, { align: 'center' });
+      ui.text('gl-error', '这台设备无法运行纸面模拟', SERIF(17, 600), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 - 20, look.deskInk, { align: 'center' });
       ui.text('gl-error2', this.error, SERIF(13), L.area.x + L.area.w / 2, L.area.y + L.area.h / 2 + 8, alpha(look.deskInk, 0.7), { align: 'center', maxWidth: L.area.w - 40 });
     }
     // What the pen rubs out with, nothing while writing. Whole cells need guides on the sheet.
@@ -627,8 +663,13 @@ export class DeskScreen {
   /** Where the sheet lies (or will lie, before it is loaded). */
   sheetRect(width: number, height: number): Rect {
     if (this.paper.ready) return this.paper.sheetRect;
-    const L = deskLayout(width, height);
-    return PaperScene.restingRect(L.area, this.artwork.widthCM, this.artwork.heightCM);
+    const L = deskLayout(width, height, this.headerButtons);
+    return PaperScene.restingRect(L.rest, this.artwork.widthCM, this.artwork.heightCM);
+  }
+
+  /** How many buttons the header holds: a sample can be put back as well. */
+  private get headerButtons() {
+    return HEADER_BUTTONS + (store.isSample(this.artwork) ? 1 : 0);
   }
 
   /** Where the header's buttons end, down from the top of the window. */
@@ -636,32 +677,22 @@ export class DeskScreen {
 
   private buildHeader(ui: UI, L: DeskLayout, desk: Desk) {
     const look = desk.look;
-    const y = topEdge(12);
-    const ins = host.insets();
-    const edgeL = Math.max(L.area.x, ins.left) + 12, edgeR = Math.min(L.area.x + L.area.w, ui.width - ins.right) - 12;
-    // Beside a button of the host's that is on the row, not under it.
-    let [x, right] = freeSpan(y, 44, edgeL, edgeR);
+    const { y, right, rows, perRow, pitch } = L.header;
+    let x = L.header.x;
     // Behind the row, so the gaps between the buttons keep a plain arrow rather than flicking to
     // the brush over the sheet beneath. A mouse press there does nothing; a pen still writes.
     const zoomed = this.paper.zoomed;
     const sample = store.isSample(this.artwork);
-    const count = HEADER_BUTTONS + (sample ? 1 : 0);
-    // Where the row does not fit (a phone held upright), the buttons go in two rows and the
-    // title is left to the library.
-    const rows = right - x >= count * 52 - 8 ? 1 : 2;
-    if (rows > 1) [x, right] = freeSpan(y, 96, edgeL, edgeR);
-    const perRow = Math.ceil(count / rows);
-    const pitch = rows === 1 ? 52 : Math.min(52, (right - x + 8) / perRow);
     const first = x;
-    const buttonsEnd = x + count * 52;
+    const buttonsEnd = x + this.headerButtons * 52;
     let placed = 0;
-    this.headerBottom = y + rows * 52 - 8;
-    const tw = Math.max(80, Math.min(320, right - (zoomed ? 56 : 0) - buttonsEnd - 6));
+    this.headerBottom = L.header.bottom;
+    const tw = Math.min(320, right - (zoomed ? 56 : 0) - buttonsEnd - 6);
     ui.region({
       id: 'h.strip',
       x: L.area.x,
       y: 0,
-      w: (zoomed || rows > 1 ? right : buttonsEnd + 6 + tw) - L.area.x,
+      w: (zoomed || rows > 1 ? right : buttonsEnd + 6 + Math.max(0, tw)) - L.area.x,
       h: y + rows * 52,
       cursor: 'default',
       onDown: (p) => p.e.pointerType === 'mouse',
@@ -701,7 +732,7 @@ export class DeskScreen {
     btn('h.copy', 'copybook', '字帖：铺一张图片照着写', undefined, { panel: 'copybook' });
     btn('h.desk', 'desk', '书桌：桌面材质', undefined, { panel: 'desk' });
     btn('h.pen', 'pen', '笔：压感灵敏度、防抖', undefined, { panel: 'pen' });
-    if (rows === 1) textField(ui, 'title', {
+    if (rows === 1 && tw >= 80) textField(ui, 'title', {
       x: x + 6,
       y,
       w: tw,

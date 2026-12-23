@@ -20,6 +20,7 @@ import {
 import type { Rect } from '../gfx/compositor';
 import type { UI } from '../gfx/ui';
 import { alpha, button, dialog, menuItem, panelInk, popover, SANS, scroller, SERIF, textField, type C, type Look } from '../gfx/widgets';
+import { clearArea } from '../insets';
 import type { Desk } from '../prefs';
 import { add, LCG_A, LCG_C, mul, shr, toNumber, u64 } from '../u64';
 import { previewPictures, sheetSig, thumbnailPictures } from './sheet-pictures';
@@ -82,13 +83,14 @@ export function sheetEditor(ui: UI, key: string, o: SheetEditorOpts) {
   }
   const look = o.desk.look;
   const ink = panelInk(look);
-  const W = Math.min(1120, ui.width - 24), H = Math.min(820, ui.height - 24);
-  const x0 = (ui.width - W) / 2, y0 = (ui.height - H) / 2;
+  const clear = clearArea(ui.width, ui.height);
+  const W = Math.min(1120, clear.w - 24), H = Math.min(820, clear.h - 24);
+  const x0 = clear.x + (clear.w - W) / 2, y0 = clear.y + (clear.h - H) / 2;
 
   ui.rect(`${key}.dim`, { x: 0, y: 0, w: ui.width, h: ui.height }, 0, { fill: [0, 0, 0, 0.32 * Math.min(1, shown)] });
   if (o.open) ui.region({ id: `${key}.backdrop`, x: 0, y: 0, w: ui.width, h: ui.height, onDown: () => true, onWheel: () => true });
   const k = 0.95 + 0.05 * shown;
-  const frame = { x: ui.width / 2 - (W * k) / 2, y: ui.height / 2 - (H * k) / 2, w: W * k, h: H * k };
+  const frame = { x: x0 + (W * (1 - k)) / 2, y: y0 + (H * (1 - k)) / 2, w: W * k, h: H * k };
   ui.glass(key, frame, 24 * k, 'regular', look.night, { strength: Math.min(1, shown), tint: look.night ? [0.1, 0.1, 0.11, 0.82] : [1, 1, 1, 0.88] });
   if (shown < 0.6) {
     ui.wantsFrame = true;

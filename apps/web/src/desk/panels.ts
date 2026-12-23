@@ -491,7 +491,7 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
       `${key}.go`,
       x,
       cy,
-      st.working ? '正在生成图片…' : '分享',
+      st.working ? '正在生成图片…' : host.deliverLabel,
       'primary',
       look,
       () => {
