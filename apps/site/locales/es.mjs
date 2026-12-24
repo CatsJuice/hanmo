@@ -12,6 +12,7 @@ export default {
     ogImageAlt: 'Hanmo: caligrafías y pinturas a tinta, como Pensamiento en una noche tranquila, bambú, el carácter 福 y flores de ciruelo',
     lede: 'Un escritorio de caligrafía realista. Extiende el papel, carga el pincel, escurre el exceso de tinta, escribe y lava —<br class="br"> caligrafía china con pincel usando el Apple Pencil.',
     write: 'Escribir en el navegador',
+    download: 'Descargar en el App Store',
     source: 'Código fuente',
     note: 'La app para iPad requiere iPadOS 17 o posterior · La versión web necesita un navegador con WebGL2',
     galleryAlt: 'La galería de Hanmo: Pensamiento en una noche tranquila, bambú a tinta, el carácter 福, los ocho trazos de 永, flores de ciruelo, un viejo estanque y más',
