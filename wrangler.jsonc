@@ -10,5 +10,7 @@
     "not_found_handling": "none"
   },
   "routes": [{ "pattern": "hanmo.oooo.so", "custom_domain": true }],
-  "workers_dev": true
+  "workers_dev": true,
+  // Branch builds run `wrangler preview`, which needs this block (it can stay empty).
+  "previews": {}
 }
