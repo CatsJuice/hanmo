@@ -3,6 +3,7 @@
 
 export const ORIGIN = 'https://hanmo.oooo.so';
 const GITHUB = 'https://github.com/CatsJuice/hanmo';
+const APP_STORE = 'https://apps.apple.com/app/id6842090017';
 const HOST_PRIVACY = 'https://www.cloudflare.com/privacypolicy/';
 
 export const PAGES = [
@@ -104,6 +105,7 @@ function home(ctx) {
       <p class="lede">${h.lede}</p>
       <div class="actions">
         <a class="btn primary" href="${base}app/">${h.write}</a>
+        <a class="btn" href="${APP_STORE}">${h.download}</a>
         <a class="btn" href="${GITHUB}">${h.source}</a>
       </div>
       <p class="note">${h.note}</p>

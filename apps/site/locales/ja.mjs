@@ -12,6 +12,7 @@ export default {
     ogImageAlt: '翰墨：静夜思、墨竹、福の字、梅などの書画作品',
     lede: '本物そっくりの書道机。紙を敷き、墨を含ませ、余分な墨を落とし、書いて、筆を洗う。<br class="br">Apple Pencil で毛筆の字を。',
     write: 'ブラウザで書く',
+    download: 'App Storeでダウンロード',
     source: 'ソースコード',
     note: 'iPad 版は iPadOS 17 以降 · Web 版は WebGL2 対応ブラウザが必要です',
     galleryAlt: '翰墨の作品ページ：静夜思、墨竹、福の字、永字八法、梅、古池などの作品',
