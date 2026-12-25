@@ -222,6 +222,100 @@ a:hover { text-decoration-color: currentColor; }
   }
 }
 
+/* AirBuild's invite code, on a small card of the same glass that drops from under the badge while
+   the pointer is over either, or the keyboard is in them. The card's top padding bridges the gap,
+   so the pointer can cross to it. airbuild.js has the button copy the code and show a tick. */
+.built-with-wrap {
+  --card-tone: 250 247 241;
+  position: relative;
+  display: inline-flex;
+  margin-bottom: 28px;
+}
+.built-with-wrap .built-with { margin-bottom: 0; }
+.invite {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  z-index: 5;
+  padding-top: 8px;
+  transform: translate(-50%, -4px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.18s, transform 0.24s cubic-bezier(0.3, 1.3, 0.5, 1), visibility 0s 0.18s;
+}
+.built-with-wrap:hover .invite, .built-with-wrap:focus-within .invite {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.invite-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 14px;
+  border-radius: 999px;
+  background: rgb(var(--card-tone) / 0.94);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  backdrop-filter: blur(14px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 1.5px rgb(255 255 255 / 0.95),
+    0 0 0 0.5px rgb(60 45 20 / 0.12),
+    0 1px 2px rgb(60 45 20 / 0.05),
+    0 10px 26px -8px rgb(60 45 20 / 0.2);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.invite-code {
+  color: var(--fg);
+  font: 600 13px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.08em;
+  -webkit-user-select: all;
+  user-select: all;
+}
+.invite-copy {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.invite-copy:hover, .invite-copy.copied { color: var(--fg); }
+.invite-copy:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.invite-copy svg {
+  grid-area: 1 / 1;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.15s, transform 0.25s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.invite-copy .tick, .invite-copy.copied .sheets { opacity: 0; transform: scale(0.5); }
+.invite-copy.copied .tick { opacity: 1; transform: none; }
+
+@media (prefers-color-scheme: dark) {
+  .built-with-wrap { --card-tone: 44 43 41; }
+  .invite-card {
+    box-shadow:
+      inset 0 1px 1.5px rgb(255 255 255 / 0.16),
+      0 0 0 0.5px rgb(0 0 0 / 0.7),
+      0 1px 2px rgb(0 0 0 / 0.4),
+      0 10px 26px -8px rgb(0 0 0 / 0.7);
+  }
+}
+
 .hero .icon {
   display: block;
   margin: 0 auto;
