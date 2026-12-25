@@ -8,10 +8,22 @@
       "port": 5178
     },
     {
+      "name": "web-alt",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@hanmo/web", "dev", "--port", "5188", "--strictPort"],
+      "port": 5188
+    },
+    {
       "name": "site",
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "node scripts/build-site.mjs && exec python3 -m http.server 5179 -d apps/site/dist"],
       "port": 5179
+    },
+    {
+      "name": "xhs",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "node scripts/build-xhs.mjs && exec python3 -m http.server 5182 -d apps/web/dist-xhs"],
+      "port": 5182
     }
   ]
 }

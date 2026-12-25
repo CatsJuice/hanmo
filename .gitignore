@@ -14,3 +14,6 @@ dist-xhs/
 _site/
 
 scripts/decor/raw/
+
+# asc CLI upload reports
+.asc/
