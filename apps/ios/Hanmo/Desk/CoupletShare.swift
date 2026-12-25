@@ -15,18 +15,20 @@ enum CoupletPictures {
         renderer.resize(width: size.width, height: size.height, detail: Float(screenPxPerCM / size.pxPerCM))
         renderer.pxPerCM = Float(size.pxPerCM)
         renderer.guide = work.guide
+        let diamond = work.couplet?.spec.single == true
+        renderer.diamond = diamond
         if let decor = work.printedDecor {
             renderer.setDecorImage(DecorPainter.image(decor, widthCM: work.widthCM, heightCM: work.heightCM,
                                                       layout: work.guide.layout(widthCM: work.widthCM, heightCM: work.heightCM),
                                                       longSide: min(6144, max(renderer.fineWidth, renderer.fineHeight)),
-                                                      diamond: work.couplet?.spec.single == true))
+                                                      diamond: diamond))
         }
         // Ink written at another size cannot be laid on this one: the sheet goes out blank.
         if work.inkWidth == size.width, work.inkHeight == size.height, let ink = store.loadInk(for: work) {
             renderer.loadInk(ink)
             if let fine = store.loadFine(for: work) { renderer.loadFine(fine) }
         }
-        return renderer.image(maxSide: maxSide, guides: guides, bare: !paper)
+        return renderer.image(maxSide: maxSide, guides: guides, bare: !paper, copybook: false)
     }
 
     /// The sheets hung as they will be on the door, `maxSide` pixels along the longer side.
@@ -144,13 +146,16 @@ struct CoupletSharePanel: View {
             try? await Task.sleep(for: .milliseconds(30))
             var pictures: [CoupletRole: UIImage] = [:]
             var sizes: [CoupletRole: CGSize] = [:]
+            let sheetSide = together ? 3600 : 6000
             for sheet in sheets {
                 guard let role = sheet.couplet?.role else { continue }
                 sizes[role] = CGSize(width: sheet.widthCM, height: sheet.heightCM)
                 guard roles.contains(role) else { continue }
-                pictures[role] = sheet.id == current.id
-                    ? canvas.picture(guides: guides, paper: paper)
-                    : CoupletPictures.picture(sheet, store: store, guides: guides, paper: paper, maxSide: 6000)
+                pictures[role] = autoreleasepool {
+                    sheet.id == current.id
+                        ? canvas.picture(guides: guides, paper: paper, copybook: false, maxSide: sheetSide)
+                        : CoupletPictures.picture(sheet, store: store, guides: guides, paper: paper, maxSide: sheetSide)
+                }
                 await Task.yield()
             }
             var files: [(String, UIImage)] = []
@@ -161,13 +166,19 @@ struct CoupletSharePanel: View {
             } else {
                 for role in roles { if let image = pictures[role] { files.append(("\(title) \(role.localizedName)", image)) } }
             }
+            pictures.removeAll()
             let urls = await Task.detached(priority: .userInitiated) { () -> [URL] in
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 return files.compactMap { name, image in
-                    let name = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
-                    let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + ".png")
-                    guard let data = image.pngData(), (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+                    let cleaned = name
+                        .replacingOccurrences(of: "/", with: "-")
+                        .replacingOccurrences(of: ":", with: "-")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(80))
+                    let url = dir.appendingPathComponent(stem + ".png")
+                    guard let data = autoreleasepool(invoking: { image.pngData() }),
+                          (try? data.write(to: url, options: .atomic)) != nil else { return nil }
                     return url
                 }
             }.value

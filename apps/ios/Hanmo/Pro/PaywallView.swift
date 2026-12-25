@@ -25,6 +25,7 @@ struct PaywallView: View {
 
     private static let features: [(symbol: String, title: LocalizedStringKey, detail: LocalizedStringKey)] = [
         ("square.stack.3d.up", "作品不限数量", "免费版最多 \(ProStore.freeWorks) 件，示例作品不占额度"),
+        ("sparkles.rectangle.stack", "精致纸笺装饰", "洒金纹样、描金边框、角花与吉语印记"),
         ("film", "导出书写回放", "把一笔一画的书写过程存成视频"),
         ("icloud", "iCloud 同步", "作品在你的各台设备之间保持一致"),
     ]

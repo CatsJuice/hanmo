@@ -55,6 +55,10 @@ struct GalleryView: View {
         }
         // The bar takes its tone from the desk: light on a dark desk. Not the sheets below.
         .environment(\.colorScheme, scheme)
+        .onChanged(of: store.works) { works in
+            let valid = Set(works.map(\.id))
+            if !selection.isSubset(of: valid) { selection.formIntersection(valid) }
+        }
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
             if let replay {
                 PlaybackView(artwork: replay.work, recording: replay.recording) { self.replay = nil }
@@ -559,7 +563,7 @@ struct GalleryView: View {
     }
 
     private func folderCard(_ item: WorkFolder) -> some View {
-        let inside = store.works(in: item.id)
+        let inside = store.shown(in: item.id)
         let targeted = dropTarget == item.id
         let swap = AnyTransition.opacity.combined(with: .scale(scale: 0.9))
         return VStack(spacing: waterfall ? 0 : 12) {
@@ -698,7 +702,7 @@ struct NewWorkSheet: View {
             }
         } else {
             if let data = try? JSONEncoder().encode(spec) { lastSheet = data }
-            work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.works.count + 1)") : name, spec: spec)
+            work = store.create(title: name.isEmpty ? String(localized: "未命名 \(store.ownCount + 1)") : name, spec: spec)
         }
         onCreate(work)
     }
@@ -851,13 +855,35 @@ private struct GalleryLayout: Layout {
         return (frames, max(0, y - rowGap))
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 800
-        return CGSize(width: width, height: frames(width: width, subviews: subviews).height)
+    struct Cache {
+        var width: CGFloat = -1
+        var count: Int = -1
+        var waterfall: Bool = false
+        var phone: Bool = false
+        var frames: [CGRect] = []
+        var height: CGFloat = 0
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let placed = frames(width: bounds.width, subviews: subviews).frames
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func resolved(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (frames: [CGRect], height: CGFloat) {
+        if abs(cache.width - width) < 0.5, cache.count == subviews.count,
+           cache.waterfall == waterfall, cache.phone == phone {
+            return (cache.frames, cache.height)
+        }
+        let computed = frames(width: width, subviews: subviews)
+        cache = Cache(width: width, count: subviews.count, waterfall: waterfall, phone: phone,
+                      frames: computed.frames, height: computed.height)
+        return computed
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? 800
+        return CGSize(width: width, height: resolved(width: width, subviews: subviews, cache: &cache).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let placed = resolved(width: bounds.width, subviews: subviews, cache: &cache).frames
         for (view, frame) in zip(subviews, placed) {
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
                        proposal: ProposedViewSize(width: frame.width, height: frame.height))

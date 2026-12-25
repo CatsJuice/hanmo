@@ -126,7 +126,7 @@ struct ScreenCornerReader: UIViewRepresentable {
         }
 
         private func measure() -> ScreenCorners? {
-            guard window != nil else { return nil }
+            guard let window else { return nil }
             if #available(iOS 26, *) {
                 let found = ScreenCorners(size: bounds.size,
                                           topLeft: effectiveRadius(corner: .topLeft),
@@ -135,23 +135,20 @@ struct ScreenCornerReader: UIViewRepresentable {
                                           bottomRight: effectiveRadius(corner: .bottomRight))
                 if max(found.topLeft, found.topRight, found.bottomLeft, found.bottomRight) > 0 { return found }
             }
-            let r = DisplayCorner.radius ?? 0
+            let r = DisplayCorner.radius(for: window) ?? 0
             return ScreenCorners(size: bounds.size, topLeft: r, topRight: r, bottomLeft: r, bottomRight: r)
         }
     }
 }
 
-/// The screen's own corner radius, for systems before iOS 26's concentric corners.
+/// Public fallback corner radius for systems before iOS 26's concentric corners.
 enum DisplayCorner {
     /// Square-cornered screens (home button) still get a softly rounded dock.
     static let minimum: CGFloat = 16
 
-    @MainActor static var radius: CGFloat? {
-        // The key is put together so it does not sit in the binary as one string.
-        let key = ["_display", "Corner", "Radius"].joined()
-        let screen = UIScreen.main
-        guard screen.responds(to: NSSelectorFromString(key)),
-              let value = screen.value(forKey: key) as? CGFloat, value > 0 else { return nil }
-        return value
+    @MainActor static func radius(for window: UIWindow) -> CGFloat? {
+        let insets = window.safeAreaInsets
+        guard max(insets.top, insets.bottom, insets.left, insets.right) > 20 else { return nil }
+        return UIDevice.current.userInterfaceIdiom == .phone ? 47 : 18
     }
 }

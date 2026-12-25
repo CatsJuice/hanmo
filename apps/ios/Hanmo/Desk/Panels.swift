@@ -142,6 +142,13 @@ struct EffectsPanel: View {
         .padding(20)
         .frame(width: 340)
         .animation(.easeOut(duration: 0.2), value: snow != nil)
+        .onDisappear {
+            if let dragged {
+                snow?.size = dragged
+                session.snowSize = dragged
+                self.dragged = nil
+            }
+        }
     }
 }
 
@@ -502,6 +509,7 @@ struct DeskPanel: View {
             }
         }
         .padding(20)
-        .frame(width: 380)
+        .frame(width: Device.isPhone ? nil : 380)
+        .frame(maxWidth: 380)
     }
 }

@@ -13,6 +13,8 @@ struct HanmoApp: App {
         #endif
         // AirPayment: report purchases that finish outside the buy flow.
         PurchaseReporter.start()
+        let exportTmp = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
+        try? FileManager.default.removeItem(at: exportTmp)
     }
 
     var body: some Scene {

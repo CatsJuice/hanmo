@@ -67,6 +67,7 @@ struct HingeReader: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.isUserInteractionEnabled = false
+        #if !targetEnvironment(simulator)
         if #available(iOS 27.1, *) {
             let binding = $partlyOpen
             view.addInteraction(UIHingeInteraction { _, update in
@@ -74,6 +75,7 @@ struct HingeReader: UIViewRepresentable {
                 if binding.wrappedValue != now { binding.wrappedValue = now }
             })
         }
+        #endif
         return view
     }
 
