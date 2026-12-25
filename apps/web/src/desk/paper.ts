@@ -836,8 +836,18 @@ export class PaperScene implements Drawable {
       }
     }
     if (this.drawingPointer !== e.pointerId) return;
+    if (this.rubber) this.rub(e);
+    else {
+      const last = this.sample(e);
+      this.engine.move(last);
+      if (this.strokeHasSnapshot) this.recorder.add(last);
+    }
+    this.finishStroke(e);
+  };
+
+  /** The stroke, or the drag of the rubber, is over and what it left on the sheet stays. */
+  private finishStroke(e: PointerEvent) {
     if (this.rubber) {
-      this.rub(e);
       this.recorder.finish();
       this.drawingPointer = null;
       // A finger takes the outline away with it; a hovering mouse or pen keeps it.
@@ -847,30 +857,30 @@ export class PaperScene implements Drawable {
       this.wake(false);
       return;
     }
-    const last = this.sample(e);
-    this.engine.move(last);
     this.engine.end();
-    if (this.strokeHasSnapshot) {
-      this.recorder.add(last);
-      this.recorder.finish();
-    }
+    if (this.strokeHasSnapshot) this.recorder.finish();
     this.drawingPointer = null;
     this.events.onHistory?.();
     if (this.strokeHasSnapshot) this.events.onStrokeEnd?.();
     if (e.pointerType !== 'touch') this.setHover(e);
     this.wake(false);
-  };
+  }
 
   onCancel = (p: PEvent) => {
     const e = p.e;
     this.placeUp(p);
     this.touches.delete(e.pointerId);
     if (this.touches.size < 2) this.pinch = null;
-    if (this.drawingPointer === e.pointerId) this.cancelStroke();
+    // Broken off (the up never came, the window was left): the hand wrote what is there, so it
+    // stays. Where the event says the pointer is may be nowhere, so it adds nothing more.
+    if (this.drawingPointer === e.pointerId) {
+      this.finishStroke(e);
+      this.setHover(null);
+    }
   };
 
+  /** Takes the stroke back: a second finger arrived, so it was the start of a pinch. */
   private cancelStroke() {
-    // A second finger arrived (pinch): take the stroke back.
     if (!this.rubber) this.engine.cancel();
     this.recorder.abandon();
     this.rubberAt = null;
