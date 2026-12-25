@@ -41,11 +41,13 @@ fragment float snow_sense_frag(SnowFS in [[stage_in]],
     for (int j = 0; j < 2; j++) {
         for (int i = 0; i < 2; i++) {
             float2 uv = (in.pos.xy + (float2(i, j) - 0.5) * 0.5) / grid.xy;
-            float3 density = dryT.sample(smp, uv).rgb + fineT.sample(smp, uv).rgb + strokeT.sample(smp, uv).rgb
+            float4 fine = fineT.sample(smp, uv), stroke = strokeT.sample(smp, uv);
+            float3 density = dryT.sample(smp, uv).rgb + fine.rgb + stroke.rgb
                            + wetT.sample(smp, uv).rgb * 1.12;
             float peak = max(density.r, max(density.g, density.b));
             peak = 3.1 * (1.0 - exp(-peak * 1.6 / 3.1));
-            cover += 1.0 - exp(-peak);
+            // Gold is in the alpha of both, see Paper.metal.
+            cover += 1.0 - exp(-peak - max(0.0, -fine.a) - stroke.a);
         }
     }
     return cover * 0.25;

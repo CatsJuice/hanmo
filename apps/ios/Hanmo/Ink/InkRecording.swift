@@ -46,6 +46,8 @@ struct InkRecording: Codable {
         /// Ink on the brush when it touched down.
         var load: Float
         var pigment: [Float]
+        /// Gold in the ink (泥金); left out when there is none.
+        var metal: Float? = nil
         var paperID: String
         var evaporation: Float
         var seed: Float
@@ -176,7 +178,8 @@ final class InkRecorder {
         let tag = startStep()
         let stroke = InkRecording.Stroke(
             brush: brush.kind, scale: brush.scale, sensitivity: brush.sensitivity, stabilizer: brush.stabilizer,
-            load: brush.load, pigment: [brush.pigment.x, brush.pigment.y, brush.pigment.z], paperID: paper.id,
+            load: brush.load, pigment: [brush.pigment.x, brush.pigment.y, brush.pigment.z],
+            metal: brush.metal > 0 ? brush.metal : nil, paperID: paper.id,
             evaporation: evaporation, seed: seed, isPencil: first.isPencil, samples: Data())
         current = (tag, InkRecording.Op(kind: .stroke, at: Date().timeIntervalSinceReferenceDate, stroke: stroke), first.time)
         add(first)
@@ -383,6 +386,7 @@ final class InkPlayer {
         brush.stabilizer = stroke.stabilizer
         brush.load = stroke.load
         if stroke.pigment.count == 3 { brush.pigment = SIMD3(stroke.pigment[0], stroke.pigment[1], stroke.pigment[2]) }
+        brush.metal = stroke.metal ?? 0
         engine.paper = PaperKind.find(stroke.paperID)
         renderer.evaporation = stroke.evaporation
     }

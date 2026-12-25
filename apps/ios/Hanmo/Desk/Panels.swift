@@ -401,6 +401,17 @@ struct BrushPanel: View {
 struct InkPanel: View {
     @ObservedObject var session: DeskSession
 
+    /// 泥金 shines, so its swatch does.
+    private static let goldLeaf = AnyShapeStyle(LinearGradient(stops: [
+        .init(color: RGB(0.79, 0.60, 0.17).color, location: 0),
+        .init(color: RGB(0.96, 0.86, 0.42).color, location: 0.22),
+        .init(color: RGB(1.00, 0.96, 0.72).color, location: 0.36),
+        .init(color: RGB(0.86, 0.69, 0.23).color, location: 0.5),
+        .init(color: RGB(0.58, 0.41, 0.06).color, location: 0.72),
+        .init(color: RGB(0.85, 0.67, 0.22).color, location: 0.88),
+        .init(color: RGB(0.94, 0.81, 0.36).color, location: 1),
+    ], startPoint: .topLeading, endPoint: .bottomTrailing))
+
     private var custom: Binding<Color> {
         Binding(
             get: { session.ink.color.rgb.color },
@@ -419,7 +430,7 @@ struct InkPanel: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Circle()
-                                    .fill(ink.rgb.color)
+                                    .fill(ink.isGold ? Self.goldLeaf : AnyShapeStyle(ink.rgb.color))
                                     .frame(width: 38, height: 38)
                                     .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.12), lineWidth: selected ? 2.5 : 1).padding(-4))
                                 Text(ink.localizedName).font(.system(size: 12, design: .serif))

@@ -51,7 +51,15 @@ struct InkColor: Identifiable, Codable, Hashable {
         InkColor(id: "zheshi", name: "赭石", rgb: RGB(0.52, 0.27, 0.14)),
         InkColor(id: "shilv", name: "石绿", rgb: RGB(0.16, 0.45, 0.36)),
         InkColor(id: "tenghuang", name: "藤黄", rgb: RGB(0.90, 0.68, 0.12)),
+        gold,
     ]
+
+    /// 泥金: gold powder in glue. It lies on the paper as a film of metal instead of dyeing it.
+    static let gold = InkColor(id: "nijin", name: "泥金", rgb: RGB(0.83, 0.65, 0.20))
+    /// What a unit of gold adds to the brush's `pigment`, which is how the hairs and the water
+    /// show it.
+    static let goldPigment = gold.rgb.absorbance
+    var isGold: Bool { id == Self.gold.id }
 }
 
 struct InkSettings: Codable, Hashable {
@@ -63,8 +71,12 @@ struct InkSettings: Codable, Hashable {
 
     /// Pigment strength of the ink in the pool (absorbance × concentration).
     var pigment: SIMD3<Float> {
-        color.rgb.absorbance * (0.04 * pow(27, Float(concentration)))
+        if color.isGold { return InkColor.goldPigment * metal }
+        return color.rgb.absorbance * (0.04 * pow(27, Float(concentration)))
     }
+
+    /// Gold in the ink: 0 for every ink but 泥金, about 1 for one ground thick.
+    var metal: Float { color.isGold ? 0.35 + 0.75 * Float(concentration) : 0 }
 
     /// Water evaporation, units of water per second.
     var evaporation: Float { 0.04 * pow(50, Float(drying)) }

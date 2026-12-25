@@ -15,6 +15,7 @@ private struct InkUniforms {
     var px = SIMD4<Float>()
     var wash = SIMD4<Float>()
     var sway = SIMD4<Float>()
+    var metal = SIMD4<Float>()
 }
 
 /// The device being shaken or tipped, for the liquid in the vessels to slosh with.
@@ -205,7 +206,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         divergencePSO = pipeline("ink_divergence", .r16Float)
         jacobiPSO = pipeline("ink_jacobi", .r16Float)
         projectPSO = pipeline("ink_project", .rg16Float)
-        dyePSO = pipeline("ink_dye", .rg16Float)
+        dyePSO = pipeline("ink_dye", .rgba16Float)
         filmPSO = pipeline("ink_film", .r16Float)
         wavePSO = pipeline("ink_wave", .rg16Float)
         renderPSO = pipeline("ink_render", .bgra8Unorm)
@@ -225,7 +226,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         }
         vel = [texture(.rg16Float), texture(.rg16Float)]
         prs = [texture(.r16Float), texture(.r16Float)]
-        dye = [texture(.rg16Float), texture(.rg16Float)]
+        dye = [texture(.rgba16Float), texture(.rgba16Float)]
         wave = [texture(.rg16Float), texture(.rg16Float)]
         dvg = texture(.r16Float)
         film = [texture(.r16Float, size: Self.filmGrid), texture(.r16Float, size: Self.filmGrid)]
@@ -454,6 +455,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         u.brushInk = SIMD4(kind.handle.vec, impulse - (inPool ? 0.03 * min(speed, 2) : 0))
         u.poolInk = water ? SIMD4(brush.waterMurk, 1) : SIMD4(brush.poolPigment, 0)
         u.wash = SIMD4(brush.pigment, releasing ? 1 : 0)
+        u.metal.x = !water && brush.poolMetal > 0 ? 1 : 0
         u.px = SIMD4(Float(drawableSize.width), Float(drawableSize.height), 1 / Float(Self.grid), 1 / Float(Self.grid))
         // How hard a pull of 1 g tilts the surface, per step.
         let ring: Float = 2 * .pi * 2.2

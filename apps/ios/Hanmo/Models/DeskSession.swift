@@ -17,6 +17,10 @@ final class BrushState {
     var pigment = SIMD3<Float>(repeating: 2.4)
     /// 砚池里墨的色料强度
     var poolPigment = SIMD3<Float>(repeating: 2.4)
+    /// 笔上墨里的金（泥金），0 为没有
+    var metal: Float = 0
+    /// 砚池里墨的金
+    var poolMetal: Float = 0
     /// 清水盂里已经洗进去的墨（吸收率）。换水归零。
     var waterMurk = SIMD3<Float>()
 
@@ -27,15 +31,33 @@ final class BrushState {
         SIMD3(exp(-pigment.x), exp(-pigment.y), exp(-pigment.z))
     }
 
+    /// 0…1: how much the ink on the brush behaves like gold paste rather than like water.
+    var body: Float { min(1, metal / 0.35) }
+
+    /// The dye in the ink besides its gold. Gold hides what little of another ink is left in it.
+    var dye: SIMD3<Float> {
+        guard metal > 0 else { return pigment }
+        let show = 1 - min(1, metal)
+        return simd_max(pigment - InkColor.goldPigment * metal, .zero) * (show * show)
+    }
+
+    private func mixMetal(_ v: Float) {
+        // The last trace goes, or a brush once dipped in gold would never be quite rid of it.
+        metal = poolMetal == 0 && v < 0.02 ? 0 : v
+    }
+
     /// 蘸墨：笔在砚池中停留，墨量上升并与池中墨色按量混合。
     func dip(dt: Float, press: Float) {
         let added = min(1 - load, dt * (0.9 + 1.6 * press))
         guard added > 0 else {
-            pigment += (poolPigment - pigment) * min(1, dt * 1.5)
+            let k = min(1, dt * 1.5)
+            pigment += (poolPigment - pigment) * k
+            mixMetal(metal + (poolMetal - metal) * k)
             return
         }
         let total = load + added
         pigment = (pigment * load + poolPigment * added) / max(total, 1e-4)
+        mixMetal((metal * load + poolMetal * added) / max(total, 1e-4))
         load = total
     }
 
@@ -90,7 +112,11 @@ final class DeskSession: ObservableObject {
         didSet { brushState.scale = Float(brushScale); persist() }
     }
     @Published var ink: InkSettings {
-        didSet { brushState.poolPigment = ink.pigment; persist() }
+        didSet {
+            brushState.poolPigment = ink.pigment
+            brushState.poolMetal = ink.metal
+            persist()
+        }
     }
     /// 压感灵敏度 0…1
     @Published var pressure: Double {
@@ -141,6 +167,8 @@ final class DeskSession: ObservableObject {
         brushState.scale = Float(brushScale)
         brushState.poolPigment = ink.pigment
         brushState.pigment = ink.pigment
+        brushState.poolMetal = ink.metal
+        brushState.metal = ink.metal
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             Task { @MainActor in

@@ -2,10 +2,16 @@
 //
 //   wet   (RGBA16F)  rgb = mobile pigment (absorbance), a = water
 //   dry   (RGBA16F)  rgb = pigment fixed in the fibres (absorbance)
+//   fine  (RGBA16F)  the same at display resolution, and in a the film of gold (泥金) lying on the
+//                    sheet: minus its thickness. Files from before there was gold hold numbers
+//                    above zero there, which mean nothing.
 //   paper (RGBA8)    r = permeability / 1.5, g = surface grain, b = visible fibre, a = gold flecks
 //
 // Colour on screen is `paper * exp(-(dry + wet))`, so overlapping washes darken the way real ink does.
+// Gold does not dye the paper but covers it: `rgb` over gold is ink written on top of it, and what
+// was under the gold is taken out when the gold is laid (see COVER_FS).
 import { NOISE_GLSL } from '../gl';
+import { GOLD_GLSL } from './gold';
 
 const HEAD = /* glsl */ `#version 300 es
 precision highp float;
@@ -74,7 +80,7 @@ layout(location = 0) in vec4 aTipRoot; // tip.xy, root.xy (sim px)
 layout(location = 1) in vec4 aRadii;   // tip radius, root radius, dryness, distance along stroke
 layout(location = 2) in vec4 aPigment; // rgb pigment, a water
 layout(location = 3) in vec4 aMisc;    // edge raggedness, bristle seed, axis.xy
-layout(location = 4) in vec4 aExtra;   // how far a wet edge feathers into the paper (px)
+layout(location = 4) in vec4 aExtra;   // how far a wet edge feathers into the paper (px), thickness of the gold
 layout(location = 5) in vec2 aCorner;  // per vertex: 0/1 corners of the quad
 uniform vec2 uSimSize;
 flat out vec4 sTipRoot;
@@ -117,6 +123,9 @@ vec4 paperAt(sampler2D paper, vec2 p) {
   return texelFetch(paper, clamp(ivec2(p), ivec2(0), sz - 1), 0);
 }
 
+// Set by stampContact: how far inside the footprint the pixel is, and how loaded its hair.
+float contactDepth, contactCarry;
+
 // How much of the footprint actually touches the paper at this pixel. p is in sim px.
 float stampContact(vec2 p, vec4 pt, float edge) {
   float d = teardrop(p, sTipRoot.xy, sTipRoot.zw, sRadii.x, sRadii.y);
@@ -132,6 +141,8 @@ float stampContact(vec2 p, vec4 pt, float edge) {
   float bn = vnoise(vec2(lat * hairs + sMisc.y * 31.0, along * 0.006));
   float bfine = vnoise(vec2(lat * hairs * 3.3 + sMisc.y * 11.0, along * 0.02));
   float carry = 0.6 * bn + 0.4 * bfine;
+  contactDepth = -d;
+  contactCarry = carry;
 
   float dry = sRadii.z;
   float t = 0.24 + 0.4 * dry - 0.55 * (1.0 - smoothstep(0.0, 0.12, dry));
@@ -161,7 +172,15 @@ void main() {
   vec4 pt = texture(uPaper, p / uA.zw);
   pt.g = mix(pt.g, vnoise(p * 2.9 + 41.0), 0.3);
   float c = stampContact(p, pt, 0.8 / uA.x);
-  outColor = vec4(sPigment.rgb * uA.y * c, c);
+  float film = 0.0;
+  if (sExtra.y > 0.0) {
+    // Paste stands proud of the paper: rounded off towards its edges, combed by the hairs.
+    float dome = sin(1.5708 * saturate(contactDepth / (0.6 * sRadii.y)));
+    float t = sExtra.y * (0.45 + 0.55 * dome) * (0.65 + 0.7 * contactCarry);
+    // The thickness that covers as much of the pixel as this film over its part of it.
+    film = -log(1.0 - min(c * (1.0 - exp(-t)), 0.999));
+  }
+  outColor = vec4(sPigment.rgb * uA.y * c, film);
 }`;
 
 /** Ink seeping out of a resting brush: adds up over time. */
@@ -214,6 +233,40 @@ in vec2 vUV;
 uniform sampler2D uSrc;
 out vec4 outColor;
 void main() { outColor = texture(uSrc, vUV); }`;
+
+/** Folds a finished stroke's detail into the sheet, where gold is kept as minus its thickness. */
+export const FOLD_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uSrc;
+out vec4 outColor;
+void main() { outColor = texture(uSrc, vUV) * vec4(1.0, 1.0, 1.0, -1.0); }`;
+
+/** Gold hides what it is laid over: blended as `dst.rgb * (1 - alpha)`. */
+export const COVER_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uSrc;
+layout(location = 0) out vec4 outWet;
+layout(location = 1) out vec4 outDry;
+void main() {
+  outWet = vec4(0.0, 0.0, 0.0, 1.0 - exp(-texture(uSrc, vUV).a));
+  outDry = outWet;
+}`;
+
+/** The same for the detail layer alone. */
+export const COVER_FINE_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uSrc;
+out vec4 outColor;
+void main() { outColor = vec4(0.0, 0.0, 0.0, 1.0 - exp(-texture(uSrc, vUV).a)); }`;
+
+/** Nothing: blended with MIN on alpha, it clears what old files hold there. */
+export const NOTHING_FS = /* glsl */ `#version 300 es
+precision highp float;
+out vec4 outColor;
+void main() { outColor = vec4(0.0); }`;
 
 /** Moves what the stroke layer gained this frame onto the sheet. */
 export const TRANSFER_FS = /* glsl */ `#version 300 es
@@ -284,7 +337,7 @@ void main() {
 
 // MARK: Presenting the sheet
 
-export const COMPOSITE_FS = HEAD + /* glsl */ `
+export const COMPOSITE_FS = HEAD + GOLD_GLSL + /* glsl */ `
 uniform sampler2D uWet;
 uniform sampler2D uDry;
 uniform sampler2D uPaperT;
@@ -304,10 +357,52 @@ uniform vec4 uGuideColor; // rgb, alpha
 uniform vec4 uHover;      // uv.xy, height 0…1, strength
 uniform vec4 uMisc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
 uniform float uViewH;     // target height in px, to turn gl_FragCoord.y downwards
+uniform vec4 uGold;       // gold on the sheet (0/1), sheet size in cm
 out vec4 outColor;
 
 float lineMask(float dist, float halfWidth) {
   return 1.0 - smoothstep(halfWidth - 0.6, halfWidth + 0.6, dist);
+}
+
+// Thickness of the gold.
+float goldFilm(vec2 uv) { return max(0.0, -texture(uFine, uv).a) + texture(uStroke, uv).a; }
+// Its height: where it is thick already, more of it hardly shows.
+float goldHeight(vec2 uv) { return 1.0 - exp(-goldFilm(uv) / 2.4); }
+
+// The paper buckles a little under the paste as it dries, in long soft folds.
+float goldFolds(vec2 p) {
+  p += 1.1 * vec2(vnoise(p * 0.45 + 5.0), vnoise(p * 0.45 + 27.0));
+  vec2 q = vec2(0.88 * p.x + 0.47 * p.y, -0.47 * p.x + 0.88 * p.y);
+  // Tight in some places and slack in others.
+  float tight = smoothstep(0.3, 0.75, vnoise(p * 0.38 + 53.0));
+  return vnoise(q * vec2(0.40, 0.95) + 11.0) * 0.52 + vnoise(q * vec2(0.8, 2.6) + 31.0) * 0.17 * tight + vnoise(p * 2.4 + 71.0) * 0.045;
+}
+
+vec3 goldColor(vec2 uv, float wetness) {
+  vec2 cm = uGold.yz;
+  vec2 p = uv * cm;
+  float pxCM = uRect.z / cm.x;
+  float e = max(0.013, 0.8 / pxCM);
+  vec2 dx = vec2(e / cm.x, 0.0), dy = vec2(0.0, e / cm.y);
+  // Slopes: height over distance, both in cm.
+  vec2 relief = vec2(goldHeight(uv + dx) - goldHeight(uv - dx), goldHeight(uv + dy) - goldHeight(uv - dy)) * 0.034 / (2.0 * e);
+  float f = goldFolds(p);
+  vec2 folds = vec2(goldFolds(p + vec2(0.05, 0.0)) - f, goldFolds(p + vec2(0.0, 0.05)) - f) / 0.05;
+  // Flakes of the powder, each lying its own way.
+  vec2 g = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 64.0;
+  vec2 flake = 1.3 * (vec2(vnoise(g), vnoise(g + 71.0)) - 0.5) + 0.6 * (vec2(vnoise(g * 0.37), vnoise(g * 0.37 + 19.0)) - 0.5);
+  vec2 cell = floor(g * 0.8);
+  float seen = clamp(pxCM / 50.0, 0.3, 1.0);
+  vec3 n = normalize(vec3(-relief - folds * 1.05 - flake * 0.28 * seen, 1.0));
+  float facing = dot(n.xy, GOLD_LIGHT);
+  float tone = 0.62 + (0.85 + 0.2 * wetness) * facing + 0.06 * (0.5 - uv.y);
+  // Now and then a flake catches the lamp.
+  float spark = step(0.985, hash21(cell + 13.0)) * smoothstep(-0.1, 0.25, facing) * seen;
+  vec3 c = goldRamp(tone + 0.35 * spark);
+  // Still wet, it has a skin of water that mirrors the lamp itself.
+  vec3 nw = normalize(vec3(-relief * 0.8 - folds * 0.8, 1.0));
+  vec3 h = normalize(vec3(GOLD_LIGHT * 0.75, 0.66) + vec3(0.0, 0.0, 1.0));
+  return c + wetness * 0.45 * pow(saturate(dot(nw, h)), 70.0);
 }
 
 void main() {
@@ -419,28 +514,50 @@ void main() {
   vec2 ratio = vec2(textureSize(uFine, 0)) / uRect.zw;
   int taps = clamp(int(ceil(max(ratio.x, ratio.y) - 0.25)), 1, 4);
   vec3 fine = vec3(0.0);
+  // How much of what was there before the stroke in progress shows through its gold, and how
+  // much of the pixel gold covers.
+  float under = 0.0, gold = 0.0;
   for (int j = 0; j < 4; j++) {
     if (j >= taps) break;
     for (int i = 0; i < 4; i++) {
       if (i >= taps) break;
       vec2 o = (vec2(i, j) + 0.5) / float(taps) - 0.5;
       vec2 q = uv + o / uRect.zw;
-      fine += texture(uFine, q).rgb + texture(uStroke, q).rgb;
+      vec4 f = texture(uFine, q), s = texture(uStroke, q);
+      float clear = exp(-s.a);
+      fine += f.rgb * clear + s.rgb;
+      under += clear;
+      gold += 1.0 - exp(-max(0.0, -f.a) - s.a);
     }
   }
-  fine /= float(taps * taps);
-  vec3 density = dry + fine + wet.rgb * 1.12;
+  float share = 1.0 / float(taps * taps);
+  fine *= share;
+  under *= share;
+  gold *= share;
+  vec3 density = (dry + wet.rgb * 1.12) * under + fine;
   // Ink piles up to an opaque film rather than darkening without limit.
   float peak = max(density.r, max(density.g, density.b));
   density *= peak > 1e-4 ? 3.1 * (1.0 - exp(-peak * 1.6 / 3.1)) / peak : 1.0;
-  col *= exp(-density);
+  vec3 through = exp(-density);
+  vec3 metal = vec3(0.0);
+  if (uGold.x > 0.5) {
+    if (gold > 0.002) metal = goldColor(uv, saturate(wet.a * 5.0)) * through;
+    if (!bare && gold < 0.98) {
+      // The film is thick enough to throw a shadow on the paper beside it.
+      vec2 off = GOLD_LIGHT * max(0.022, 1.0 / (uRect.z / uGold.y)) / uGold.yz;
+      float beside = 0.5 * (2.0 - exp(-goldFilm(uv + off)) - exp(-goldFilm(uv + off * 0.45)));
+      col *= 1.0 - 0.42 * max(0.0, beside - gold);
+    }
+  }
+  col *= through;
 
   if (bare) {
     // The least see-through cover that gives this colour over white, premultiplied.
     float a = 1.0 - min(col.r, min(col.g, col.b));
-    outColor = vec4(max(col - (1.0 - a), 0.0), a);
+    outColor = mix(vec4(max(col - (1.0 - a), 0.0), a), vec4(min(metal, 1.0), 1.0), gold);
     return;
   }
+  col = mix(col, metal, gold);
 
   // Shadow of the hovering brush tip.
   if (uHover.w > 0.0) {
@@ -470,10 +587,11 @@ void main() {
   for (int j = 0; j < 2; j++) {
     for (int i = 0; i < 2; i++) {
       vec2 uv = (gl_FragCoord.xy + (vec2(i, j) - 0.5) * 0.5) / uGrid;
-      vec3 density = texture(uDry, uv).rgb + texture(uFine, uv).rgb + texture(uStroke, uv).rgb + texture(uWet, uv).rgb * 1.12;
+      vec4 f = texture(uFine, uv), s = texture(uStroke, uv);
+      vec3 density = texture(uDry, uv).rgb + f.rgb + s.rgb + texture(uWet, uv).rgb * 1.12;
       float peak = max(density.r, max(density.g, density.b));
       peak = 3.1 * (1.0 - exp(-peak * 1.6 / 3.1));
-      cover += 1.0 - exp(-peak);
+      cover += 1.0 - exp(-peak - max(0.0, -f.a) - s.a);
     }
   }
   outColor = vec4(cover * 0.25);

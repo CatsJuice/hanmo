@@ -5,7 +5,8 @@ using namespace metal;
 //
 //   vel   (RG16F)  velocity of the ink in the pool, uv / second (stable-fluids solver)
 //   prs   (R16F)   pressure
-//   dye   (RG16F)  r = streaks carried by the flow (so stirring is visible on dark ink)
+//   dye   (RGBA16F) r = streaks carried by the flow (so stirring is visible on dark ink), gb = where
+//                  the ink here has come from, as an offset in uv: it winds up the silk of gold ink
 //   film  (R16F)   ink left on the porcelain by 逼墨, at a finer grid: a thin layer stays where
 //                  it is as a stain, anything thicker runs back down the wall into the pool
 //   wave  (RG16F)  r = surface height, g = previous height (ripples)
@@ -27,6 +28,7 @@ struct InkU {
     float4 wash;     // water bowl: pigment coming off the brush, how fast (0 = nothing)
     float4 sway;     // xy = tilt a shaken vessel pushes the surface towards, per step; zw = how far the
                      // body of liquid has swung to one side
+    float4 metal;    // x = 1 for gold ink (泥金): metal to look at, and thicker to stir
 };
 
 static constant float RP = 0.60; // edge of the ink
@@ -34,6 +36,9 @@ static constant float RI = 0.80; // top of the wall
 static constant float RO = 0.95; // outer edge
 // How readily the waterline follows the height of the surface at the wall.
 static constant float HEAVE = 8.0;
+
+// 泥金: towards the light, across the bowl (y down): the upper left. As in Paper.metal.
+static constant float2 GOLD_LIGHT = float2(-0.6, -0.8);
 
 static float ihash(float2 p) {
     float3 p3 = fract(float3(p.xyx) * 0.1031);
@@ -55,14 +60,28 @@ static float brushFalloff(float2 uv, float2 center, float radius) {
 
 // MARK: Fluid
 
+// How far from the tip the ink is taken along. A big tuft nearly fills the pool, but the ink
+// slips in among its hairs: it does not push the whole of it about like a paddle.
+static float stirReach(constant InkU &u) { return min(u.brushB.z, 0.065 + 0.27 * u.brushB.z); }
+
 fragment float4 ink_advect(FSOut in [[stage_in]], texture2d<float> vel [[texture(0)]], sampler s [[sampler(0)]],
                            constant InkU &u [[buffer(0)]]) {
     float dt = u.brushB.w;
     float2 v = vel.sample(s, in.uv).xy;
-    float2 nv = vel.sample(s, in.uv - v * dt).xy * 0.988;
-    // The tuft drags the ink around it along.
-    float fall = brushFalloff(in.uv, u.brush.xy, u.brushB.z) * u.brushB.x;
-    nv = mix(nv, u.brush.zw, saturate(fall * 0.85));
+    float2 nv = vel.sample(s, in.uv - v * dt).xy * mix(0.988, 0.972, u.metal.x); // gold is thick and sooner comes to rest
+    // The tuft drags the ink around it along, and what it pushes ahead comes back round either
+    // side: the curl of a stream function, so nothing piles up and eddies peel off behind.
+    float reach = stirReach(u);
+    float2 d = in.uv - u.brush.xy;
+    float fall = brushFalloff(in.uv, u.brush.xy, reach);
+    float across = u.brush.z * d.y - u.brush.w * d.x;
+    float2 drag = u.brush.zw + across * 2.0 / (reach * reach) * float2(-d.y, d.x);
+    // Between its locks of hair a big tuft lets the ink through.
+    float speed = length(u.brush.zw);
+    float locks = inoise(float2(across / max(speed, 1e-4) * 46.0, 7.0));
+    drag *= 1.0 + 0.6 * (locks - 0.5) * smoothstep(0.08, 0.18, u.brushB.z);
+    float hold = saturate(1.6 * fall) * u.brushB.x * smoothstep(0.0, 0.05, speed);
+    nv = mix(nv, drag * min(1.0, fall * 1.6), hold * 0.85);
     float r = length(in.uv * 2.0 - 1.0);
     nv *= 1.0 - smoothstep(RP - 0.07, RP, r);
     return float4(nv, 0.0, 1.0);
@@ -102,17 +121,19 @@ fragment float4 ink_dye(FSOut in [[stage_in]], texture2d<float> dye [[texture(0)
 
     // Streaks ride the flow and slowly dissolve.
     float2 v = vel.sample(s, in.uv).xy;
-    float streak = dye.sample(s, in.uv - v * dt).r;
-    streak *= 1.0 - 0.35 * dt;
+    float4 was = dye.sample(s, in.uv - v * dt);
+    float streak = was.r;
+    float2 from = was.gb - v * dt;
+    streak *= 1.0 - mix(0.35, 0.12, u.metal.x) * dt; // in gold the marks of stirring stay a while
     float speed = length(u.brush.zw);
-    float fall = brushFalloff(in.uv, u.brush.xy, u.brushB.z * 0.55) * u.brushB.x;
+    float fall = brushFalloff(in.uv, u.brush.xy, stirReach(u) * 0.55) * u.brushB.x;
     float grainy = 0.55 + 0.9 * inoise(in.uv * 90.0 + u.film.w * 3.0);
     // In clear water only ink leaving the brush shows; in the ink it is the stirring itself.
     float source = u.poolInk.w > 0.5 ? u.wash.w * (0.35 + min(speed, 2.0)) * 1.6 : min(speed, 2.0);
     streak = saturate(streak + fall * source * dt * 2.2 * grainy);
     streak *= 1.0 - smoothstep(RP - 0.03, RP + 0.01, r);
 
-    return float4(streak, 0, 0, 1);
+    return float4(streak, from, 1);
 }
 
 static float segmentDistance(float2 p, float2 a, float2 b) {
@@ -158,7 +179,7 @@ fragment float4 ink_film(FSOut in [[stage_in]], texture2d<float> film [[texture(
     float mHere = max(0.0, h - pin);
     float mUp = max(0.0, film.sample(s, up).r - filmPin(up));
     float m = max(mHere, mUp);
-    float speed = slope * lane * (0.006 + 0.22 * m + 0.55 * m * m);
+    float speed = slope * lane * (0.006 + 0.22 * m + 0.55 * m * m) * (1.0 - 0.65 * u.metal.x);
     float2 src = in.uv - down * min(speed, 0.6) * dt;
     float arriving = max(0.0, film.sample(s, src).r - filmPin(src));
     // Beads pull their neighbours in sideways (surface tension).
@@ -203,9 +224,9 @@ fragment float4 ink_wave(FSOut in [[stage_in]], texture2d<float> wave [[texture(
     float2 hc = wave.sample(s, p).rg;
     float lap = wave.sample(s, p - float2(t.x, 0)).r + wave.sample(s, p + float2(t.x, 0)).r
               + wave.sample(s, p - float2(0, t.y)).r + wave.sample(s, p + float2(0, t.y)).r - 4.0 * hc.r;
-    float h = hc.r + (hc.r - hc.g) * 0.975 + 0.23 * lap;
-    h += brushFalloff(p, u.brush.xy, u.brushB.z * 0.5) * u.brushInk.w;
-    h *= 0.996;
+    float h = hc.r + (hc.r - hc.g) * mix(0.975, 0.9, u.metal.x) + 0.23 * lap;
+    h += brushFalloff(p, u.brush.xy, u.brushB.z * 0.5) * u.brushInk.w * (1.0 - 0.4 * u.metal.x);
+    h *= mix(0.996, 0.965, u.metal.x);
     // A shaken vessel throws the liquid to one side: the whole surface is pushed towards a
     // tilt, smoothly, so it sloshes as one body rather than in fronts off the wall.
     h += dot(p * 2.0 - 1.0, u.sway.xy);
@@ -233,6 +254,43 @@ static float capsuleSD(float2 p, float2 a, float2 b, float ra, float rb) {
 // Premultiplied "source over".
 static float4 over(float4 dst, float3 rgb, float a) {
     return float4(rgb * a + dst.rgb * (1.0 - a), a + dst.a * (1.0 - a));
+}
+
+// Gold lying in the bowl, after a photograph: burnt orange where it turns from the light, clear
+// yellow where it faces it.
+static float3 goldPool(float tone) {
+  float3 c = mix(float3(0.60, 0.30, 0.0), float3(0.76, 0.47, 0.0), smoothstep(0.0, 0.35, tone));
+  c = mix(c, float3(0.87, 0.65, 0.01), smoothstep(0.28, 0.62, tone));
+  c = mix(c, float3(0.97, 0.83, 0.04), smoothstep(0.58, 0.92, tone));
+  return mix(c, float3(1.0, 0.95, 0.50), smoothstep(0.92, 1.3, tone));
+}
+static float2 goldTwist(float2 p, float2 o, float turn, float size) {
+  float2 d = p - o;
+  float a = turn * exp(-dot(d, d) / (size * size));
+  float k = cos(a), q = sin(a);
+  return o + float2(d.x * k - d.y * q, d.x * q + d.y * k);
+}
+// The silk of a pool that has been stirred and left: flakes lie along the way the brush last
+// drove them, so plain blots are wound up by a few eddies. x = the bands, y = the hair-fine
+// streaks in them, both about -0.5...0.5.
+static float2 goldSilk(float2 c) {
+  // Left as after a few turns of the brush: the middle went round, the rim stayed behind.
+  float a = 3.0 * dot(c, c) - 3.4 * (1.0 - smoothstep(0.06, 0.56, length(c - float2(0.03, 0.02)))), k = cos(a), q = sin(a);
+  float2 p = float2(c.x * k - c.y * q, c.x * q + c.y * k);
+  p = goldTwist(p, float2(-0.26, 0.20), -2.0, 0.20);
+  p = goldTwist(p, float2(0.24, -0.30), 1.9, 0.22);
+  p = goldTwist(p, float2(0.07, 0.05), 6.2, 0.33);
+  p += (float2(inoise(c * 3.0 + 3.0), inoise(c * 3.0 + 17.0)) - 0.5) * 0.16;
+  float broad = inoise(p * float2(2.3, 4.2) + 5.3);
+  float f = fract(broad * 2.6 + p.x * 0.8);
+  float fold = smoothstep(0.0, 0.13, f) * (1.0 - smoothstep(0.13, 0.9, f));
+  float where = smoothstep(0.35, 0.75, inoise(p * 2.7 + 71.0));
+  float fine = inoise(p * float2(7.0, 26.0) + 11.0) * 0.6 + inoise(p * float2(15.0, 60.0) + 37.0) * 0.4 - 0.5;
+  // Wound tighter than the pixels, they are just a sheen.
+  float tight = length(fwidth(p));
+  fine *= 1.0 - smoothstep(0.015, 0.05, tight);
+  where *= 1.0 - smoothstep(0.03, 0.08, tight);
+  return float2((broad - 0.5) * 1.15 + (fold - 0.35) * 0.55 * where, fine);
 }
 
 fragment float4 ink_render(FSOut in [[stage_in]],
@@ -333,7 +391,7 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     float3 warm = float3(1.0, 0.975, 0.93);
 
     // The brush mirrored in the ink: seen from straight above, the image lies under the brush.
-    float mirror = 0.0;
+    float mirror = 0.0, shade = 0.0;
     float3 mirrorTint = float3(0.0);
     float ring = 0.0;
     if (u.film.z > 0.5) {
@@ -353,6 +411,10 @@ fragment float4 ink_render(FSOut in [[stage_in]],
         float handleA = (1.0 - smoothstep(-soft, soft, sdh)) * fade * (1.0 - tuftA);
         // A dark tuft blocks the light it would have mirrored; the pale handle shows faintly.
         mirror = tuftA * 0.75 + handleA * 0.35;
+        // Gold is too dull to mirror it: the brush only shades it softly, and the point, under the
+        // paste, not at all.
+        shade = (1.0 - smoothstep(-0.03, 0.06, capsuleSD(uv - float2(0.012, 0.016), tip, root, 0.003, rr))) * fade
+                    * smoothstep(0.02, 0.16, dot(uv - tip, dir));
         float lat = dot(p - tip, float2(-dir.y, dir.x)) / max(rr, 1e-3);
         mirrorTint = u.brushInk.rgb * handleA * 0.13 * (1.0 - 0.5 * lat * lat);
         // Where the hairs break the surface the ink climbs them a little.
@@ -367,6 +429,40 @@ fragment float4 ink_render(FSOut in [[stage_in]],
     // Meniscus: a thin bright line where the ink climbs the porcelain, on the side facing the light.
     float men = exp(-pow((r - rp) / 0.007, 2.0));
     col += men * (0.05 + 0.13 * saturate(-dot(e, L.xy) * 1.4));
+
+    if (u.metal.x > 0.5) {
+        // 泥金: a film of metal powder rather than a dye.
+        float cover = 1.0 - exp(-(depth * 9.0 + film * 7.0 * (1.0 - liquid)));
+        // Steep ripples are held back, or the whole pool turns to glare and black.
+        float2 swell = slope * 1.5 + gs * 2.2;
+        swell *= 0.42 / (0.42 + length(swell));
+        // At rest it is a level mirror, dull like satin, that climbs the porcelain at the edge.
+        float climb = smoothstep(rp - 0.09, rp, r);
+        float2 lean = -swell - e * climb * climb * 0.5;
+        float2 lq = (c + lean * 0.8 - float2(-0.12, -0.16)) / 0.42;
+        float lamp = exp(-dot(lq, lq));
+        float2 silk = goldSilk(c + dye.sample(s, uv).gb * 2.0);
+        float still = 0.37 + 0.32 * lamp + 0.75 * dot(lean, GOLD_LIGHT) + max(silk.x, -0.42) * (0.50 + 0.25 * lamp)
+                    + silk.y * (0.12 + 0.12 * lamp) + 0.12 * streak;
+        float2 wallN = n.xy * 0.5 - gf * 2.4;
+        float tone = mix(0.50 + 0.8 * dot(wallN, GOLD_LIGHT), still, liquid);
+        // The powder is too fine to see grain by grain.
+        tone += (inoise(uv * 260.0) - 0.5) * (0.04 + 0.07 * lamp * liquid);
+        float3 metal = goldPool(tone);
+        // The window, stretched thin where the surface curves up to the wall; stirring breaks it.
+        float across = (r - (rp - 0.075) - swell.x * 0.12) / 0.034;
+        float lit = dot(e, normalize(float2(0.86, 0.5)) + swell * 0.6);
+        float window = (1.0 - smoothstep(0.1, 1.0, abs(across) + 0.8 * smoothstep(0.99, 0.90, lit))) * smoothstep(0.90, 0.95, lit);
+        float back = exp(-pow((r - (rp - 0.035)) / 0.012, 2.0)) * smoothstep(0.55, 0.95, dot(e, normalize(float2(-0.92, 0.4))));
+        metal = mix(metal, float3(1.0, 0.985, 0.86), liquid * (1.0 - shade) * max(window * 0.9, back * 0.6));
+        metal *= float3(1.0) - float3(0.14, 0.22, 0.30) * shade * liquid;
+        metal += liquid * (glint * 0.3 + ring) + gloss * wetFilm * (1.0 - liquid);
+        // The wall shades the ink under it.
+        metal *= float3(1.0) - float3(0.2, 0.34, 0.4) * liquid * smoothstep(rp - 0.12, rp, r) * saturate(dot(e, L.xy) * 1.3);
+        // and is lit by it in turn.
+        porcelain *= mix(float3(1.0), float3(1.0, 0.90, 0.70), 0.8 * (1.0 - smoothstep(RP, RI + 0.02, r)));
+        col = mix(porcelain, metal, cover);
+    }
 
     float body = 1.0 - smoothstep(RO - aa, RO + aa, r);
     outc = over(outc, col, body);

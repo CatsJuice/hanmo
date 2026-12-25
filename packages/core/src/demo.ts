@@ -65,6 +65,7 @@ export class DemoPlayer {
   private index = 0;
   private started: number | null = null;
   private basePigment: [number, number, number] | null = null;
+  private baseMetal = 0;
   private baseSensitivity = 0.35;
 
   constructor(
@@ -106,6 +107,8 @@ export class DemoPlayer {
       const a = absorbance(INK_COLORS[0].rgb);
       const dil = stroke.dilution ?? 1;
       this.basePigment = [...engine.brush.pigment];
+      this.baseMetal = engine.brush.metal;
+      engine.brush.metal = 0;
       this.baseSensitivity = engine.brush.sensitivity;
       engine.brush.sensitivity = 1;
       engine.brush.pigment = [a[0] * 0.66 * dil, a[1] * 0.66 * dil, a[2] * 0.66 * dil];
@@ -121,7 +124,10 @@ export class DemoPlayer {
     } else if (engine.isActive) {
       engine.move(this.sample(stroke, 1, now));
       engine.end();
-      if (this.basePigment) engine.brush.pigment = this.basePigment;
+      if (this.basePigment) {
+        engine.brush.pigment = this.basePigment;
+        engine.brush.metal = this.baseMetal;
+      }
       engine.brush.sensitivity = this.baseSensitivity;
       this.onEnd();
     } else if (elapsed > hold + stroke.duration + (stroke.pause ?? 0.35)) {

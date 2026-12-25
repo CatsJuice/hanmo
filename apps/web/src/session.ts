@@ -1,7 +1,7 @@
 // Port of DeskSession (apps/ios/Hanmo/Models/DeskSession.swift): the brush, ink and pen settings,
 // kept in localStorage between visits.
 import { host } from './host';
-import { BrushState, defaultInk, findBrush, inkPigment, type BrushKind, type InkSettings } from '@hanmo/core';
+import { BrushState, defaultInk, findBrush, inkMetal, inkPigment, type BrushKind, type InkSettings } from '@hanmo/core';
 
 const read = <T,>(key: string, fallback: T): T => {
   try {
@@ -58,6 +58,7 @@ export class DeskSession {
     b.stabilizer = this.state.stabilizer;
     b.poolPigment = inkPigment(this.state.ink);
     b.pigment = [...b.poolPigment];
+    b.metal = b.poolMetal = inkMetal(this.state.ink);
     this.timer = window.setInterval(() => {
       if (Math.abs(b.load - this.state.load) > 0.004) this.set({ load: b.load });
     }, 120);
@@ -94,6 +95,7 @@ export class DeskSession {
 
   setInk(ink: InkSettings) {
     this.brushState.poolPigment = inkPigment(ink);
+    this.brushState.poolMetal = inkMetal(ink);
     write('ink', ink);
     this.set({ ink });
   }

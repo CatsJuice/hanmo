@@ -1,5 +1,5 @@
 // Port of BrushState in apps/ios/Hanmo/Models/DeskSession.swift.
-import { BRUSHES, type BrushKind, type Vec3 } from './models';
+import { BRUSHES, GOLD_PIGMENT, type BrushKind, type Vec3 } from './models';
 
 /** Live state of the brush in the hand. Mutated at input rate; deliberately not reactive. */
 export class BrushState {
@@ -16,6 +16,10 @@ export class BrushState {
   pigment: Vec3 = [2.4, 2.4, 2.4];
   /** 砚池里墨的色料强度 */
   poolPigment: Vec3 = [2.4, 2.4, 2.4];
+  /** 笔上墨里的金（泥金），0 为没有 */
+  metal = 0;
+  /** 砚池里墨的金 */
+  poolMetal = 0;
   /** 清水盂里已经洗进去的墨（吸收率）。换水归零。 */
   waterMurk: Vec3 = [0, 0, 0];
 
@@ -28,19 +32,40 @@ export class BrushState {
     return [Math.exp(-this.pigment[0]), Math.exp(-this.pigment[1]), Math.exp(-this.pigment[2])];
   }
 
+  /** 0…1: how much the ink on the brush behaves like gold paste rather than like water. */
+  get body() {
+    return Math.min(1, this.metal / 0.35);
+  }
+
+  /** The dye in the ink besides its gold. Gold hides what little of another ink is left in it. */
+  get dye(): Vec3 {
+    const m = this.metal;
+    if (m <= 0) return this.pigment;
+    const show = (1 - Math.min(1, m)) ** 2;
+    const at = (i: number) => Math.max(0, this.pigment[i] - GOLD_PIGMENT[i] * m) * show;
+    return [at(0), at(1), at(2)];
+  }
+
   /** 蘸墨：笔在砚池中停留，墨量上升并与池中墨色按量混合。 */
   dip(dt: number, press: number) {
     const added = Math.min(1 - this.load, dt * (0.9 + 1.6 * press));
     if (!(added > 0)) {
       const k = Math.min(1, dt * 1.5);
       for (let i = 0; i < 3; i++) this.pigment[i] += (this.poolPigment[i] - this.pigment[i]) * k;
+      this.mixMetal(this.metal + (this.poolMetal - this.metal) * k);
       return;
     }
     const total = this.load + added;
     for (let i = 0; i < 3; i++) {
       this.pigment[i] = (this.pigment[i] * this.load + this.poolPigment[i] * added) / Math.max(total, 1e-4);
     }
+    this.mixMetal((this.metal * this.load + this.poolMetal * added) / Math.max(total, 1e-4));
     this.load = total;
+  }
+
+  private mixMetal(v: number) {
+    // The last trace goes, or a brush once dipped in gold would never be quite rid of it.
+    this.metal = this.poolMetal === 0 && v < 0.02 ? 0 : v;
   }
 
   /** 逼墨：在砚边刮过 `distance`（以砚台直径为 1）。返回被刮下的墨量。 */

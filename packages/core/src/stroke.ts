@@ -22,7 +22,7 @@ export interface BrushSample {
 
 /**
  * Floats per brush footprint; matches the instanced attributes of the stamp shaders:
- * tipRoot(4) radii(4) pigment(4) misc(4) extra(4).
+ * tipRoot(4) radii(4) pigment(4) misc(4) extra(4: feather, gold film thickness).
  */
 export const STAMP_FLOATS = 20;
 
@@ -43,6 +43,12 @@ export class StampList {
 
   clear() {
     this.count = 0;
+  }
+
+  /** Any of the footprints lays down gold (泥金). */
+  get hasGold() {
+    for (let i = 0; i < this.count; i++) if (this.data[i * STAMP_FLOATS + 17] > 0) return true;
+    return false;
   }
 
   get view() {
@@ -244,7 +250,8 @@ export class StrokeEngine {
       this.aim = [...s.position];
     }
     // Drag of the hairs on the paper: rough paper and soft brushes trail the hand more.
-    const tau = 0.004 + 0.03 * this.paper.friction * (0.5 + this.softness);
+    // Gold paste is stiffer than ink and holds them back further.
+    const tau = (0.004 + 0.03 * this.paper.friction * (0.5 + this.softness)) * (1 + 0.5 * this.brush.body);
     const kr = 1 - Math.exp(-dt / tau);
     const newRoot: Vec2 = [this.root[0] + (this.aim[0] - this.root[0]) * kr, this.root[1] + (this.aim[1] - this.root[1]) * kr];
 
@@ -370,8 +377,12 @@ export class StrokeEngine {
     if (still <= 0.01) return;
     // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
     const rate = dt * still * this.brush.load * clamp((now - this.startTime) / 0.15, 0, 1);
-    this.seep(this.root, this.tip, this.width, rate * (0.6 + 1.2 * absorb), rate * (0.5 + 3.0 * absorb));
-    this.consume(this.width * this.width * rate * 1.5);
+    // Gold paste stays where it is put.
+    const runny = 1 - this.brush.body;
+    if (runny > 0) {
+      this.seep(this.root, this.tip, this.width, rate * runny * (0.6 + 1.2 * absorb), rate * runny * (0.5 + 3.0 * absorb));
+      this.consume(this.width * this.width * rate * runny * 1.5);
+    }
     this.speed *= 0.8;
   }
 
@@ -433,12 +444,16 @@ export class StrokeEngine {
     const pigment = 2.6 * (0.55 + 0.45 * Math.min(1, load / 0.3));
     // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
     // The point of the hairs, the first to land, carries less water than the belly.
-    const water = ((0.06 + 1.4 * load * load + 3.2 * Math.max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin * (0.35 + 0.65 * this.entry)) / (1 + 0.5 * this.speedN);
+    const inkWater = ((0.06 + 1.4 * load * load + 3.2 * Math.max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin * (0.35 + 0.65 * this.entry)) / (1 + 0.5 * this.speedN);
+    // Gold carries just enough water to glisten until it dries: less than the fibres hold, so
+    // it never runs.
+    const body = this.brush.body;
+    const water = inkWater + (0.22 - inkWater) * body;
     this.instance(r, tp, w, pigment, water, false);
     this.stamps.push(this.scratch);
     // A dry brush only touches here and there, so it gives up its last ink slowly.
     const touching = Math.max(0.2, 1 - 0.8 * this.currentDryness);
-    this.consume(stepLength * w * (0.45 + 1.1 * load) * touching);
+    this.consume(stepLength * w * (0.45 + 1.1 * load) * touching * (1 + 0.25 * body));
   }
 
   private consume(area: number) {
@@ -459,10 +474,11 @@ export class StrokeEngine {
     const dx = r[0] - tp[0], dy = r[1] - tp[1];
     const dl = len(dx, dy);
     if (dl > 0.5) this.axis = [dx / dl, dy / dl];
-    const pg = this.brush.pigment;
+    const pg = this.brush.dye;
+    const body = this.brush.body;
     const pad = rootRadius + 4;
     // Edge raggedness grows as the hairs dry, in proportion to how rough the paper is.
-    const rough = Math.min(1.2, this.paper.grain * (0.12 + 1.7 * dryness));
+    const rough = Math.min(1.2, this.paper.grain * (0.12 + 1.7 * dryness)) * (1 - 0.45 * body);
     this.boundsMin = [Math.min(this.boundsMin[0], r[0] - pad, tp[0] - pad), Math.min(this.boundsMin[1], r[1] - pad, tp[1] - pad)];
     this.boundsMax = [Math.max(this.boundsMax[0], r[0] + pad, tp[0] + pad), Math.max(this.boundsMax[1], r[1] + pad, tp[1] + pad)];
     const s = this.scratch;
@@ -471,7 +487,7 @@ export class StrokeEngine {
     s[8] = pg[0] * pigment; s[9] = pg[1] * pigment; s[10] = pg[2] * pigment; s[11] = water;
     // A seeping brush soaks in everywhere, with no bristle gaps.
     s[12] = seep ? 0 : rough; s[13] = this._seed; s[14] = this.axis[0]; s[15] = this.axis[1];
-    s[16] = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36);
-    s[17] = 0; s[18] = 0; s[19] = 0;
+    s[16] = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36) * (1 - body);
+    s[17] = 4.2 * this.brush.metal * (0.6 + 0.4 * Math.min(1, this.brush.load / 0.3)); s[18] = 0; s[19] = 0;
   }
 }

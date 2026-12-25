@@ -47,7 +47,13 @@ export const INK_COLORS: InkColor[] = [
   { id: 'zheshi', name: '赭石', rgb: rgb(0.52, 0.27, 0.14) },
   { id: 'shilv', name: '石绿', rgb: rgb(0.16, 0.45, 0.36) },
   { id: 'tenghuang', name: '藤黄', rgb: rgb(0.9, 0.68, 0.12) },
+  { id: 'nijin', name: '泥金', rgb: rgb(0.83, 0.65, 0.2) },
 ];
+
+/** 泥金: gold powder in glue. It lies on the paper as a film of metal instead of dyeing it. */
+export const GOLD_INK = INK_COLORS[INK_COLORS.length - 1];
+/** What a unit of gold adds to the brush's `pigment`, which is how the hairs and the water show it. */
+export const GOLD_PIGMENT = absorbance(GOLD_INK.rgb);
 
 export interface InkSettings {
   color: InkColor;
@@ -61,9 +67,16 @@ export const defaultInk = (): InkSettings => ({ color: INK_COLORS[0], drying: 0.
 
 /** Pigment strength of the ink in the pool (absorbance × concentration). */
 export function inkPigment(ink: InkSettings): Vec3 {
+  const m = inkMetal(ink);
+  if (m > 0) return [GOLD_PIGMENT[0] * m, GOLD_PIGMENT[1] * m, GOLD_PIGMENT[2] * m];
   const k = 0.04 * Math.pow(27, ink.concentration);
   const a = absorbance(ink.color.rgb);
   return [a[0] * k, a[1] * k, a[2] * k];
+}
+
+/** Gold in the ink of the pool: 0 for every ink but 泥金, about 1 for one ground thick. */
+export function inkMetal(ink: InkSettings): number {
+  return ink.color.id === GOLD_INK.id ? 0.35 + 0.75 * ink.concentration : 0;
 }
 
 /** Water evaporation, units of water per second. */

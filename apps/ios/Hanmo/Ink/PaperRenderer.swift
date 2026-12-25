@@ -28,6 +28,7 @@ private struct CompositeUniforms {
     var strokeBounds: SIMD4<Float>
     var guideGrid: SIMD4<Float>
     var guideGap: SIMD4<Float>
+    var gold: SIMD4<Float>
 }
 
 /// Owns the ink/water textures of one sheet and runs the simulation on them.
@@ -44,6 +45,9 @@ final class PaperRenderer {
     private let compositePSO: MTLRenderPipelineState
     private let finePSO: MTLRenderPipelineState
     private let mergePSO: MTLRenderPipelineState
+    private let coverPSO: MTLRenderPipelineState
+    private let coverFinePSO: MTLRenderPipelineState
+    private let dropAlphaPSO: MTLRenderPipelineState
     private let copyPSO: MTLRenderPipelineState
     private let erasePSO: MTLRenderPipelineState
     private let eraseFinePSO: MTLRenderPipelineState
@@ -92,6 +96,9 @@ final class PaperRenderer {
     private var fineContent: Box?
     /// `fine` as it was before a whole-sheet step, kept until that step is filed.
     private var pendingFine: (box: Box, tex: MTLTexture)?
+    /// 泥金: there may be gold on the sheet, and the stroke not yet folded in has some.
+    private var hasGold = false
+    private var strokeGold = false
 
     /// What one history step puts back: the sheet as it was, inside the area the step touched.
     private struct UndoEntry {
@@ -163,7 +170,8 @@ final class PaperRenderer {
         self.device = device
         self.queue = queue
 
-        func pipeline(_ vertex: String, _ fragment: String, _ formats: [MTLPixelFormat], additive: Bool = false, maximum: Bool = false, fading: Bool = false) -> MTLRenderPipelineState? {
+        func pipeline(_ vertex: String, _ fragment: String, _ formats: [MTLPixelFormat], additive: Bool = false, maximum: Bool = false, fading: Bool = false,
+                      covering: Bool = false, droppingAlpha: Bool = false) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
@@ -189,6 +197,21 @@ final class PaperRenderer {
                     a.destinationRGBBlendFactor = .oneMinusSourceAlpha
                     a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
                 }
+                if covering {
+                    // The same for the colour alone: water and gold, both in alpha, are left.
+                    a.isBlendingEnabled = true
+                    a.sourceRGBBlendFactor = .zero
+                    a.sourceAlphaBlendFactor = .zero
+                    a.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                    a.destinationAlphaBlendFactor = .one
+                }
+                if droppingAlpha {
+                    // The smaller of the two alphas; the colour as it is.
+                    a.isBlendingEnabled = true
+                    a.alphaBlendOperation = .min
+                    a.sourceRGBBlendFactor = .one
+                    a.destinationRGBBlendFactor = .one
+                }
             }
             do {
                 return try device.makeRenderPipelineState(descriptor: d)
@@ -208,7 +231,10 @@ final class PaperRenderer {
               let gen = pipeline("fs_vert", "papergen_frag", [.rgba8Unorm]),
               let comp = pipeline("fs_vert", "composite_frag", [.bgra8Unorm]),
               let fineP = pipeline("stamp_vert", "stamp_fine_frag", [.rgba16Float], maximum: true),
-              let merge = pipeline("fs_vert", "copy_frag", [.rgba16Float], additive: true),
+              let merge = pipeline("fs_vert", "fold_frag", [.rgba16Float], additive: true),
+              let cover = pipeline("fs_vert", "cover_frag", [.rgba16Float, .rgba16Float], covering: true),
+              let coverFine = pipeline("fs_vert", "cover_fine_frag", [.rgba16Float], covering: true),
+              let dropAlpha = pipeline("fs_vert", "nothing_frag", [.rgba16Float], droppingAlpha: true),
               let copy = pipeline("fs_vert", "copy_frag", [.rgba16Float]),
               let erase = pipeline("fs_vert", "erase_frag", [.rgba16Float, .rgba16Float], fading: true),
               let eraseFine = pipeline("fs_vert", "erase_fine_frag", [.rgba16Float], fading: true) else { return nil }
@@ -217,6 +243,9 @@ final class PaperRenderer {
         eraseFinePSO = eraseFine
         finePSO = fineP
         mergePSO = merge
+        coverPSO = cover
+        coverFinePSO = coverFine
+        dropAlphaPSO = dropAlpha
         copyPSO = copy
         stampPSO = stamp
         layerPSO = layerP
@@ -356,6 +385,8 @@ final class PaperRenderer {
 
         fineBox = nil
         fineContent = nil
+        hasGold = false
+        strokeGold = false
         cb.commit()
         cb.waitUntilCompleted()
         baseDirtyTiles = Array(repeating: true, count: tileUntil.count)
@@ -488,6 +519,8 @@ final class PaperRenderer {
             blit.endEncoding()
         }
         if let fb = fineBox, let fine, let fineStroke {
+            if strokeGold { encodeCover(into: cb, under: fineStroke, fine: fine, fb) }
+            strokeGold = false
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = fine
             rp.colorAttachments[0].loadAction = .load
@@ -513,6 +546,35 @@ final class PaperRenderer {
                 undoBytes -= undoStack.removeFirst().bytes
             }
         }
+    }
+
+    /// Takes the ink under the finished stroke's gold off the sheet, inside `fb` of the detail layer.
+    private func encodeCover(into cb: MTLCommandBuffer, under stroke: MTLTexture, fine: MTLTexture, _ fb: Box) {
+        func pass(_ targets: [MTLTexture], _ pso: MTLRenderPipelineState, _ box: Box) {
+            let rp = MTLRenderPassDescriptor()
+            for (slot, tex) in targets.enumerated() {
+                rp.colorAttachments[slot].texture = tex
+                rp.colorAttachments[slot].loadAction = .load
+                rp.colorAttachments[slot].storeAction = .store
+            }
+            guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+            enc.setScissorRect(MTLScissorRect(x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0))
+            enc.setRenderPipelineState(pso)
+            enc.setFragmentTexture(stroke, index: 0)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        let box: Box = (Int(Float(fb.x0) / fineScale), Int(Float(fb.y0) / fineScale),
+                        min(width, Int((Float(fb.x1) / fineScale).rounded(.up))), min(height, Int((Float(fb.y1) / fineScale).rounded(.up))))
+        if box.x1 > box.x0, box.y1 > box.y0 {
+            for i in 0..<2 { pass([wet[i], dry[i]], coverPSO, box) }
+            // Written directly, so the undo base has to look at these tiles again.
+            for y in (box.y0 / tileSize)...((box.y1 - 1) / tileSize) {
+                for x in (box.x0 / tileSize)...((box.x1 - 1) / tileSize) { baseDirtyTiles[y * tilesX + x] = true }
+            }
+        }
+        pass([fine], coverFinePSO, fb)
     }
 
     /// All pixels outside these tiles are already correct in the reusable base.
@@ -754,6 +816,10 @@ final class PaperRenderer {
         guard bx1 > bx0, by1 > by0 else { return }
 
         if !contact.isEmpty {
+            if contact.contains(where: { $0.extra.y > 0 }) {
+                hasGold = true
+                strokeGold = true
+            }
             let lp = MTLRenderPassDescriptor()
             lp.colorAttachments[0].texture = layer
             lp.colorAttachments[0].loadAction = .load
@@ -969,7 +1035,8 @@ final class PaperRenderer {
             copy2: shown.map { SIMD4(Float(cos($0.rotation)), Float(sin($0.rotation)), Float($0.opacity), 0) } ?? SIMD4(1, 0, 0, 0),
             fineBounds: sampleBounds(fineContent), strokeBounds: sampleBounds(fineBox),
             guideGrid: layout.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.cell.x), Float($0.cell.y)) } ?? SIMD4(0, 0, 1, 1),
-            guideGap: SIMD4(Float(layout?.gap.x ?? 0), Float(layout?.gap.y ?? 0), decorTex == nil ? 0 : 1, diamond ? 1 : 0))
+            guideGap: SIMD4(Float(layout?.gap.x ?? 0), Float(layout?.gap.y ?? 0), decorTex == nil ? 0 : 1, diamond ? 1 : 0),
+            gold: SIMD4(hasGold ? 1 : 0, Float(width) / max(pxPerCM, 1), Float(height) / max(pxPerCM, 1), 0))
         enc.setRenderPipelineState(compositePSO)
         enc.setFragmentTexture(wet[cur], index: 0)
         enc.setFragmentTexture(dry[cur], index: 1)
@@ -1019,6 +1086,8 @@ final class PaperRenderer {
 
     /// The whole ink layer with everything settled, as raw RGBA16F. Does not disturb the live sheet.
     func inkData() -> Data? {
+        // Gold takes the ink under it off as its stroke is folded in.
+        closeStep()
         guard !wet.isEmpty, let cb = queue.makeCommandBuffer() else { return nil }
         // Settle into the spare pair; the next simulation step overwrites it anyway.
         encodeStep(cb, settle: true, rects: nil)
@@ -1080,8 +1149,11 @@ final class PaperRenderer {
         let fullW = Int(header[1]), fullH = Int(header[2]), x = Int(header[3]), y = Int(header[4]), w = Int(header[5]), h = Int(header[6])
         guard header[0] == Self.fineMagic, w > 0, h > 0, fullW > 0, fullH > 0, x >= 0, y >= 0, x + w <= fullW, y + h <= fullH,
               data.count == headerBytes + w * h * 8 else { return }
+        defer { dropOldAlpha() }
         data.withUnsafeBytes { raw in
             let pixels = raw.baseAddress! + headerBytes
+            // Gold is a number below zero in alpha: as a half float, one with its sign bit set.
+            hasGold = (0..<(w * h)).contains { pixels.loadUnaligned(fromByteOffset: $0 * 8 + 6, as: UInt16.self) > 0x8000 }
             if fullW == fineWidth, fullH == fineHeight {
                 fine.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 8)
                 fineContent = (x, y, x + w, y + h)
@@ -1107,6 +1179,20 @@ final class PaperRenderer {
             fineContent = (max(0, Int(Double(x) * sx)), max(0, Int(Double(y) * sy)),
                            min(fineWidth, Int((Double(x + w) * sx).rounded(.up))), min(fineHeight, Int((Double(y + h) * sy).rounded(.up))))
         }
+    }
+
+    /// Files from before there was gold hold the strokes' cover, above zero, where gold now goes.
+    private func dropOldAlpha() {
+        guard let fine, let cb = queue.makeCommandBuffer() else { return }
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = fine
+        rp.colorAttachments[0].loadAction = .load
+        rp.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+        enc.setRenderPipelineState(dropAlphaPSO)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        cb.commit()
     }
 
     /// Renders the sheet (paper, guides and ink) to an image, at most `maxSide` on its long side

@@ -6,6 +6,7 @@ import {
   DESK_MATERIALS,
   findDesk,
   hexToRGB,
+  GOLD_INK,
   INK_COLORS,
   rgbToHex,
   type BrushKind,
@@ -153,7 +154,17 @@ export function inkPanel(ui: UI, key: string, session: DeskSession, look: Look):
         stroke: selected ? fg : alpha(fg, 0.22),
         strokeWidth: selected ? 2.5 : 1,
       });
-      if (c.rgb) {
+      if (c.id === GOLD_INK.id) {
+        const sp = ui.sprites.get('gold-swatch', 38, 38, (ctx) => {
+          const g = ctx.createLinearGradient(5, 3, 33, 35);
+          ([[0, '#c9992b'], [0.22, '#f6dc6c'], [0.36, '#fff4b8'], [0.5, '#dcb03a'], [0.72, '#94690f'], [0.88, '#d9ac38'], [1, '#f0cf5c']] as const).forEach(([at, col]) => g.addColorStop(at, col));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(19, 19, 19, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ui.spriteIn(`${k}.dot`, sp, { x: cx - r, y: top + 2 + 19 - r, w: 2 * r, h: 2 * r });
+      } else if (c.rgb) {
         ui.rect(`${k}.dot`, { x: cx - r, y: top + 2 + 19 - r, w: 2 * r, h: 2 * r }, r, { fill: [c.rgb.r, c.rgb.g, c.rgb.b, 1] });
       } else {
         const sp = ui.sprites.get('hue-wheel', 38, 38, (ctx) => {

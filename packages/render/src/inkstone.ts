@@ -83,7 +83,7 @@ export class Inkstone {
     const t = (fmt = f.rg16f, size = GRID) => new Target(gl, size, size, fmt);
     this.vel = [t(), t()];
     this.prs = [t(f.r16f), t(f.r16f)];
-    this.dye = [t(), t()];
+    this.dye = [t(f.rgba16f), t(f.rgba16f)];
     this.wave = [t(), t()];
     this.dvg = t(f.r16f);
     this.film = [t(f.r16f, FILM_GRID), t(f.r16f, FILM_GRID)];
@@ -216,6 +216,11 @@ export class Inkstone {
     for (const [k, v] of Object.entries(this.u)) p.f4(k, v);
   }
 
+  /** 1 with gold ink (泥金) in the pool: metal to look at, and thicker to stir. */
+  private get gold() {
+    return !this.water && this.brush.poolMetal > 0 ? 1 : 0;
+  }
+
   /** Moves the ink on by one frame. */
   step() {
     if (this.disposed) return;
@@ -251,7 +256,7 @@ export class Inkstone {
       uPoolInk: pool,
       uWash: [...this.brush.pigment, releasing ? 1 : 0],
       uPx: [1, 1, 1 / GRID, 1 / GRID],
-      uOrigin: [0, 0, 0, 0],
+      uOrigin: [0, 0, this.gold, 0],
     };
     this.drawnTip = onWall ? [...this.tipUV] : null;
     this.filmLevel = 0;
@@ -297,7 +302,7 @@ export class Inkstone {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.u.uPx = [size, size, 1 / GRID, 1 / GRID];
-    this.u.uOrigin = [x, viewH - y - size, 0, 0];
+    this.u.uOrigin = [x, viewH - y - size, this.gold, 0];
     const P = this.programs;
     P.render.use();
     this.setUniforms(P.render);

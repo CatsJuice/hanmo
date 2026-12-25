@@ -34,7 +34,7 @@ export const paperShaders = (): [string, string][] => [
   [S.STAMP_VS, S.STAMP_LAYER_FS],
   [S.STAMP_VS, S.STAMP_FINE_FS],
   [S.STAMP_VS, S.STAMP_SEEP_FS],
-  ...[S.TRANSFER_FS, S.STEP_FS, S.PAPERGEN_FS, S.COMPOSITE_FS, S.COPY_FS, S.ERASE_FS, S.ERASE_FINE_FS, S.SENSE_FS, S.BLIT_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]),
+  ...[S.TRANSFER_FS, S.STEP_FS, S.PAPERGEN_FS, S.COMPOSITE_FS, S.COPY_FS, S.FOLD_FS, S.COVER_FS, S.COVER_FINE_FS, S.NOTHING_FS, S.ERASE_FS, S.ERASE_FINE_FS, S.SENSE_FS, S.BLIT_FS].map((fs): [string, string] => [FULLSCREEN_VS, fs]),
 ];
 
 const FINE_MAGIC = 0x31464d48; // "HMF1"
@@ -48,6 +48,10 @@ export class PaperRenderer {
   private gen: Program;
   private compositeP: Program;
   private copy: Program;
+  private fold: Program;
+  private cover: Program;
+  private coverFine: Program;
+  private nothing: Program;
   private eraseP: Program;
   private eraseFineP: Program;
   private senseP: Program;
@@ -78,6 +82,9 @@ export class PaperRenderer {
   private fineBox: Box | null = null;
   private fineContent: Box | null = null;
   private pendingFine: { box: Box; tex: Target } | null = null;
+  /** 泥金: there may be gold on the sheet, and the stroke not yet folded in has some. */
+  private hasGold = false;
+  private strokeGold = false;
 
   private undoStack: UndoEntry[] = [];
   private redoStack: UndoEntry[] = [];
@@ -124,6 +131,10 @@ export class PaperRenderer {
     this.gen = new Program(gl, FULLSCREEN_VS, S.PAPERGEN_FS);
     this.compositeP = new Program(gl, FULLSCREEN_VS, S.COMPOSITE_FS);
     this.copy = new Program(gl, FULLSCREEN_VS, S.COPY_FS);
+    this.fold = new Program(gl, FULLSCREEN_VS, S.FOLD_FS);
+    this.cover = new Program(gl, FULLSCREEN_VS, S.COVER_FS);
+    this.coverFine = new Program(gl, FULLSCREEN_VS, S.COVER_FINE_FS);
+    this.nothing = new Program(gl, FULLSCREEN_VS, S.NOTHING_FS);
     this.eraseP = new Program(gl, FULLSCREEN_VS, S.ERASE_FS);
     this.eraseFineP = new Program(gl, FULLSCREEN_VS, S.ERASE_FINE_FS);
     this.senseP = new Program(gl, FULLSCREEN_VS, S.SENSE_FS);
@@ -212,6 +223,8 @@ export class PaperRenderer {
     for (const t of [...this.wet, ...this.dry, this.fine, this.fineStroke]) t?.clear();
     this.fineBox = null;
     this.fineContent = null;
+    this.hasGold = false;
+    this.strokeGold = false;
     this.tileUntil.fill(0);
     this.liveCount = 0;
   }
@@ -346,6 +359,8 @@ export class PaperRenderer {
     const fb = this.fineBox;
     if (fb && this.fine && this.fineStroke) {
       const gl = this.gl;
+      if (this.strokeGold) this.coverUnderGold(fb);
+      this.strokeGold = false;
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fine.fbo);
       gl.viewport(0, 0, this.fineWidth, this.fineHeight);
       gl.enable(gl.SCISSOR_TEST);
@@ -354,7 +369,7 @@ export class PaperRenderer {
       gl.blendEquation(gl.FUNC_ADD);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.bindVertexArray(this.emptyVAO);
-      this.copy.use().tex('uSrc', 0, this.fineStroke.tex);
+      this.fold.use().tex('uSrc', 0, this.fineStroke.tex);
       drawFullscreen(gl);
       gl.disable(gl.BLEND);
       gl.disable(gl.SCISSOR_TEST);
@@ -374,6 +389,33 @@ export class PaperRenderer {
     }
     this.stepOpen = false;
     this.stepBox = null;
+  }
+
+  /** Takes the ink under the finished stroke's gold off the sheet, inside `fb` of the detail layer. */
+  private coverUnderGold(fb: Box) {
+    if (!this.fine || !this.fineStroke) return;
+    const gl = this.gl, s = this.fineScale;
+    gl.bindVertexArray(this.emptyVAO);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    // The water and the gold already there, both in alpha, are left alone.
+    gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    const x0 = Math.floor(fb.x0 / s), y0 = Math.floor(fb.y0 / s);
+    gl.scissor(x0, y0, Math.min(this.width, Math.ceil(fb.x1 / s)) - x0, Math.min(this.height, Math.ceil(fb.y1 / s)) - y0);
+    this.cover.use().tex('uSrc', 0, this.fineStroke.tex);
+    for (const pair of this.pairs) {
+      pair.bind();
+      drawFullscreen(gl);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fine.fbo);
+    gl.viewport(0, 0, this.fineWidth, this.fineHeight);
+    gl.scissor(fb.x0, fb.y0, fb.x1 - fb.x0, fb.y1 - fb.y0);
+    this.coverFine.use().tex('uSrc', 0, this.fineStroke.tex);
+    drawFullscreen(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
   }
 
   private clearRedo() {
@@ -587,6 +629,7 @@ export class PaperRenderer {
     gl.blendFunc(gl.ONE, gl.ONE);
 
     if (contact.count > 0) {
+      if (contact.hasGold) this.hasGold = this.strokeGold = true;
       gl.blendEquation(gl.MAX);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.layer.fbo);
       gl.viewport(0, 0, this.width, this.height);
@@ -733,6 +776,7 @@ export class PaperRenderer {
       .f4('uHover', this.hover)
       .f4('uMisc', [p.flecks, bare ? 2 : shadow ? 1 : 0, this.width / Math.max(this.height, 1), guides ? 1 : 0])
       .f1('uViewH', viewH)
+      .f4('uGold', [this.hasGold ? 1 : 0, this.width / (this.pxPerCM || 36), this.height / (this.pxPerCM || 36), 0])
       .tex('uWet', 0, this.wet[this.cur].tex)
       .tex('uDry', 1, this.dry[this.cur].tex)
       .tex('uPaperT', 2, this.paperTex.tex)
@@ -855,6 +899,8 @@ export class PaperRenderer {
    */
   inkData(): Promise<Uint16Array> | null {
     if (this.wet.length === 0) return null;
+    // Gold takes the ink under it off as its stroke is folded in.
+    this.closeStep();
     // Settle into the spare pair; then put the spare pair back the way it was.
     this.runStep(true, null);
     const data = this.readHalves(this.dry[1 - this.cur], 0, 0, this.width, this.height);
@@ -894,10 +940,14 @@ export class PaperRenderer {
     if (buffer.byteLength !== headerBytes + w * h * 8) return;
     const pixels = new Uint16Array(buffer, headerBytes);
     const gl = this.gl;
+    // Gold is a number below zero in alpha: as a half float, one with its sign bit set.
+    this.hasGold = false;
+    for (let i = 3; i < pixels.length && !this.hasGold; i += 4) this.hasGold = pixels[i] > 0x8000;
     if (fullW === this.fineWidth && fullH === this.fineHeight) {
       gl.bindTexture(gl.TEXTURE_2D, this.fine.tex);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.HALF_FLOAT, pixels);
       this.fineContent = { x0: x, y0: y, x1: x + w, y1: y + h };
+      this.dropOldAlpha();
       return;
     }
     // Saved at another resolution: rescale into this one's.
@@ -919,6 +969,24 @@ export class PaperRenderer {
       x1: Math.min(this.fineWidth, Math.ceil((x + w) * sx)),
       y1: Math.min(this.fineHeight, Math.ceil((y + h) * sy)),
     };
+    this.dropOldAlpha();
+  }
+
+  /** Files from before there was gold hold the strokes' cover, above zero, where gold now goes. */
+  private dropOldAlpha() {
+    if (!this.fine) return;
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fine.fbo);
+    gl.viewport(0, 0, this.fineWidth, this.fineHeight);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.MIN);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.bindVertexArray(this.emptyVAO);
+    this.nothing.use();
+    drawFullscreen(gl);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
   }
 
   /**

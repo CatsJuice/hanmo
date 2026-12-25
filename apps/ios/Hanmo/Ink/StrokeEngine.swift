@@ -173,7 +173,8 @@ final class StrokeEngine {
         // second behind at full strength. Quick wobbles cancel out; the line's course stays.
         let steady = brush.stabilizer * brush.stabilizer * 0.11
         aim = steady > 0.0005 ? aim + (s.position - aim) * (1 - exp(-dt / steady)) : s.position
-        let tau = 0.004 + 0.03 * Float(paper.friction) * (0.5 + softness)
+        // Gold paste is stiffer than ink and holds the hairs back further.
+        let tau = (0.004 + 0.03 * Float(paper.friction) * (0.5 + softness)) * (1 + 0.5 * brush.body)
         let newRoot = root + (aim - root) * (1 - exp(-dt / tau))
 
         settle(dt)
@@ -292,8 +293,12 @@ final class StrokeEngine {
         guard still > 0.01 else { return }
         // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
         let rate = dt * still * brush.load * min(1, max(0, Float(now - startTime) / 0.15))
-        seep(root: root, tip: tip, width: width, pigment: rate * (0.6 + 1.2 * absorb), water: rate * (0.5 + 3.0 * absorb))
-        consume(area: width * width * rate * 1.5)
+        // Gold paste stays where it is put.
+        let runny = rate * (1 - brush.body)
+        if runny > 0 {
+            seep(root: root, tip: tip, width: width, pigment: runny * (0.6 + 1.2 * absorb), water: runny * (0.5 + 3.0 * absorb))
+            consume(area: width * width * runny * 1.5)
+        }
         speed *= 0.8
     }
 
@@ -355,13 +360,17 @@ final class StrokeEngine {
         let pigment = 2.6 * (0.55 + 0.45 * min(1, load / 0.3))
         // Past about three-quarters full the brush is dripping wet and floods the paper (涨墨).
         // The point of the hairs, the first to land, carries less water than the belly.
-        let water = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin
+        let inkWater = (0.06 + 1.4 * load * load + 3.2 * max(0, load - 0.75)) * (0.7 + 0.5 * absorb) * thin
             * (0.35 + 0.65 * entry) / (1 + 0.5 * speedN)
+        // Gold carries just enough water to glisten until it dries: less than the fibres hold,
+        // so it never runs.
+        let body = brush.body
+        let water = inkWater + (0.22 - inkWater) * body
         let stamp = instance(root: r, tip: tp, width: w, pigment: pigment, water: water)
         stamps.append(stamp)
         // A dry brush only touches here and there, so it gives up its last ink slowly.
         let touching = max(0.2, 1 - 0.8 * stamp.radii.z)
-        consume(area: stepLength * w * (0.45 + 1.1 * load) * touching)
+        consume(area: stepLength * w * (0.45 + 1.1 * load) * touching * (1 + 0.25 * body))
     }
 
     private func consume(area: Float) {
@@ -384,11 +393,12 @@ final class StrokeEngine {
         let tipRadius = max(0.4, w * 0.11)
         let d = r - tp
         if simd_length(d) > 0.5 { axis = simd_normalize(d) }
-        let pg = brush.pigment * pigment
+        let pg = brush.dye * pigment
+        let body = brush.body
         let pad = rootRadius + 4
         // Edge raggedness: none to speak of while the hairs are wet, growing as they dry, and
         // always in proportion to how rough the paper is.
-        let rough = min(1.2, Float(paper.grain) * (0.12 + 1.7 * dryness))
+        let rough = min(1.2, Float(paper.grain) * (0.12 + 1.7 * dryness)) * (1 - 0.45 * body)
         boundsMin = simd_min(boundsMin, simd_min(r, tp) - pad)
         boundsMax = simd_max(boundsMax, simd_max(r, tp) + pad)
         return StampInstance(
@@ -396,6 +406,7 @@ final class StrokeEngine {
             radii: SIMD4(tipRadius, rootRadius, dryness, distance),
             pigment: SIMD4(pg.x, pg.y, pg.z, water),
             misc: SIMD4(rough, seed, axis.x, axis.y),
-            extra: SIMD4(Float(paper.absorbency) * min(1, water / 1.5) * 5 * pxPerCM / 36, 0, 0, 0))
+            extra: SIMD4(Float(paper.absorbency) * min(1, water / 1.5) * 5 * pxPerCM / 36 * (1 - body),
+                         4.2 * brush.metal * (0.6 + 0.4 * min(1, load / 0.3)), 0, 0))
     }
 }
