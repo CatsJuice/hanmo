@@ -142,8 +142,17 @@ export class SpriteCache {
     ctx.font = fontOf(style);
     (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.spacing ?? 0}px`;
     const m = ctx.measureText(text);
-    const ascent = m.fontBoundingBoxAscent ?? style.size * 0.88;
-    const descent = m.fontBoundingBoxDescent ?? style.size * 0.24;
+    // Everything is laid out from the top of the text's box, and the lettering sits on a baseline
+    // `ascent` under it: so that distance has to be the same everywhere. It is the font's own where
+    // the fonts the layout was made with are there (Songti and the system's sans, on Apple's
+    // systems); where another font stands in (Android has neither), its box is higher or lower by
+    // a few pixels, and every label would sit off its button by as much. There the box of the
+    // fonts meant is used: characters lie alike about the baseline in all of them.
+    const want = style.serif ? { ascent: 1.06, descent: 0.34 } : { ascent: 0.95, descent: 0.2 };
+    const has = m.fontBoundingBoxAscent, hasD = m.fontBoundingBoxDescent;
+    const own = has !== undefined && hasD !== undefined && Math.abs(has / style.size - want.ascent) < 0.04;
+    const ascent = own ? has : Math.round(style.size * want.ascent);
+    const descent = own ? hasD : Math.round(style.size * want.descent);
     const result = { width: m.width, ascent, descent };
     this.measured.set(key, result);
     return result;
