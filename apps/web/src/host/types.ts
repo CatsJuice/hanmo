@@ -30,6 +30,8 @@ export interface Host {
     remove(store: DocStore, id: string): Promise<unknown>;
     /** Takes works off the record together with their files (`keys`). */
     removeWorks(ids: string[], keys: string[]): void;
+    /** Atomically writes a work record alongside its updated/deleted blobs when supported. */
+    saveWork?(work: { id: string }, puts: [string, Blob][], deletes: string[]): Promise<void>;
     getBlob(key: string): Promise<Blob | undefined>;
     hasBlob(key: string): Promise<boolean>;
     putBlob(key: string, blob: Blob): Promise<unknown>;

@@ -2,7 +2,7 @@
 // (gzip-compressed ink layers and recording, and a JPEG thumbnail). Where they are kept is the
 // host's business (IndexedDB in a browser, see host/).
 import { decodeRecording, encodeRecording, isReplayable, newArtwork, type Artwork, type GuideConfig, type InkRecording, type PaperSize, type WorkFolder } from '@hanmo/core';
-import { firstEngaged } from './embed';
+import { EMBED, firstEngaged } from './embed';
 import { host } from './host';
 import { inkPicture, rebuildInk } from './rebuild';
 
@@ -32,6 +32,10 @@ export class ArtworkStore {
   preparing = new Map<string, number>();
   private listeners = new Set<Listener>();
   private version = 0;
+  private saveSeq = 0;
+  private pendingInk = new Map<string, { seq: number; ink: Uint16Array; fine: ArrayBuffer | null; recording: InkRecording | null }>();
+  private saveChain = new Map<string, Promise<void>>();
+  private preparingRun: Promise<void> | null = null;
 
   constructor() {
     this.ready = this.load();
@@ -101,7 +105,7 @@ export class ArtworkStore {
     this.emit();
     if (samples.length) await this.addSamples(samples);
     // On the home page, writing the samples' ink waits until the visitor uses the app, so it does
-    // not take the page's main thread while it is being read.
+    // not take the page's main thread or download 3.7MB of stroke payloads while the page is just being read.
     void firstEngaged.then(() => this.prepareInk());
   }
 
@@ -189,17 +193,54 @@ export class ArtworkStore {
     host.kv.set('hanmo.samplesAdded', '1');
   }
 
+  private deferredEmbedSamples: { meta: Artwork; slug: string }[] = [];
+
   private async addSamples(samples: { meta: Artwork; slug: string }[]) {
+    if (EMBED) {
+      // In embedded mode on the landing page, fetch only lightweight thumbnails upfront;
+      // defer multi-MB `strokes.bin` downloads and IndexedDB writes until the visitor engages.
+      const engagedList: { meta: Artwork; slug: string }[] = [];
+      await Promise.all(
+        samples.map(async ({ meta, slug }) => {
+          try {
+            const thumb = await host.asset.blob(`samples/${slug}/thumb.jpg`);
+            const old = this.thumbnails.get(meta.id);
+            if (old) URL.revokeObjectURL(old);
+            this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
+            engagedList.push({ meta, slug });
+          } catch (e) {
+            console.warn('Sample thumbnail not loaded', meta.title, e);
+            this.works = this.works.filter((w) => w.id !== meta.id);
+            this.incoming.delete(meta.id);
+          }
+          this.emit();
+        }),
+      );
+      this.deferredEmbedSamples.push(...engagedList);
+      return;
+    }
+    await this.commitSamples(samples);
+  }
+
+  private async commitSamples(samples: { meta: Artwork; slug: string }[]) {
     await Promise.all(
       samples.map(async ({ meta, slug }) => {
         try {
           const [strokes, thumb] = await Promise.all([host.asset.blob(`samples/${slug}/strokes.bin`), host.asset.blob(`samples/${slug}/thumb.jpg`)]);
-          await this.putBlob(`${meta.id}/strokes`, strokes);
-          await this.putBlob(`${meta.id}/thumb`, thumb);
-          // The work last: once it is on record, it is never fetched again.
-          await this.put('works', meta);
+          if (!this.works.some((w) => w.id === meta.id)) return;
+          if (host.db.saveWork) {
+            await host.db.saveWork(meta, [[`${meta.id}/strokes`, strokes], [`${meta.id}/thumb`, thumb]], []);
+          } else {
+            await this.putBlob(`${meta.id}/strokes`, strokes);
+            await this.putBlob(`${meta.id}/thumb`, thumb);
+            await this.put('works', meta);
+          }
+          const old = this.thumbnails.get(meta.id);
+          if (old) URL.revokeObjectURL(old);
           this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
           this.noteOffered([slug]);
+          // Mark as `preparing` BEFORE clearing `incoming` so there is zero gap where a card opens blank.
+          if (meta.replayable !== false) this.preparing.set(meta.id, 0);
         } catch (e) {
           // Not noted: it is tried again next time.
           console.warn('Sample work not added', meta.title, e);
@@ -212,25 +253,44 @@ export class ArtworkStore {
   }
 
   /** Writes the ink of every work that has a playable recording but no ink yet, one at a time. */
-  private async prepareInk() {
-    const todo: Artwork[] = [];
-    for (const w of this.works) {
-      if (await host.db.hasBlob(`${w.id}/ink`)) continue;
-      const recording = await this.loadRecording(w);
-      if (isReplayable(recording)) todo.push(w);
-    }
-    if (!todo.length) return;
-    for (const w of todo) this.preparing.set(w.id, 0);
-    this.emit();
-    for (const w of todo) {
+  private prepareInk(): Promise<void> {
+    if (this.preparingRun) return this.preparingRun;
+    this.preparingRun = (async () => {
       try {
-        await this.rebuild(w);
-      } catch (e) {
-        console.warn('Could not write the ink of', w.title, e);
+        if (this.deferredEmbedSamples.length) {
+          const batch = this.deferredEmbedSamples.splice(0);
+          await this.commitSamples(batch);
+        }
+        const todo: Artwork[] = [];
+        for (const w of this.works) {
+          if (this.pendingInk.has(w.id) || (await host.db.hasBlob(`${w.id}/ink`))) {
+            if (this.preparing.has(w.id)) this.preparing.delete(w.id);
+            continue;
+          }
+          const recording = await this.loadRecording(w);
+          if (isReplayable(recording)) todo.push(w);
+          else if (this.preparing.has(w.id)) this.preparing.delete(w.id);
+        }
+        if (!todo.length) {
+          this.emit();
+          return;
+        }
+        for (const w of todo) if (!this.preparing.has(w.id)) this.preparing.set(w.id, 0);
+        this.emit();
+        for (const w of todo) {
+          try {
+            await this.rebuild(w);
+          } catch (e) {
+            console.warn('Could not write the ink of', w.title, e);
+          }
+          this.preparing.delete(w.id);
+          this.emit();
+        }
+      } finally {
+        this.preparingRun = null;
       }
-      this.preparing.delete(w.id);
-      this.emit();
-    }
+    })();
+    return this.preparingRun;
   }
 
   private async rebuild(work: Artwork, progress?: (p: number) => void, urgent = false) {
@@ -334,24 +394,53 @@ export class ArtworkStore {
     // 特效 stay with the work that came with them: a copy is a sheet like any other.
     const snowed = !!copy.snow;
     delete copy.snow;
-    this.update(copy);
-    // Everything the work has in storage goes along. The thumbnail gets its own URL, so that
-    // deleting either work does not take the other's picture away.
+    const inflight = this.pendingInk.get(work.id);
+    this.incoming.add(copy.id);
+    const i = this.works.findIndex((w) => w.id === copy.id);
+    if (i >= 0) this.works[i] = structuredClone(copy);
+    else this.works.unshift(structuredClone(copy));
+    this.sortWorks();
+    this.emit();
+
+    // Copy all blobs before exposing the duplicate as ready so opening it immediately never sees blank ink.
     void (async () => {
-      const thumb = this.thumbnails.get(work.id);
-      if (thumb) {
-        const blob = await host.blobFromURL(thumb);
-        if (blob) {
-          this.thumbnails.set(copy.id, URL.createObjectURL(blob));
-          this.emit();
+      try {
+        const puts: [string, Blob][] = [];
+        const thumbUrl = this.thumbnails.get(work.id);
+        if (thumbUrl) {
+          const blob = await host.blobFromURL(thumbUrl);
+          if (blob && this.works.some((w) => w.id === copy.id)) {
+            this.thumbnails.set(copy.id, URL.createObjectURL(blob));
+            puts.push([`${copy.id}/thumb`, blob]);
+            this.emit();
+          }
         }
+        if (inflight) {
+          puts.push([`${copy.id}/ink`, await compress(inflight.ink)]);
+          if (inflight.fine) puts.push([`${copy.id}/fine`, await compress(inflight.fine)]);
+          if (inflight.recording) puts.push([`${copy.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(inflight.recording)))]);
+          const cb = await this.getBlob(`${work.id}/copybook`);
+          if (cb) puts.push([`${copy.id}/copybook`, cb]);
+        } else {
+          for (const k of BLOBS) {
+            if (k === 'thumb' && puts.some(([pk]) => pk === `${copy.id}/thumb`)) continue;
+            const blob = await this.getBlob(`${work.id}/${k}`);
+            if (blob) puts.push([`${copy.id}/${k}`, blob]);
+          }
+        }
+        if (!this.works.some((w) => w.id === copy.id)) return;
+        const latest = this.works.find((w) => w.id === copy.id) ?? copy;
+        if (host.db.saveWork) {
+          await host.db.saveWork(latest, puts, []);
+        } else {
+          for (const [k, b] of puts) await this.putBlob(k, b);
+          await this.put('works', latest);
+        }
+        if (snowed && this.works.some((w) => w.id === copy.id)) await this.redrawThumbnail(latest);
+      } finally {
+        this.incoming.delete(copy.id);
+        this.emit();
       }
-      for (const k of BLOBS) {
-        const blob = await this.getBlob(`${work.id}/${k}`);
-        if (blob) await this.putBlob(`${copy.id}/${k}`, blob);
-      }
-      // The original's thumbnail has its snow in it: the copy's is drawn again from its ink.
-      if (snowed) await this.redrawThumbnail(copy);
     })();
     return copy;
   }
@@ -369,6 +458,10 @@ export class ArtworkStore {
   delete(ids: Set<string>) {
     host.db.removeWorks([...ids], [...ids].flatMap((id) => BLOBS.map((k) => `${id}/${k}`)));
     for (const id of ids) {
+      this.pendingInk.delete(id);
+      this.saveChain.delete(id);
+      this.incoming.delete(id);
+      this.preparing.delete(id);
       const url = this.thumbnails.get(id);
       if (url) URL.revokeObjectURL(url);
       this.thumbnails.delete(id);
@@ -446,22 +539,58 @@ export class ArtworkStore {
   /** Raw RGBA16F ink layer (absorbance) and the display-resolution detail layer.
    *  `recording` is how the ink was written; null removes any older one. */
   async saveInk(work: Artwork, ink: Uint16Array, fine: ArrayBuffer | null, recording: InkRecording | null, thumbnail: Blob | null) {
-    this.update({ ...work, updatedAt: Date.now(), replayable: isReplayable(recording) });
+    if (!this.works.some((w) => w.id === work.id)) return;
+    const id = work.id;
+    const seq = ++this.saveSeq;
+    const updated: Artwork = { ...structuredClone(work), updatedAt: Date.now(), replayable: isReplayable(recording) };
+    const idx = this.works.findIndex((w) => w.id === id);
+    if (idx >= 0) this.works[idx] = updated;
+    else this.works.unshift(updated);
+    this.sortWorks();
+    this.pendingInk.set(id, { seq, ink, fine, recording });
     if (thumbnail) {
-      const old = this.thumbnails.get(work.id);
+      const old = this.thumbnails.get(id);
       if (old) URL.revokeObjectURL(old);
-      this.thumbnails.set(work.id, URL.createObjectURL(thumbnail));
-      this.emit();
-      await this.putBlob(`${work.id}/thumb`, thumbnail);
+      this.thumbnails.set(id, URL.createObjectURL(thumbnail));
     }
-    if (recording) await this.putBlob(`${work.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(recording))));
-    else await host.db.deleteBlob(`${work.id}/strokes`);
-    await this.putBlob(`${work.id}/ink`, await compress(ink));
-    if (fine) await this.putBlob(`${work.id}/fine`, await compress(fine));
+    this.emit();
+
+    const prev = this.saveChain.get(id) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (this.pendingInk.get(id)?.seq !== seq || !this.works.some((w) => w.id === id)) return;
+        const puts: [string, Blob][] = [];
+        const deletes: string[] = [];
+        if (thumbnail) puts.push([`${id}/thumb`, thumbnail]);
+        if (recording) puts.push([`${id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(recording)))]);
+        else deletes.push(`${id}/strokes`);
+        puts.push([`${id}/ink`, await compress(ink)]);
+        if (fine) puts.push([`${id}/fine`, await compress(fine)]);
+        else deletes.push(`${id}/fine`);
+
+        if (this.pendingInk.get(id)?.seq !== seq || !this.works.some((w) => w.id === id)) return;
+        const record = this.works.find((w) => w.id === id) ?? updated;
+        if (host.db.saveWork) {
+          await host.db.saveWork(record, puts, deletes);
+        } else {
+          for (const [k, b] of puts) await this.putBlob(k, b);
+          if (deletes.length) await host.db.deleteBlobs(deletes);
+          await this.put('works', record);
+        }
+        if (this.pendingInk.get(id)?.seq === seq) {
+          this.pendingInk.delete(id);
+          this.saveChain.delete(id);
+        }
+      });
+    this.saveChain.set(id, run);
+    await run;
   }
 
   /** How the work's ink was written, if that was recorded. */
   async loadRecording(work: Artwork): Promise<InkRecording | null> {
+    const pending = this.pendingInk.get(work.id);
+    if (pending) return pending.recording;
     const blob = await this.getBlob(`${work.id}/strokes`);
     if (!blob) return null;
     try {
@@ -473,6 +602,7 @@ export class ArtworkStore {
 
   /** 字帖: the picture a work is written over, kept as the image file it is; null takes it away. */
   async saveCopybook(work: Artwork, picture: Blob | null) {
+    if (!this.works.some((w) => w.id === work.id)) return;
     if (picture) await this.putBlob(`${work.id}/copybook`, picture);
     else await host.db.deleteBlob(`${work.id}/copybook`);
   }
@@ -482,15 +612,30 @@ export class ArtworkStore {
   }
 
   async loadInk(work: Artwork): Promise<Uint16Array | null> {
+    const pending = this.pendingInk.get(work.id);
+    if (pending) return pending.ink.length === work.inkWidth * work.inkHeight * 4 ? pending.ink : null;
     const blob = await this.getBlob(`${work.id}/ink`);
     if (!blob) return null;
-    const raw = new Uint16Array(await decompress(blob));
-    return raw.length === work.inkWidth * work.inkHeight * 4 ? raw : null;
+    try {
+      const raw = new Uint16Array(await decompress(blob));
+      return raw.length === work.inkWidth * work.inkHeight * 4 ? raw : null;
+    } catch (e) {
+      console.warn('Could not decompress ink for', work.title, e);
+      return null;
+    }
   }
 
   async loadFine(work: Artwork): Promise<ArrayBuffer | null> {
+    const pending = this.pendingInk.get(work.id);
+    if (pending) return pending.fine;
     const blob = await this.getBlob(`${work.id}/fine`);
-    return blob ? decompress(blob) : null;
+    if (!blob) return null;
+    try {
+      return await decompress(blob);
+    } catch (e) {
+      console.warn('Could not decompress fine layer for', work.title, e);
+      return null;
+    }
   }
 }
 

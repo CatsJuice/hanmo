@@ -9,6 +9,15 @@ if (typeof w.globalThis === 'undefined') w.globalThis = window;
 
 if (typeof w.queueMicrotask !== 'function') w.queueMicrotask = (f: () => void) => void Promise.resolve().then(f);
 
+if (typeof MediaQueryList !== 'undefined' && typeof MediaQueryList.prototype.addEventListener !== 'function') {
+  MediaQueryList.prototype.addEventListener = function (this: MediaQueryList, type: string, listener: EventListenerOrEventListenerObject | null) {
+    if (type === 'change' && typeof listener === 'function') this.addListener(listener as (ev: MediaQueryListEvent) => void);
+  };
+  MediaQueryList.prototype.removeEventListener = function (this: MediaQueryList, type: string, listener: EventListenerOrEventListenerObject | null) {
+    if (type === 'change' && typeof listener === 'function') this.removeListener(listener as (ev: MediaQueryListEvent) => void);
+  };
+}
+
 // Everything the app copies this way is plain data.
 if (typeof w.structuredClone !== 'function') w.structuredClone = (v: unknown) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 

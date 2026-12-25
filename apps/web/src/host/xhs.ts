@@ -114,7 +114,11 @@ const files = new Set<string>();
 const contents: Record<string, () => unknown> = {
   'hanmo.kv': () => {
     const o: Record<string, string> = {};
-    kv.forEach((v, k) => (o[k] = v));
+    kv.forEach((v, k) => {
+      // Without persistent file storage, sample flags must stay session-only so samples return next launch.
+      if (!fs && (k === 'hanmo.samplesOffered' || k === 'hanmo.samplesAdded')) return;
+      o[k] = v;
+    });
     return o;
   },
   'hanmo.works': () => Array.from(docs.works.values()),
@@ -194,7 +198,8 @@ async function readFile(key: string): Promise<Blob> {
   const filePath = pathOf(key);
   const parts: Uint8Array[] = [];
   if (readChunk > 0) {
-    const length = Math.max(1, Math.floor((readChunk * 3) / 4));
+    // Keep chunk byte length a multiple of 3 so base64 chunks never split 24-bit groups.
+    const length = Math.max(3, Math.floor((readChunk * 3) / 4 / 3) * 3);
     for (let position = 0; ; ) {
       const { data, bytesRead, eof } = await call('readFile', { filePath, encoding: 'base64', position, length });
       if (data) parts.push(fromBase64([data]));
@@ -359,6 +364,8 @@ async function boot() {
     // Works without their files would open blank next time: they are not put on record either
     // (and what is on record is left as it is). Settings are still kept, where they can be.
     for (const k of ['hanmo.works', 'hanmo.folders', 'hanmo.files']) unread.add(k);
+    kv.delete('hanmo.samplesOffered');
+    kv.delete('hanmo.samplesAdded');
     docs.works.clear();
     docs.folders.clear();
     files.clear();
@@ -396,11 +403,16 @@ export const host: Host = {
       void keep('hanmo.works');
       void host.db.deleteBlobs(keys);
     },
+    async saveWork(work, puts, deletes) {
+      for (const [k, b] of puts) await host.db.putBlob(k, b);
+      if (deletes.length) await host.db.deleteBlobs(deletes);
+      await host.db.put('works', work);
+    },
     async getBlob(key) {
       if (!fs) return memory.get(key);
-      if (!files.has(key)) return undefined;
-      // After whatever is being written to it.
+      // Wait for any queued write/delete before inspecting `files` (which drops `key` mid-write).
       await filing.catch(() => {});
+      if (!files.has(key)) return undefined;
       try {
         return await readFile(key);
       } catch (e) {
@@ -408,7 +420,11 @@ export const host: Host = {
         return undefined;
       }
     },
-    hasBlob: (key) => Promise.resolve(fs ? files.has(key) : memory.has(key)),
+    async hasBlob(key) {
+      if (!fs) return memory.has(key);
+      await filing.catch(() => {});
+      return files.has(key);
+    },
     putBlob(key, blob) {
       if (!fs) {
         memory.set(key, blob);
