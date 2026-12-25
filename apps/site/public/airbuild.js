@@ -177,3 +177,40 @@ if (badge) {
   });
   badge.addEventListener("pointerleave", () => badge.classList.remove("wave"));
 }
+
+// The invite code under the badge: its button copies the code, and shows a tick for a moment.
+const copy = document.querySelector(".invite-copy");
+if (copy) {
+  const code = document.querySelector(".invite-code");
+  const label = copy.getAttribute("aria-label");
+  let timer = 0;
+
+  const write = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // No clipboard to write to (an older browser, or a page not served securely): select the
+      // code and copy the selection.
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const done = document.execCommand("copy");
+      selection.removeAllRanges();
+      return done;
+    }
+  };
+
+  copy.addEventListener("click", async () => {
+    if (!(await write(code.textContent.trim()))) return;
+    copy.classList.add("copied");
+    copy.setAttribute("aria-label", copy.dataset.copied);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      copy.classList.remove("copied");
+      copy.setAttribute("aria-label", label);
+    }, 1600);
+  });
+}
