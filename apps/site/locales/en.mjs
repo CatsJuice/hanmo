@@ -10,6 +10,7 @@ export default {
     description: 'Hanmo is a lifelike writing desk: lay the paper, grind the ink, load the brush, write, and rinse it — Chinese brush calligraphy with Apple Pencil. You can also write right in your browser.',
     ogDescription: 'A lifelike writing desk. Lay the paper, load the brush, press off the excess, write, and rinse — brush calligraphy with Apple Pencil.',
     ogImageAlt: 'Hanmo: calligraphy and ink paintings including Quiet Night Thoughts, ink bamboo, the character 福 and plum blossoms',
+    builtWith: 'Built with <b>AirBuild</b>',
     lede: 'A lifelike writing desk. Lay the paper, load the brush, press off the excess, write, and rinse —<br class="br"> Chinese brush calligraphy with Apple Pencil.',
     write: 'Write in your browser',
     download: 'Download on the App Store',

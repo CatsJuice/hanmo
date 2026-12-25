@@ -10,6 +10,7 @@ export default {
     description: 'Hanmo ist ein täuschend echter Schreibtisch: Papier auslegen, Tusche reiben, Pinsel tränken, schreiben und den Pinsel auswaschen — chinesische Pinselkalligrafie mit dem Apple Pencil. Oder direkt im Browser schreiben.',
     ogDescription: 'Ein täuschend echter Schreibtisch. Papier auslegen, Pinsel tränken, überschüssige Tusche abstreifen, schreiben, auswaschen — Pinselkalligrafie mit dem Apple Pencil.',
     ogImageAlt: 'Hanmo: Kalligrafien und Tuschemalereien, darunter „Gedanken in einer stillen Nacht“, Bambus, das Zeichen 福 und Pflaumenblüten',
+    builtWith: 'Erstellt mit <b>AirBuild</b>',
     lede: 'Ein täuschend echter Schreibtisch. Papier auslegen, Pinsel tränken, überschüssige Tusche abstreifen, schreiben, auswaschen —<br class="br"> chinesische Pinselkalligrafie mit dem Apple Pencil.',
     write: 'Im Browser schreiben',
     download: 'Im App Store laden',

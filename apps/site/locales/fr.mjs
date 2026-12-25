@@ -10,6 +10,7 @@ export default {
     description: 'Hanmo est un bureau d’écriture plus vrai que nature : posez le papier, broyez l’encre, chargez le pinceau, écrivez, puis rincez-le — la calligraphie chinoise au pinceau avec l’Apple Pencil. Vous pouvez aussi écrire directement dans votre navigateur.',
     ogDescription: 'Un bureau d’écriture plus vrai que nature. Posez le papier, chargez le pinceau, essorez l’excès d’encre, écrivez, rincez — la calligraphie au pinceau avec l’Apple Pencil.',
     ogImageAlt: 'Hanmo : calligraphies et peintures à l’encre, dont Pensée d’une nuit calme, des bambous, le caractère 福 et des fleurs de prunier',
+    builtWith: 'Conçu avec <b>AirBuild</b>',
     lede: 'Un bureau d’écriture plus vrai que nature. Posez le papier, chargez le pinceau, essorez l’excès d’encre, écrivez, rincez —<br class="br"> la calligraphie chinoise au pinceau avec l’Apple Pencil.',
     write: 'Écrire dans le navigateur',
     download: 'Télécharger sur l’App Store',
