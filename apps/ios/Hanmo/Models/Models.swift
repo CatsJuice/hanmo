@@ -221,12 +221,14 @@ struct GuideConfig: Codable, Hashable {
 
     /// Where the cells lie on a sheet of this size, or nil if they would be too small to see.
     func layout(widthCM: Double, heightCM: Double) -> GuideLayout? {
-        guard widthCM > 0, heightCM > 0, cols > 0 else { return nil }
+        guard widthCM > 0, heightCM > 0, cols > 0, widthCM.isFinite, heightCM.isFinite else { return nil }
         let m = margin * min(widthCM, heightCM)
         let iw = widthCM - 2 * m, ih = heightCM - 2 * m
+        guard iw > 0.2, ih > 0.2 else { return nil }
         let g = max(0, gap)
         var rows = max(1, self.rows)
         var cw = (iw - Double(cols - 1) * g) / Double(cols)
+        guard cw > 0.2 else { return nil }
         var ch: Double
         switch fit {
         case .stretch:
@@ -234,7 +236,9 @@ struct GuideConfig: Codable, Hashable {
         case .square:
             var s = cw
             if autoRows {
-                rows = Int(((ih + g) / (s + g)).rounded(.down))
+                let denom = s + g
+                let rawRows = denom > 0 ? ((ih + g) / denom).rounded(.down) : 1
+                rows = rawRows.isFinite ? Int(min(Double(Int.max / 2), max(0, rawRows))) : 1
                 if rows < 1 {
                     rows = 1
                     s = min(cw, ih)
@@ -277,7 +281,9 @@ struct GuideLayout: Hashable {
 
     /// The cell under a point given as fractions of the sheet, nil in a margin or a gap.
     func cell(at p: SIMD2<Double>) -> (col: Int, row: Int)? {
+        guard pitch.x > 0, pitch.y > 0, p.x.isFinite, p.y.isFinite else { return nil }
         let q = (p - origin) / pitch
+        guard q.x.isFinite, q.y.isFinite, abs(q.x) < 1e6, abs(q.y) < 1e6 else { return nil }
         let c = Int(q.x.rounded(.down)), r = Int(q.y.rounded(.down))
         guard c >= 0, r >= 0, c < cols, r < rows else { return nil }
         let inside = p - origin - SIMD2(Double(c), Double(r)) * pitch

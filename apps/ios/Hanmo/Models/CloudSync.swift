@@ -38,6 +38,7 @@ final class CloudSync: @unchecked Sendable {
     static let copybookFile = "copybook.img"
 
     private let local: URL
+    private let localLock = NSLock()
     private let queue = DispatchQueue(label: "hanmo.cloud", qos: .utility)
     private var cloud: URL?
     private var resolved = false
@@ -45,39 +46,71 @@ final class CloudSync: @unchecked Sendable {
     private var running = false
     /// Syncing is switched on. Only touched on `queue`.
     private var on = false
+    /// Main-thread mirror of whether syncing is currently enabled.
+    private var wantedOn = false
     private var query: NSMetadataQuery?
-    private var observers: [NSObjectProtocol] = []
+    private var queryObservers: [NSObjectProtocol] = []
+    private var identityObserver: NSObjectProtocol?
     /// Works that must not be overwritten from iCloud just now (the one open on the desk).
     private var held: Set<UUID> = []
 
     /// Called on the main thread.
     var onState: ((State) -> Void)?
     /// Called on the main thread after works on the device were replaced or removed.
-    var onLocalChange: (() -> Void)?
+    /// Parameter is `true` when `folders.json` is up-to-date locally (safe to prune unknown folder IDs).
+    var onLocalChange: ((Bool) -> Void)?
 
     init(local: URL) {
         self.local = local
     }
 
+    /// Serializes local JSON list reads/writes (`deleted.json`, `folders.json`, `presets.json`)
+    /// between `@MainActor` (`ArtworkStore`) and the background sync queue.
+    func withLocalLock<T>(_ body: () -> T) -> T {
+        localLock.lock()
+        defer { localLock.unlock() }
+        return body()
+    }
+
+    private func stopQuery() {
+        query?.stop()
+        query = nil
+        queryObservers.forEach(NotificationCenter.default.removeObserver)
+        queryObservers = []
+    }
+
     /// Stops syncing and watching the container. The works on the device and in iCloud stay as
     /// they are; `start()` picks up again from there.
     func stop() {
-        query?.stop()
-        query = nil
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
+        wantedOn = false
+        stopQuery()
+        if let obs = identityObserver {
+            NotificationCenter.default.removeObserver(obs)
+            identityObserver = nil
+        }
         // After any pass already under way, so its last word is not taken for the state.
         queue.async {
             self.on = false
             self.cloud = nil
             self.resolved = false
             self.pending = false
-            DispatchQueue.main.async { self.onState?(.off) }
+            DispatchQueue.main.async {
+                if !self.wantedOn { self.onState?(.off) }
+            }
         }
     }
 
     /// Finds the container and starts watching it. Safe to call again when the account changes.
     func start() {
+        wantedOn = true
+        // Restart metadata query cleanly if called on account switch.
+        stopQuery()
+        if identityObserver == nil {
+            identityObserver = NotificationCenter.default.addObserver(forName: .NSUbiquityIdentityDidChange, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.wantedOn else { return }
+                self.start()
+            }
+        }
         queue.async {
             self.on = true
             let args = ProcessInfo.processInfo.arguments
@@ -95,15 +128,10 @@ final class CloudSync: @unchecked Sendable {
             #endif
             DispatchQueue.main.async {
                 // Switched off again meanwhile.
-                guard !self.observers.isEmpty else { return }
+                guard self.wantedOn else { return }
                 if available { self.watch() } else { self.onState?(.unavailable) }
             }
             if available { self.kickLocked() }
-        }
-        if observers.isEmpty {
-            observers.append(NotificationCenter.default.addObserver(forName: .NSUbiquityIdentityDidChange, object: nil, queue: .main) { [weak self] _ in
-                self?.start()
-            })
         }
     }
 
@@ -127,18 +155,25 @@ final class CloudSync: @unchecked Sendable {
     }
 
     private func run() {
-        DispatchQueue.main.async { self.onState?(.syncing) }
+        guard on else {
+            running = false
+            return
+        }
+        DispatchQueue.main.async {
+            if self.wantedOn { self.onState?(.syncing) }
+        }
         pending = false
         let result = pass()
         running = false
+        guard on else { return }
         #if DEBUG
         print("CloudSync pass: changedLocal \(result.changedLocal) waiting \(result.waiting)")
         #endif
         DispatchQueue.main.async {
-            if result.changedLocal { self.onLocalChange?() }
+            guard self.wantedOn else { return }
+            if result.changedLocal { self.onLocalChange?(result.foldersReady) }
             self.onState?(result.waiting ? .waiting : .idle(Date()))
         }
-        guard on else { return }
         if pending {
             kickLocked()
         } else if result.waiting {
@@ -154,7 +189,7 @@ final class CloudSync: @unchecked Sendable {
         q.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
         q.predicate = NSPredicate(format: "%K LIKE '*'", NSMetadataItemFSNameKey)
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: q, queue: .main) { [weak self] _ in
+            queryObservers.append(NotificationCenter.default.addObserver(forName: name, object: q, queue: .main) { [weak self] _ in
                 self?.queue.async { self?.kickLocked() }
             })
         }
@@ -214,11 +249,18 @@ final class CloudSync: @unchecked Sendable {
         return false
     }
 
-    /// Two devices wrote the same file while apart: keep the version iCloud settled on.
-    private func settle(_ url: URL) {
-        guard let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !versions.isEmpty else { return }
-        for version in versions { version.isResolved = true }
+    /// Two devices wrote the same file while apart: return conflict payloads so JSON lists can
+    /// merge them instead of dropping offline edits, then mark conflicts resolved.
+    @discardableResult
+    private func settle(_ url: URL) -> [Data] {
+        guard let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !versions.isEmpty else { return [] }
+        var extras: [Data] = []
+        for version in versions {
+            if let data = try? Data(contentsOf: version.url) { extras.append(data) }
+            version.isResolved = true
+        }
         try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+        return extras
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ data: Data?) -> T? {
@@ -228,25 +270,79 @@ final class CloudSync: @unchecked Sendable {
 
     // MARK: One pass
 
-    private func pass() -> (changedLocal: Bool, waiting: Bool) {
-        guard let cloud else { return (false, false) }
+    private func pass() -> (changedLocal: Bool, waiting: Bool, foldersReady: Bool) {
+        guard let cloud else { return (false, false, true) }
         let fm = FileManager.default
         let cloudWorks = cloud.appendingPathComponent("works", isDirectory: true)
         try? fm.createDirectory(at: cloudWorks, withIntermediateDirectories: true)
         var changedLocal = false
         var waiting = false
+        var foldersReady = true
 
         // What has been deleted, here or elsewhere.
         let localGone = local.appendingPathComponent("deleted.json"), cloudGone = cloud.appendingPathComponent("deleted.json")
-        var gone = decode([String: Date].self, try? Data(contentsOf: localGone)) ?? [:]
+        var gone = withLocalLock { decode([String: Date].self, try? Data(contentsOf: localGone)) ?? [:] }
         let goneBefore = gone
+        var revived = Set<String>()
         var cloudGoneList: [String: Date] = [:]
-        if names(in: cloud).contains("deleted.json") {
-            guard present(cloudGone) else { return (false, true) }
-            settle(cloudGone)
+        var hadCloudGoneConflict = false
+        let cloudRootNames = names(in: cloud)
+        if cloudRootNames.contains("deleted.json") {
+            guard present(cloudGone) else { return (false, true, false) }
+            let conflicts = settle(cloudGone)
+            hadCloudGoneConflict = !conflicts.isEmpty
             cloudGoneList = decode([String: Date].self, read(cloudGone)) ?? [:]
+            for extra in conflicts {
+                if let d = decode([String: Date].self, extra) { cloudGoneList.merge(d) { max($0, $1) } }
+            }
             gone.merge(cloudGoneList) { max($0, $1) }
         }
+
+        // Merge folders and 常用纸样 BEFORE syncing works so newly downloaded works never see
+        // missing local folders and strip their `folderID`.
+        func merge<T: SyncedItem>(_ type: T.Type, file: String, onPending: () -> Void = {}) {
+            let localFile = local.appendingPathComponent(file), cloudFile = cloud.appendingPathComponent(file)
+            var cf: [T] = []
+            var conflictItems: [T] = []
+            if cloudRootNames.contains(file) {
+                guard present(cloudFile) else {
+                    waiting = true
+                    onPending()
+                    return
+                }
+                let conflicts = settle(cloudFile)
+                cf = decode([T].self, read(cloudFile)) ?? []
+                for extra in conflicts { conflictItems += decode([T].self, extra) ?? [] }
+            }
+            var shouldWriteCloud = false
+            var cloudPayload: Data?
+            withLocalLock {
+                let lf = decode([T].self, try? Data(contentsOf: localFile)) ?? []
+                let freshGone = decode([String: Date].self, try? Data(contentsOf: localGone)) ?? [:]
+                var activeGone = gone
+                activeGone.merge(freshGone) { max($0, $1) }
+                var merged: [UUID: T] = [:]
+                for item in lf + cf + conflictItems {
+                    if let deletedAt = activeGone[item.id.uuidString], deletedAt >= item.stamp { continue }
+                    if let have = merged[item.id], have.stamp >= item.stamp { continue }
+                    merged[item.id] = item
+                }
+                let list = merged.values.sorted { $0.createdAt < $1.createdAt }
+                if let data = try? JSONEncoder().encode(list) {
+                    if list != lf {
+                        try? data.write(to: localFile, options: .atomic)
+                        changedLocal = true
+                    }
+                    if list != cf || !conflictItems.isEmpty {
+                        shouldWriteCloud = true
+                        cloudPayload = data
+                    }
+                }
+            }
+            if shouldWriteCloud, let cloudPayload { write(cloudPayload, to: cloudFile) }
+        }
+        merge(WorkFolder.self, file: "folders.json", onPending: { foldersReady = false })
+        merge(SheetPreset.self, file: "presets.json")
 
         let localIDs = Set(names(in: local).filter { UUID(uuidString: $0) != nil })
         let cloudIDs = Set(names(in: cloudWorks).filter { UUID(uuidString: $0) != nil })
@@ -273,7 +369,10 @@ final class CloudSync: @unchecked Sendable {
                 // Edited after it was deleted somewhere else: the edit wins and it stays.
                 if [lmeta, cmeta].compactMap({ $0?.stamp }).contains(where: { $0 > deletedAt }) {
                     gone[id] = nil
+                    revived.insert(id)
                 } else {
+                    // Never delete a work currently open on the desk or flushing a save.
+                    if let uuid = UUID(uuidString: id), held.contains(uuid) { continue }
                     if localIDs.contains(id) {
                         try? fm.removeItem(at: ldir)
                         changedLocal = true
@@ -295,11 +394,14 @@ final class CloudSync: @unchecked Sendable {
                     for name in Self.workFiles {
                         if let data = try? Data(contentsOf: ldir.appendingPathComponent(name)) {
                             write(data, to: cdir.appendingPathComponent(name))
-                        } else if name == "strokes.bin", cnames.contains(name) {
-                            // The ink went on without a recording: the old one no longer matches.
+                        } else if (name == "strokes.bin" || name == "fine.bin"), cnames.contains(name) {
+                            // Removed locally: clean up stale remote file so it no longer mismatches.
                             remove(cdir.appendingPathComponent(name))
                         }
                     }
+                } else if let thumb = try? Data(contentsOf: ldir.appendingPathComponent("thumb.jpg")) {
+                    // Keep updated thumbnails (e.g. snow drift snapshots) in sync even when inkRev is unchanged.
+                    write(thumb, to: cdir.appendingPathComponent("thumb.jpg"))
                 }
                 if c == nil || c!.copybook?.rev != l.copybook?.rev {
                     if l.copybook != nil, let data = try? Data(contentsOf: ldir.appendingPathComponent(Self.copybookFile)) {
@@ -314,7 +416,20 @@ final class CloudSync: @unchecked Sendable {
                 if let uuid = UUID(uuidString: id), held.contains(uuid) { continue }
                 var files: [(String, Data)] = []
                 var complete = true
-                if l == nil || l!.inkRev != c.inkRev {
+                let inkChanged = l == nil || l!.inkRev != c.inkRev
+                if inkChanged {
+                    // Ensure heavy ink/stroke files have actually appeared in the directory listing
+                    // (small meta.json often lands on iCloud Drive before multi-MB ink.bin).
+                    if let rev = c.inkRev, c.inkWidth > 0, c.inkHeight > 0 {
+                        if rev.hasPrefix("sample-") {
+                            if !cnames.contains("ink.bin"), !cnames.contains("strokes.bin") { complete = false }
+                        } else if !cnames.contains("ink.bin") {
+                            complete = false
+                        }
+                    }
+                    if c.replayable == true, !cnames.contains("strokes.bin") {
+                        complete = false
+                    }
                     for name in Self.workFiles where cnames.contains(name) {
                         let url = cdir.appendingPathComponent(name)
                         guard present(url) else {
@@ -326,11 +441,15 @@ final class CloudSync: @unchecked Sendable {
                     }
                 }
                 let copybookChanged = l == nil || l!.copybook?.rev != c.copybook?.rev
-                if copybookChanged, c.copybook != nil, cnames.contains(Self.copybookFile) {
-                    let url = cdir.appendingPathComponent(Self.copybookFile)
-                    if present(url) {
-                        settle(url)
-                        if let data = read(url) { files.append((Self.copybookFile, data)) } else { complete = false }
+                if copybookChanged, c.copybook != nil {
+                    if cnames.contains(Self.copybookFile) {
+                        let url = cdir.appendingPathComponent(Self.copybookFile)
+                        if present(url) {
+                            settle(url)
+                            if let data = read(url) { files.append((Self.copybookFile, data)) } else { complete = false }
+                        } else {
+                            complete = false
+                        }
                     } else {
                         complete = false
                     }
@@ -341,9 +460,14 @@ final class CloudSync: @unchecked Sendable {
                 }
                 try? fm.createDirectory(at: ldir, withIntermediateDirectories: true)
                 for (name, data) in files { try? data.write(to: ldir.appendingPathComponent(name), options: .atomic) }
-                // New ink without a recording: an older recording here would not match it.
-                if l != nil, l!.inkRev != c.inkRev, !files.contains(where: { $0.0 == "strokes.bin" }) {
-                    try? fm.removeItem(at: ldir.appendingPathComponent("strokes.bin"))
+                // Clean up stale local stroke/fine files when the new ink revision has none.
+                if l != nil, inkChanged {
+                    if !files.contains(where: { $0.0 == "strokes.bin" }) {
+                        try? fm.removeItem(at: ldir.appendingPathComponent("strokes.bin"))
+                    }
+                    if !files.contains(where: { $0.0 == "fine.bin" }) {
+                        try? fm.removeItem(at: ldir.appendingPathComponent("fine.bin"))
+                    }
                 }
                 if copybookChanged, c.copybook == nil {
                     try? fm.removeItem(at: ldir.appendingPathComponent(Self.copybookFile))
@@ -355,44 +479,23 @@ final class CloudSync: @unchecked Sendable {
             }
         }
 
-        // Folders and 常用纸样: each one settled on its own, so two made on two devices both survive.
-        func merge<T: SyncedItem>(_ type: T.Type, file: String) {
-            let localFile = local.appendingPathComponent(file), cloudFile = cloud.appendingPathComponent(file)
-            let lf = decode([T].self, try? Data(contentsOf: localFile)) ?? []
-            var cf: [T] = []
-            if names(in: cloud).contains(file) {
-                guard present(cloudFile) else {
-                    waiting = true
-                    return
-                }
-                settle(cloudFile)
-                cf = decode([T].self, read(cloudFile)) ?? []
-            }
-            var merged: [UUID: T] = [:]
-            for item in lf + cf {
-                if let deletedAt = gone[item.id.uuidString], deletedAt >= item.stamp { continue }
-                if let have = merged[item.id], have.stamp >= item.stamp { continue }
-                merged[item.id] = item
-            }
-            let list = merged.values.sorted { $0.createdAt < $1.createdAt }
-            if let data = try? JSONEncoder().encode(list) {
-                if list != lf {
-                    try? data.write(to: localFile, options: .atomic)
-                    changedLocal = true
-                }
-                if list != cf { write(data, to: cloudFile) }
-            }
-        }
-        merge(WorkFolder.self, file: "folders.json")
-        merge(SheetPreset.self, file: "presets.json")
-
-        // The list of deletions, without what is too old to matter.
+        // The list of deletions, preserving any tombstones added on the main thread during `pass()`.
         let cutoff = Date().addingTimeInterval(-365 * 86400)
-        gone = gone.filter { $0.value > cutoff }
-        if let data = try? JSONEncoder().encode(gone) {
-            if gone != goneBefore { try? data.write(to: localGone, options: .atomic) }
-            if gone != cloudGoneList { write(data, to: cloudGone) }
+        var cloudGoneData: Data?
+        withLocalLock {
+            let latestLocal = decode([String: Date].self, try? Data(contentsOf: localGone)) ?? [:]
+            for (k, v) in latestLocal {
+                if !revived.contains(k) || v > (goneBefore[k] ?? .distantPast) {
+                    gone[k] = max(gone[k] ?? .distantPast, v)
+                }
+            }
+            gone = gone.filter { $0.value > cutoff }
+            if let data = try? JSONEncoder().encode(gone) {
+                if gone != latestLocal { try? data.write(to: localGone, options: .atomic) }
+                if gone != cloudGoneList || hadCloudGoneConflict { cloudGoneData = data }
+            }
         }
-        return (changedLocal, waiting)
+        if let cloudGoneData { write(cloudGoneData, to: cloudGone) }
+        return (changedLocal, waiting, foldersReady)
     }
 }

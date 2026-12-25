@@ -65,14 +65,16 @@ enum SampleBaker {
             .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for file in files {
-            do {
-                let script = try JSONDecoder().decode(Script.self, from: Data(contentsOf: file))
-                if let only, !only.split(separator: ",").contains(Substring(script.slug)) { continue }
-                let began = Date()
-                try bake(script, into: out)
-                print("[bake] \(script.slug) in \(Int(Date().timeIntervalSince(began)))s")
-            } catch {
-                print("[bake] \(file.lastPathComponent) failed: \(error)")
+            autoreleasepool {
+                do {
+                    let script = try JSONDecoder().decode(Script.self, from: Data(contentsOf: file))
+                    if let only, !only.split(separator: ",").contains(Substring(script.slug)) { return }
+                    let began = Date()
+                    try bake(script, into: out)
+                    print("[bake] \(script.slug) in \(Int(Date().timeIntervalSince(began)))s")
+                } catch {
+                    print("[bake] \(file.lastPathComponent) failed: \(error)")
+                }
             }
         }
     }
