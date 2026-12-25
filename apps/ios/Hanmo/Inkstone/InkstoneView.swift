@@ -104,8 +104,39 @@ struct InkstoneCanvas: UIViewRepresentable {
     var water = false
     var epoch = 0
 
+    final class Coordinator {
+        var ink: InkSettings
+        var brushID: String
+        var water: Bool
+        var epoch: Int
+
+        init(ink: InkSettings, brushID: String, water: Bool, epoch: Int) {
+            self.ink = ink
+            self.brushID = brushID
+            self.water = water
+            self.epoch = epoch
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(ink: ink, brushID: brushKind.id, water: water, epoch: epoch)
+    }
+
     func makeUIView(context: Context) -> InkstoneView { InkstoneView(brush: brush, water: water) }
-    func updateUIView(_ view: InkstoneView, context: Context) { view.wake() }
+
+    func updateUIView(_ view: InkstoneView, context: Context) {
+        let c = context.coordinator
+        if water, c.epoch != epoch {
+            c.epoch = epoch
+            view.resetLiquid()
+        }
+        if c.ink != ink || c.brushID != brushKind.id || c.water != water {
+            c.ink = ink
+            c.brushID = brushKind.id
+            c.water = water
+            view.requestRedraw()
+        }
+    }
 }
 
 /// The inkstone: dip the brush in the pool (蘸墨), stir it, and draw it over the wall to
@@ -133,12 +164,11 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     private var vel: [MTLTexture] = [], prs: [MTLTexture] = [], dye: [MTLTexture] = [], wave: [MTLTexture] = []
     private var dvg: MTLTexture?
     private var film: [MTLTexture] = []
-    // Each field starts cleared. Its equations preserve zero until a source
-    // acts on it. Once disturbed, it keeps the usual settling behaviour.
-    private var hasFlow = false
-    private var hasDye = false
-    private var hasRipples = false
-    private var hasWallFilm = false
+    // Each field runs only until its motion has settled back to rest.
+    private var flowUntil: CFTimeInterval = 0
+    private var dyeUntil: CFTimeInterval = 0
+    private var rippleUntil: CFTimeInterval = 0
+    private var filmUntil: CFTimeInterval = 0
     private var needsRedraw = true
 
     // Brush over the stone, in uv (0…1, y down).
@@ -160,8 +190,6 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     private var impulse: Float = 0
 
     private var lastFrame: CFTimeInterval = 0
-    private var lastActivity: CFTimeInterval = 0
-    private var lastShake: CFTimeInterval = 0
     /// The body of liquid swinging in the vessel: how far it has gone to one side, and how fast.
     /// It rings at the rate a dish this size does, so shaking in time with it builds it up.
     private var slosh = SIMD2<Float>()
@@ -218,48 +246,72 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         sd.tAddressMode = .clampToEdge
         sampler = device.makeSamplerState(descriptor: sd)
 
-        func texture(_ format: MTLPixelFormat, size: Int = Self.grid) -> MTLTexture {
+        func texture(_ format: MTLPixelFormat, size: Int = Self.grid) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size, height: size, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
-            return device.makeTexture(descriptor: d)!
+            return device.makeTexture(descriptor: d)
         }
-        vel = [texture(.rg16Float), texture(.rg16Float)]
-        prs = [texture(.r16Float), texture(.r16Float)]
-        dye = [texture(.rgba16Float), texture(.rgba16Float)]
-        wave = [texture(.rg16Float), texture(.rg16Float)]
-        dvg = texture(.r16Float)
-        film = [texture(.r16Float, size: Self.filmGrid), texture(.r16Float, size: Self.filmGrid)]
+        guard let v0 = texture(.rg16Float), let v1 = texture(.rg16Float),
+              let p0 = texture(.r16Float), let p1 = texture(.r16Float),
+              let d0 = texture(.rgba16Float), let d1 = texture(.rgba16Float),
+              let w0 = texture(.rg16Float), let w1 = texture(.rg16Float),
+              let div = texture(.r16Float),
+              let f0 = texture(.r16Float, size: Self.filmGrid), let f1 = texture(.r16Float, size: Self.filmGrid) else { return }
+        vel = [v0, v1]
+        prs = [p0, p1]
+        dye = [d0, d1]
+        wave = [w0, w1]
+        dvg = div
+        film = [f0, f1]
 
-        if let cb = queue?.makeCommandBuffer() {
-            for tex in vel + prs + dye + wave + film + [dvg!] {
-                let rp = MTLRenderPassDescriptor()
-                rp.colorAttachments[0].texture = tex
-                rp.colorAttachments[0].loadAction = .clear
-                rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-                rp.colorAttachments[0].storeAction = .store
-                cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
-            }
-            cb.commit()
+        clearTextures(vel + prs + dye + wave + film + [div])
+    }
+
+    private func clearTextures(_ textures: [MTLTexture]) {
+        guard let cb = queue?.makeCommandBuffer() else { return }
+        for tex in textures {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = tex
+            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            rp.colorAttachments[0].storeAction = .store
+            cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
+        }
+        cb.commit()
+    }
+
+    /// Clears stirred ink/ripples when the water bowl is refilled with fresh water.
+    func resetLiquid() {
+        var targets = vel + prs + dye + wave
+        if let dvg { targets.append(dvg) }
+        clearTextures(targets)
+        flowUntil = 0
+        dyeUntil = 0
+        rippleUntil = 0
+        velocity = .zero
+        impulse = 0
+        slosh = .zero
+        sloshSpeed = .zero
+        requestRedraw()
+    }
+
+    func requestRedraw() {
+        needsRedraw = true
+        if isPaused {
+            lastFrame = 0
+            isPaused = false
         }
     }
 
     func wake() {
-        needsRedraw = true
-        lastActivity = CACurrentMediaTime()
-        if isPaused {
-            lastFrame = 0
-            isPaused = false
-        }
+        requestRedraw()
     }
 
     /// The device was jolted: the surface has to be stepped, but nothing else is disturbed.
     fileprivate func shake() {
-        lastShake = CACurrentMediaTime()
-        if isPaused {
-            lastFrame = 0
-            isPaused = false
-        }
+        rippleUntil = max(rippleUntil, CACurrentMediaTime() + 5)
+        requestRedraw()
     }
 
     override func didMoveToWindow() {
@@ -289,7 +341,9 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         let isPencil = touch.type == .pencil
         if isPencil {
             let az = touch.azimuthUnitVector(in: self)
-            direction = SIMD2(Float(az.dx), Float(az.dy))
+            if abs(az.dx) + abs(az.dy) > 0.1, touch.altitudeAngle < .pi / 2 - 0.02 {
+                direction = SIMD2(Float(az.dx), Float(az.dy))
+            }
             foreshorten = max(0.45, cos(Float(touch.altitudeAngle)))
             let force = touch.maximumPossibleForce > 0 ? Float(touch.force / touch.maximumPossibleForce) : 0
             press += (min(1, force * 1.8) - press) * 0.4
@@ -407,22 +461,20 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        let now = CACurrentMediaTime()
         let sway = swayUV()
         let swinging = simd_length_squared(slosh) + simd_length_squared(sloshSpeed) * 0.005 > 0.0004
-        if swinging { lastShake = CACurrentMediaTime() }
-        if !swinging && !needsRedraw && !hasFlow && !hasDye && !hasRipples && !hasWallFilm && !touching && !hovering && !tuftVisible
-            && sway == .zero {
-            let now = CACurrentMediaTime()
-            // Keep the same clock for the first dip while the resting vessel's
-            // existing image is already on screen.
+        if swinging || sway != .zero { rippleUntil = max(rippleUntil, now + 5) }
+        let liftActive = tuftVisible && !touching && !hovering && now - liftTime <= 1.25
+        let simActive = now < flowUntil || now < dyeUntil || now < rippleUntil || now < filmUntil || swinging || sway != .zero
+        if !needsRedraw && !touching && !simActive && !liftActive {
             lastFrame = now
-            if now - lastActivity > 6 { isPaused = true }
+            isPaused = true
             return
         }
         guard let queue, let renderPSO, let dvg, !vel.isEmpty,
               let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
               let cb = queue.makeCommandBuffer() else { return }
-        let now = CACurrentMediaTime()
         let dt = Float(lastFrame > 0 ? min(0.05, now - lastFrame) : 1.0 / 60.0)
         lastFrame = now
 
@@ -469,18 +521,16 @@ final class InkstoneView: MTKView, MTKViewDelegate {
             sloshSpeed = .zero
         }
         u.sway = SIMD4(sway.x * 0.03, sway.y * 0.03, slosh.x, slosh.y)
+
+        if inPool && speed > 1e-4 { flowUntil = now + 6 }
+        if inPool && (water ? releasing : speed > 1e-4) { dyeUntil = now + 6 }
+        if u.brushInk.w != 0 { rippleUntil = max(rippleUntil, now + 5) }
+        if onWall && u.film.x > 0.001 { filmUntil = now + 6 }
+
         filmLevel = 0
         impulse = 0
 
-        // Past this the view used to be asleep with these fields frozen as they were. If only a
-        // shaken surface keeps it awake, they stay frozen and just the ripples are stepped.
-        let settled = now - lastActivity > 6
-        if sway != .zero { hasRipples = true }
-        if inPool && velocity != .zero { hasFlow = true }
-        if inPool && (water ? releasing : speed > 0) { hasDye = true }
-        if u.brushInk.w != 0 { hasRipples = true }
-        if onWall && u.film.x > 0.001 { hasWallFilm = true }
-        if hasFlow && !settled {
+        if now < flowUntil {
             run(cb, advectPSO, target: vel[1], textures: [vel[0]], uniforms: &u)
             vel.swapAt(0, 1)
             run(cb, divergencePSO, target: dvg, textures: [vel[0]], uniforms: &u)
@@ -491,11 +541,11 @@ final class InkstoneView: MTKView, MTKViewDelegate {
             run(cb, projectPSO, target: vel[1], textures: [vel[0], prs[0]], uniforms: &u)
             vel.swapAt(0, 1)
         }
-        if hasDye && !settled {
+        if now < dyeUntil {
             run(cb, dyePSO, target: dye[1], textures: [dye[0], vel[0]], uniforms: &u)
             dye.swapAt(0, 1)
         }
-        if hasRipples {
+        if now < rippleUntil {
             // The surface is stepped per sixtieth of a second, so ripples travel as fast at
             // the settling frame rate as they do under the brush.
             for step in 0..<(dt > 1.0 / 45.0 ? 2 : 1) {
@@ -504,7 +554,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
                 wave.swapAt(0, 1)
             }
         }
-        if hasWallFilm && !settled {
+        if now < filmUntil {
             run(cb, filmPSO, target: film[1], textures: [film[0]], uniforms: &u)
             film.swapAt(0, 1)
         }
@@ -519,11 +569,13 @@ final class InkstoneView: MTKView, MTKViewDelegate {
 
         // A resting brush stops dragging the ink.
         velocity *= 0.82
-        if touching || tuftVisible { lastActivity = now }
+        if simd_length(velocity) < 1e-5 { velocity = .zero }
         // Settling ripples can run at half rate.
         let rate = touching || hovering ? 60 : 30
         if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
-        // Let the ripples and the film settle before sleeping.
-        if settled && now - lastShake > 5 { isPaused = true }
+        let keepAwake = touching || (tuftVisible && !hovering && now - liftTime <= 1.25)
+            || now < flowUntil || now < dyeUntil || now < rippleUntil || now < filmUntil
+            || swinging || sway != .zero
+        if !keepAwake { isPaused = true }
     }
 }

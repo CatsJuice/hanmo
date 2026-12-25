@@ -100,7 +100,7 @@ fragment float4 ink_jacobi(FSOut in [[stage_in]], texture2d<float> prs [[texture
     float2 t = u.px.zw;
     float sum = prs.sample(s, in.uv - float2(t.x, 0)).r + prs.sample(s, in.uv + float2(t.x, 0)).r
               + prs.sample(s, in.uv - float2(0, t.y)).r + prs.sample(s, in.uv + float2(0, t.y)).r;
-    return float4((sum - dvg.sample(s, in.uv).r) * 0.25, 0, 0, 1);
+    return float4((sum - dvg.sample(s, in.uv).r) * 0.25 * 0.999, 0, 0, 1);
 }
 
 fragment float4 ink_project(FSOut in [[stage_in]], texture2d<float> vel [[texture(0)]], texture2d<float> prs [[texture(1)]],
@@ -117,13 +117,14 @@ fragment float4 ink_dye(FSOut in [[stage_in]], texture2d<float> dye [[texture(0)
     float dt = u.brushB.w;
     float2 c = in.uv * 2.0 - 1.0;
     float r = length(c);
-    float2 e = r > 1e-4 ? c / r : float2(0.0);
 
-    // Streaks ride the flow and slowly dissolve.
+    // Streaks ride the flow and slowly dissolve; gold silk offset stays bounded under repeated stirring.
     float2 v = vel.sample(s, in.uv).xy;
     float4 was = dye.sample(s, in.uv - v * dt);
     float streak = was.r;
-    float2 from = was.gb - v * dt;
+    float2 from = (was.gb - v * dt) / (1.0 + length(v) * dt * 0.85);
+    float fl = length(from);
+    if (fl > 1.25) from *= 1.25 / fl;
     streak *= 1.0 - mix(0.35, 0.12, u.metal.x) * dt; // in gold the marks of stirring stay a while
     float speed = length(u.brush.zw);
     float fall = brushFalloff(in.uv, u.brush.xy, stirReach(u) * 0.55) * u.brushB.x;
@@ -143,13 +144,22 @@ static float segmentDistance(float2 p, float2 a, float2 b) {
     return length(p - a - ab * along);
 }
 
+// Seamless angular-radial noise sampled on the unit direction circle so there is no branch cut at ±pi.
+static float ringNoise(float2 e, float r, float kAng, float kRad) {
+    float z = r * kRad, zi = floor(z), zf = z - zi;
+    float u = zf * zf * (3.0 - 2.0 * zf);
+    float2 p = e * kAng;
+    return mix(inoise(p + float2(zi * 17.3, zi * 31.7)),
+               inoise(p + float2((zi + 1.0) * 17.3, (zi + 1.0) * 31.7)), u);
+}
+
 // Thickness below which ink clings to the glaze instead of running.
 static float filmPin(float2 uv) {
     // Streaked down the slope, the way a drained wash dries.
     float2 c = uv * 2.0 - 1.0;
-    float ang = atan2(c.y, c.x);
     float r = length(c);
-    float streaks = inoise(float2(ang * 70.0, r * 5.0)) * (0.5 + inoise(float2(ang * 19.0, r * 2.0 + 7.0)));
+    float2 e = r > 1e-4 ? c / r : float2(1.0, 0.0);
+    float streaks = ringNoise(e, r, 70.0, 5.0) * (0.5 + ringNoise(e, r + 3.5, 19.0, 2.0));
     return 0.012 + 0.05 * streaks + 0.012 * inoise(uv * 60.0);
 }
 
@@ -159,16 +169,15 @@ fragment float4 ink_film(FSOut in [[stage_in]], texture2d<float> film [[texture(
     float tx = u.prev.w;
     float2 c = in.uv * 2.0 - 1.0;
     float r = length(c);
-    float2 e = r > 1e-4 ? c / r : float2(0.0);
+    float2 e = r > 1e-4 ? c / r : float2(1.0, 0.0);
     float2 tng = float2(-e.y, e.x);
-    float ang = atan2(c.y, c.x);
 
     // Downhill is towards the pool; the glaze is never perfectly even, so runs wander a little
     // and some lanes are faster than others, which is what gathers a sheet of ink into rivulets.
-    float wander = (inoise(float2(ang * 11.0, r * 18.0)) - 0.5) * 1.1;
+    float wander = (ringNoise(e, r, 11.0, 18.0) - 0.5) * 1.1;
     float2 down = normalize(-e + tng * wander);
     float slope = 0.06 + 0.94 * (1.0 - smoothstep(RI - 0.05, RI + 0.03, r));
-    float lane = 0.35 + 1.5 * pow(inoise(float2(ang * 34.0, r * 2.5 + 4.0)), 1.6);
+    float lane = 0.35 + 1.5 * pow(ringNoise(e, r + 1.6, 34.0, 2.5), 1.6);
 
     float pin = filmPin(in.uv);
     float h = film.sample(s, in.uv).r;
