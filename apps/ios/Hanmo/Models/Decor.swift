@@ -109,6 +109,8 @@ struct DecorAsset: Identifiable, Hashable {
     /// 天头地脚 that is one mark at the foot (a year's 生肖), not a pair across both ends; the
     /// only kind a 斗方 takes.
     var mark = false
+    /// Blue-and-gold motif accompanied by a `<file>-accent.png` indigo layer.
+    var duo = false
 
     var localizedName: String { localized(name) }
 
@@ -132,15 +134,15 @@ struct DecorAsset: Identifiable, Hashable {
         DecorAsset(id: "tuanlong", slot: .cell, name: "团龙", pro: true, file: "cell-tuanlong"),
         DecorAsset(id: "longfeng", slot: .cell, name: "龙凤呈祥", pro: true, file: "cell-longfeng"),
         DecorAsset(id: "yuntuan", slot: .cell, name: "祥云团", pro: true, file: "cell-yuntuan"),
-        DecorAsset(id: "mudantuan", slot: .cell, name: "蓝牡丹", pro: true, file: "cell-mudantuan"),
+        DecorAsset(id: "mudantuan", slot: .cell, name: "蓝牡丹", pro: true, file: "cell-mudantuan", duo: true),
         DecorAsset(id: "baoxiang", slot: .cell, name: "宝相花", pro: true, file: "cell-baoxiang"),
         DecorAsset(id: "jiexiang", slot: .cell, name: "中国结", pro: true, file: "cell-jiexiang"),
         DecorAsset(id: "yanhua", slot: .cell, name: "烟花", pro: true, file: "cell-yanhua"),
         DecorAsset(id: "yunkaiguang", slot: .cell, name: "云纹开光", pro: true, file: "cell-yunkaiguang", fill: true),
         DecorAsset(id: "yun-corner", slot: .corner, name: "如意角", file: "corner-ruyi"),
         DecorAsset(id: "bat-corner", slot: .corner, name: "蝠纹角", pro: true, file: "corner-bianfu"),
-        DecorAsset(id: "lanyun-corner", slot: .corner, name: "蓝云角", pro: true, file: "corner-lanyun"),
-        DecorAsset(id: "mudan-corner", slot: .corner, name: "牡丹角", pro: true, file: "corner-mudan"),
+        DecorAsset(id: "lanyun-corner", slot: .corner, name: "蓝云角", pro: true, file: "corner-lanyun", duo: true),
+        DecorAsset(id: "mudan-corner", slot: .corner, name: "牡丹角", pro: true, file: "corner-mudan", duo: true),
         DecorAsset(id: "ends-erlong", slot: .ends, name: "二龙戏珠", pro: true, file: "ends-erlong"),
         DecorAsset(id: "ends-ruyi", slot: .ends, name: "如意云头", pro: true, file: "ends-ruyi"),
         DecorAsset(id: "ends-mudan", slot: .ends, name: "牡丹簇", pro: true, file: "ends-mudan"),
@@ -209,19 +211,20 @@ enum DecorPainter {
     /// paper is a square stood on its corner (斗方) inside this one, and the decoration follows it.
     static func image(_ decor: Decor, widthCM: Double, heightCM: Double, layout: GuideLayout?, longSide: Int,
                       diamond: Bool = false) -> UIImage? {
-        guard !decor.isEmpty, widthCM > 0, heightCM > 0 else { return nil }
+        guard !decor.isEmpty, widthCM > 0, heightCM > 0, longSide > 0 else { return nil }
         let k = Double(longSide) / max(widthCM, heightCM)
-        let size = CGSize(width: (widthCM * k).rounded(), height: (heightCM * k).rounded())
+        let size = CGSize(width: max(1, (widthCM * k).rounded()), height: max(1, (heightCM * k).rounded()))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { r in
-            draw(decor, in: r.cgContext, size: size, layout: layout, diamond: diamond)
+            draw(decor, in: r.cgContext, size: size, layout: layout, diamond: diamond, widthCM: widthCM, heightCM: heightCM)
         }
     }
 
     /// Draws into a context whose origin is at the top left, `size` the whole sheet.
-    static func draw(_ decor: Decor, in ctx: CGContext, size: CGSize, layout: GuideLayout?, diamond: Bool = false) {
+    static func draw(_ decor: Decor, in ctx: CGContext, size: CGSize, layout: GuideLayout?, diamond: Bool = false,
+                     widthCM: Double? = nil, heightCM: Double? = nil) {
         let color = decor.tone.color
         let sheet = CGRect(origin: .zero, size: size)
         ctx.setLineCap(.square)
@@ -234,6 +237,11 @@ enum DecorPainter {
         } else {
             paper = sheet
         }
+        let physW = widthCM ?? Double(size.width)
+        let physH = heightCM ?? Double(size.height)
+        let seedW = diamond ? min(physW, physH) / 2.squareRoot() : physW
+        let seedH = diamond ? seedW : physH
+        let leafSeed = (UInt64(max(0, (seedW * 100).rounded())) &* 7 &+ UInt64(max(0, (seedH * 100).rounded())) &* 13) | 1
         func inPaperAxes(_ body: () -> Void) {
             ctx.saveGState()
             if diamond {
@@ -249,7 +257,7 @@ enum DecorPainter {
                 ctx.clip(to: paper)
                 // Gold leaf is laid on full; a pattern only faintly, a picture a little more.
                 ctx.setAlpha(asset.id == "sajin" || asset.id == "lengjin" ? 0.9 : asset.file != nil ? 0.38 : 0.2)
-                ground(asset, in: ctx, rect: paper, tile: short * 0.16, color: color)
+                ground(asset, in: ctx, rect: paper, tile: short * 0.16, color: color, leafSeed: leafSeed)
             }
         }
         if let id = decor.cell, let asset = DecorAsset.find(id), let layout {
@@ -285,14 +293,14 @@ enum DecorPainter {
                 edge(asset, in: ctx, rect: frame, band: band, keepClear: cornerAsset != nil ? cornerSide : 0, color: color)
             }
         }
-        if !diamond, let id = decor.ends, let asset = DecorAsset.find(id), !asset.mark, let file = asset.file, let image = tinted(file, color) {
+        if !diamond, let id = decor.ends, let asset = DecorAsset.find(id), !asset.mark, let file = asset.file, let image = tinted(file, color, duo: asset.duo) {
             let box = decor.edge == nil ? frame : frame.insetBy(dx: band * 1.15, dy: band * 1.15)
             ends(image, in: ctx, rect: box)
         }
         if let cornerAsset {
             inPaperAxes { corners(cornerAsset, in: ctx, rect: frame, side: cornerSide, color: color) }
         }
-        if let id = decor.ends, let asset = DecorAsset.find(id), asset.mark, let file = asset.file, let image = tinted(file, color) {
+        if let id = decor.ends, let asset = DecorAsset.find(id), asset.mark, let file = asset.file, let image = tinted(file, color, duo: asset.duo) {
             // Kept clear of the border and of the corner pieces.
             let edgeClear = decor.edge != nil ? inset + band * 1.15 : 0
             let cornerReach = cornerAsset != nil ? inset + cornerSide : 0
@@ -338,34 +346,38 @@ enum DecorPainter {
 
     // MARK: 底纹
 
-    private static func ground(_ asset: DecorAsset, in ctx: CGContext, rect: CGRect, tile t: CGFloat, color: UIColor) {
-        if let file = asset.file, let image = tinted(file, color) {
+    private static func ground(_ asset: DecorAsset, in ctx: CGContext, rect: CGRect, tile t: CGFloat, color: UIColor, leafSeed: UInt64) {
+        if let file = asset.file, let image = tinted(file, color, duo: asset.duo) {
             // A seamless tile, repeated.
+            let step = max(1, t * 2)
             var y = rect.minY
             while y < rect.maxY {
                 var x = rect.minX
                 while x < rect.maxX {
-                    image.draw(in: CGRect(x: x, y: y, width: t * 2, height: t * 2))
-                    x += t * 2
+                    image.draw(in: CGRect(x: x, y: y, width: step, height: step))
+                    x += step
                 }
-                y += t * 2
+                y += step
             }
             return
         }
         // The rest are gold leaf.
         ctx.setFillColor(color.cgColor)
-        leaf(fine: asset.id == "lengjin", in: ctx, rect: rect)
+        leaf(fine: asset.id == "lengjin", in: ctx, rect: rect, seed: leafSeed)
     }
 
     /// 洒金: flakes of gold leaf scattered at random, the same every time for the same sheet.
     /// `fine` is 细金, many small specks.
-    private static func leaf(fine: Bool, in ctx: CGContext, rect: CGRect) {
+    private static func leaf(fine: Bool, in ctx: CGContext, rect: CGRect, seed: UInt64) {
         let short = min(rect.width, rect.height)
-        var rng = Seeded(seed: UInt64(rect.width * 7 + rect.height * 13) | 1)
+        guard short > 0, rect.width > 0, rect.height > 0 else { return }
+        var rng = Seeded(seed: seed | 1)
         let biggest = short * (fine ? 0.006 : 0.016)
-        let spacing = short * (fine ? 0.035 : 0.075)
-        let count = Int(rect.width * rect.height / (spacing * spacing))
-        for _ in 0..<count {
+        let spacing = max(0.5, short * (fine ? 0.035 : 0.075))
+        let rawCount = (rect.width * rect.height) / (spacing * spacing)
+        guard rawCount.isFinite, rawCount > 0 else { return }
+        let count = min(200_000, Int(rawCount))
+        for idx in 0..<count {
             let c = CGPoint(x: rect.minX + rng.unit() * rect.width, y: rect.minY + rng.unit() * rect.height)
             // Mostly small, now and then a larger one.
             let u = rng.unit()
@@ -381,6 +393,7 @@ enum DecorPainter {
             }
             p.closeSubpath()
             ctx.addPath(p)
+            if (idx + 1) % 1024 == 0 { ctx.fillPath() }
         }
         ctx.fillPath()
     }
@@ -448,7 +461,7 @@ enum DecorPainter {
     // MARK: 字底
 
     private static func cell(_ asset: DecorAsset, in ctx: CGContext, rect r: CGRect, color: UIColor) {
-        if let file = asset.file, let image = tinted(file, color) {
+        if let file = asset.file, let image = tinted(file, color, duo: asset.duo) {
             if asset.fill {
                 // Runs into the gap on every side, so the cells join into one ground.
                 image.draw(in: r.insetBy(dx: -r.width * 0.06, dy: -r.height * 0.06))
@@ -636,7 +649,7 @@ enum DecorPainter {
     // MARK: 角花
 
     private static func corners(_ asset: DecorAsset, in ctx: CGContext, rect: CGRect, side s: CGFloat, color: UIColor) {
-        let image = asset.file.flatMap { tinted($0, color) }
+        let image = asset.file.flatMap { tinted($0, color, duo: asset.duo) }
         // Drawn once for the top left corner, mirrored for the others.
         for (i, origin) in [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
                             CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY)].enumerated() {
@@ -654,7 +667,7 @@ enum DecorPainter {
     private static let tintLock = NSLock()
 
     /// A picture's mask filled with the colour.
-    private static func tinted(_ file: String, _ color: UIColor) -> UIImage? {
+    private static func tinted(_ file: String, _ color: UIColor, duo: Bool = false) -> UIImage? {
         let key = file + "|" + color.description
         tintLock.lock()
         if let kept = tintCache[key] { tintLock.unlock(); return kept }
@@ -662,7 +675,7 @@ enum DecorPainter {
         guard let mask = DecorPictures.mask(file) else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = mask.scale
-        let accent = DecorPictures.mask(file + "-accent")
+        let accent = duo ? DecorPictures.mask(file + "-accent") : nil
         let image = UIGraphicsImageRenderer(size: mask.size, format: format).image { r in
             let all = CGRect(origin: .zero, size: mask.size)
             color.setFill()

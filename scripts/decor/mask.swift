@@ -22,12 +22,14 @@ let duo = args.count > 4 && args[4] == "duo"
 let w = image.width, h = image.height
 var px = [UInt8](repeating: 0, count: w * h * 4)
 let space = CGColorSpaceCreateDeviceRGB()
-let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-// Over white, so a picture without a clear ground reads the same as one with.
-ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+px.withUnsafeMutableBytes { buf in
+    let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    // Over white, so a picture without a clear ground reads the same as one with.
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+}
 
 var out = [UInt8](repeating: 0, count: w * h * 4)
 var accent = [UInt8](repeating: 0, count: w * h * 4)
@@ -51,12 +53,16 @@ for y in 0..<h {
         }
     }
 }
-let outCtx = CGContext(data: &out, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-var result = outCtx.makeImage()!
-let accentCtx = CGContext(data: &accent, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-var accentResult = accentCtx.makeImage()!
+var result: CGImage = out.withUnsafeMutableBytes { buf in
+    let outCtx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    return outCtx.makeImage()!
+}
+var accentResult: CGImage = accent.withUnsafeMutableBytes { buf in
+    let accentCtx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    return accentCtx.makeImage()!
+}
 if trim, maxX >= minX {
     let pad = 4
     // CGImage rows run from the top here, as the bitmap was filled.
@@ -68,8 +74,13 @@ if trim, maxX >= minX {
 func save(_ image: CGImage, _ path: String) {
     guard let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil) else { exit(1) }
     CGImageDestinationAddImage(dest, image, nil)
-    CGImageDestinationFinalize(dest)
+    guard CGImageDestinationFinalize(dest) else { exit(1) }
 }
 save(result, args[2])
-if duo { save(accentResult, String(args[2].dropLast(4)) + "-accent.png") }
+if duo {
+    let outURL = URL(fileURLWithPath: args[2])
+    let ext = outURL.pathExtension.isEmpty ? "png" : outURL.pathExtension
+    let stem = outURL.deletingPathExtension().path
+    save(accentResult, "\(stem)-accent.\(ext)")
+}
 print("  \(result.width)×\(result.height)")
