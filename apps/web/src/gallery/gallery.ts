@@ -450,9 +450,9 @@ export class GalleryScreen {
    */
   private headLayout(W: number, padL: number, padR: number): HeadLayout {
     const top = topEdge(34);
-    const [titleLeft, titleRight] = freeSpan(top - 6, 50, padL, W - padR);
+    const [titleLeft, titleRight] = freeSpan(top - 6, 54, padL, W - padR);
     const stacked = titleRight - titleLeft < 520;
-    const y = top + (stacked ? 50 : 0);
+    const y = top + (stacked ? 56 : 0);
     const [left, right] = stacked ? freeSpan(y, 44, padL, W - padR) : [titleLeft, titleRight];
     return { top, titleLeft, titleRight, stacked, y, left, right };
   }
@@ -525,7 +525,8 @@ export class GalleryScreen {
       // Under the title there is no room for it beside the pills: it goes up beside the title.
       glassButton(ui, 'g.view', {
         x: head.stacked ? head.titleRight - 44 : x - 44,
-        y: head.stacked ? head.top - 6 : y,
+        // Level with the middle of the title's characters, not with the top of its line.
+        y: head.stacked ? head.top + 2 : y,
         icon: this.waterfall ? 'grid' : 'waterfall',
         look,
         label: this.waterfall ? '切换到网格视图' : '切换到瀑布流视图',
