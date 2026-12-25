@@ -79,46 +79,93 @@ interface HeadLayout {
 }
 
 class Thumbs {
-  private bitmaps = new Map<string, ImageBitmap | null>();
+  private pending = new Set<string>();
+  private decoded = new Map<string, ImageBitmap>();
+  private readyUrls = new Set<string>();
+  private failed = new Set<string>();
   /** The newest decoded thumbnail of each work. */
   private shown = new Map<string, string>();
   constructor(private invalidate: () => void) {}
 
   private decode(url: string) {
-    this.bitmaps.set(url, null);
+    if (this.pending.has(url) || this.decoded.has(url) || this.failed.has(url)) return;
+    this.pending.add(url);
     void host
       .bitmapFromURL(url)
       .then((bm) => {
-        this.bitmaps.set(url, bm);
+        this.pending.delete(url);
+        if (bm) {
+          this.decoded.set(url, bm);
+          this.readyUrls.add(url);
+        } else {
+          this.failed.add(url);
+        }
         this.invalidate();
       })
-      .catch(() => {});
+      .catch(() => {
+        this.pending.delete(url);
+        this.failed.add(url);
+        this.invalidate();
+      });
   }
 
-  /** The current thumbnail of `id` has been decoded (or there is none). */
+  /** The current thumbnail of `id` has been decoded (or failed / there is none). */
   ready(url: string | undefined) {
     if (!url) return true;
-    if (!this.bitmaps.has(url)) this.decode(url);
-    return !!this.bitmaps.get(url);
+    if (!this.readyUrls.has(url) && !this.failed.has(url)) this.decode(url);
+    return this.readyUrls.has(url) || this.failed.has(url);
+  }
+
+  private dropUrl(ui: UI, url: string) {
+    this.decoded.get(url)?.close();
+    this.decoded.delete(url);
+    this.readyUrls.delete(url);
+    this.failed.delete(url);
+    ui.sprites.drop(`thumb|${url}`);
   }
 
   get(ui: UI, id: string, url: string | undefined): Sprite | null {
     if (!url) return null;
-    if (!this.bitmaps.has(url)) this.decode(url);
-    const b = this.bitmaps.get(url);
-    const prev = this.shown.get(id);
-    if (b) {
-      if (prev && prev !== url) {
-        // The old picture is done with.
-        this.bitmaps.get(prev)?.close();
-        this.bitmaps.delete(prev);
-        ui.sprites.drop(`thumb|${prev}`);
+    const key = `thumb|${url}`;
+    let sp = ui.sprites.getExisting(key);
+    if (!sp) {
+      const bm = this.decoded.get(url);
+      if (bm) {
+        sp = ui.sprites.image(key, bm);
+        // Once uploaded to WebGL, free the uncompressed CPU ImageBitmap immediately.
+        bm.close();
+        this.decoded.delete(url);
+      } else if (!this.failed.has(url)) {
+        this.decode(url);
       }
-      this.shown.set(id, url);
-      return ui.sprites.image(`thumb|${url}`, b);
     }
-    const old = prev ? this.bitmaps.get(prev) : null;
-    return old && prev ? ui.sprites.image(`thumb|${prev}`, old) : null;
+    const prev = this.shown.get(id);
+    if (sp) {
+      if (prev && prev !== url) {
+        this.shown.set(id, url);
+        let shared = false;
+        for (const u of this.shown.values()) if (u === prev) shared = true;
+        if (!shared) this.dropUrl(ui, prev);
+      } else {
+        this.shown.set(id, url);
+      }
+      return sp;
+    }
+    if (prev && prev !== url) {
+      const old = ui.sprites.getExisting(`thumb|${prev}`);
+      if (old) return old;
+    }
+    return null;
+  }
+
+  prune(ui: UI, liveWorkIDs: Set<string>) {
+    for (const [id, url] of this.shown) {
+      if (liveWorkIDs.has(id)) continue;
+      this.shown.delete(id);
+      let shared = false;
+      for (const u of this.shown.values()) if (u === url) shared = true;
+      if (!shared) this.dropUrl(ui, url);
+    }
   }
 }
 
@@ -253,6 +300,15 @@ export class GalleryScreen {
     const desk = currentDesk();
     const look = desk.look;
     const W = ui.width, H = ui.height;
+    if (store.loaded) {
+      const live = new Set(store.works.map((w) => w.id));
+      this.thumbs.prune(ui, live);
+      for (const id of this.thumbShades.keys()) if (!live.has(id)) this.thumbShades.delete(id);
+      if (this.selection.size) {
+        for (const id of this.selection) if (!live.has(id)) this.selection.delete(id);
+      }
+      if (this.folderID && !store.folders.some((f) => f.id === this.folderID)) this.folderID = null;
+    }
     const folder = this.folder;
     const works = store.worksIn(folder?.id ?? null);
     const folders = folder ? [] : store.folders;
@@ -413,7 +469,8 @@ export class GalleryScreen {
       // would trail after the finger instead of staying under it.
       const box = this.slide(ui, it.key, { x: f.x, y: gridTop + f.y, w: f.w, h: f.h });
       box.y += oy;
-      if (box.y > H + 20 || box.y + box.h + 54 < -20) return;
+      const draggingThis = !!it.work && !!this.drag?.ids.includes(it.work.id);
+      if (!draggingThis && (box.y > H + 20 || box.y + box.h + 54 < -20)) return;
       if (it.folder) this.folderCard(ui, it.folder, box, caption, look);
       else if (it.work) this.workCard(ui, it.work, box, caption, look);
       else this.skeletonCard(ui, it.key, box, it.aspect, caption, look);

@@ -558,7 +558,8 @@ export class Compositor {
   /** Where `p` draws inside the rectangle `R` being redrawn, if anywhere. */
   private scissorIn(p: Placed, R: IRect): IRect | null {
     if (!p.bounds || !overlaps(p.bounds, R)) return null;
-    return p.clip ? intersect(R, p.clip) : R;
+    const clipped = p.clip ? intersect(R, p.clip) : R;
+    return p.op.kind === 'custom' && clipped ? intersect(clipped, p.bounds) : clipped;
   }
 
   /**

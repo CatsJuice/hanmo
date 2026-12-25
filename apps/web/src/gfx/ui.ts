@@ -261,14 +261,15 @@ export class UI {
     let s = str;
     let sp = this.sprites.text(s, style);
     if (opts.maxWidth && sp.advance > opts.maxWidth) {
-      // Cut it short with an ellipsis.
-      let lo = 0, hi = s.length;
+      // Cut it short with an ellipsis, without splitting a surrogate pair (e.g. CJK Ext B–I or emoji).
+      const chars = Array.from(str);
+      let lo = 0, hi = chars.length;
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1;
-        if (this.sprites.measure(str.slice(0, mid) + '…', style).width <= opts.maxWidth) lo = mid;
+        if (this.sprites.measure(chars.slice(0, mid).join('') + '…', style).width <= opts.maxWidth) lo = mid;
         else hi = mid - 1;
       }
-      s = str.slice(0, lo) + '…';
+      s = chars.slice(0, lo).join('') + '…';
       sp = this.sprites.text(s, style);
     }
     const ax = opts.align === 'center' ? x - sp.advance / 2 : opts.align === 'right' ? x - sp.advance : x;
@@ -363,7 +364,12 @@ export class UI {
   }
 
   forget(prefix: string) {
-    for (const k of this.memo.keys()) if (k.startsWith(prefix)) this.memo.delete(k);
+    for (const [k, v] of this.memo) {
+      if (k.startsWith(prefix)) {
+        (v as { dispose?: () => void } | null)?.dispose?.();
+        this.memo.delete(k);
+      }
+    }
   }
 
   // MARK: Motion
@@ -497,8 +503,8 @@ export class UI {
       const took = region.onDown?.(this.pev(e, c));
       if (took !== false) {
         this.captures.set(e.pointerId, c);
-        if (region.onDragStart && e.pointerType === 'touch') {
-          // Touch drags start with a long press.
+        if (region.onDragStart && e.pointerType !== 'mouse') {
+          // Touch and pen drags start with a long press, so swiping scrolls instead.
           c.longPress = window.setTimeout(() => {
             const r = this.find(c.region);
             if (!c.moved && r?.onDragStart?.(this.pev(e, c))) {
@@ -543,11 +549,11 @@ export class UI {
       return;
     }
     const region = this.find(c.region);
-    const slop = e.pointerType === 'touch' ? 8 : 5;
+    const slop = e.pointerType === 'mouse' ? 5 : 8;
     if (!c.moved && Math.hypot(e.clientX - c.startX, e.clientY - c.startY) > slop) {
       c.moved = true;
       clearTimeout(c.longPress);
-      if (region?.onDragStart && e.pointerType !== 'touch' && !c.dragging) {
+      if (region?.onDragStart && e.pointerType === 'mouse' && !c.dragging) {
         c.dragging = region.onDragStart(this.pev(c.down, c));
       }
       const along = !region?.handOffAxis || Math.abs(e.clientY - c.startY) > Math.abs(e.clientX - c.startX);

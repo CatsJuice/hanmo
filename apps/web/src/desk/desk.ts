@@ -135,14 +135,23 @@ export class DeskScreen {
   private resizing: SheetSpec | null = null;
   /** 换纸: the sheet as it is being changed, before it is applied. */
   private editingSheet: SheetSpec | null = null;
-  private dirty = false;
+  private inkDirty = false;
+  private metaDirty = false;
+  private thumbDirty = false;
+  private editGen = 0;
+  private saving: Promise<void> | null = null;
+  private closing = false;
   private saveTimer = 0;
   loaded = false;
   /** False while the sheet is still flying in from the gallery: the desk lies bare until it lands. */
   showSheet = true;
+  /** True while cutting out the sheet alone for the closing flight. */
+  hideChrome = false;
   error: string | null = null;
   private disposed = false;
   private lastSession = this.session.get();
+  private shownBrushLoad = this.session.get().load;
+  private lastUI: UI | null = null;
   /** When the pen last wrote with a dry brush, for the "dip the brush" notice. */
   private dryAt = -Infinity;
   /** The old sheet is being thrown away and the new one unrolled. */
@@ -159,13 +168,14 @@ export class DeskScreen {
     private gfx: Compositor,
     artwork: Artwork,
     private hooks: { invalidate: () => void; close: (work: Artwork) => void; replay: (work: Artwork, recording: InkRecording) => void },
+    private ephemeral = new URLSearchParams(location.search).has('demo'),
   ) {
     this.artwork = artwork;
     this.cursor = new BrushCursor(gfx.dpr);
     const gl = gfx.gl;
     this.paper = new PaperScene(gl, this.session.brushState, {
       onHistory: () => hooks.invalidate(),
-      onStrokeEnd: () => this.markDirty(),
+      onStrokeEnd: () => this.markInkDirty(),
       onWake: () => hooks.invalidate(),
       onDry: () => {
         this.dryAt = now();
@@ -173,7 +183,7 @@ export class DeskScreen {
       },
       onCopybook: (c) => {
         this.artwork = { ...this.artwork, copybook: c };
-        this.markDirty();
+        this.markMetaDirty(true);
       },
     });
     this.paper.dpr = gfx.dpr;
@@ -201,28 +211,33 @@ export class DeskScreen {
       }
       hooks.invalidate();
     });
-    document.addEventListener('visibilitychange', this.onHide);
-    addEventListener('pagehide', this.onHide);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    addEventListener('pagehide', this.onPageHide);
+    addEventListener('beforeunload', this.onBeforeUnload);
   }
 
   /** Reads the ink and lays the sheet out. */
   async load() {
     const work = this.artwork;
-    const [ink, fine, recording, picture] = await Promise.all([store.loadInk(work), store.loadFine(work), store.loadRecording(work), work.copybook ? store.loadCopybook(work) : null]);
+    const [ink, fine, recording, picture] = this.ephemeral
+      ? [null, null, null, null]
+      : await Promise.all([store.loadInk(work), store.loadFine(work), store.loadRecording(work), work.copybook ? store.loadCopybook(work) : null]);
     if (this.disposed) return;
     this.paper.layOut(work.widthCM, work.heightCM, ink, fine, recording);
     this.paper.setCopybook(work.copybook ?? null);
     if (picture) void this.showCopybook(picture).catch((e) => console.warn('Copybook not shown', e));
     this.loaded = true;
-    if (new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
+    if (this.ephemeral || new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
     this.hooks.invalidate();
   }
 
   dispose() {
     this.disposed = true;
     clearTimeout(this.saveTimer);
-    document.removeEventListener('visibilitychange', this.onHide);
-    removeEventListener('pagehide', this.onHide);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    removeEventListener('pagehide', this.onPageHide);
+    removeEventListener('beforeunload', this.onBeforeUnload);
+    this.lastUI?.forget('sharepanel');
     this.session.dispose();
     this.cursor.dispose();
     this.paper.dispose();
@@ -262,10 +277,16 @@ export class DeskScreen {
           const picture = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.9));
           if (!picture) throw new Error('The picture could not be encoded');
           if (this.disposed) return;
-          await store.saveCopybook(this.artwork, picture);
+          const next = { ...this.artwork, copybook: fitCopybook(w, h, this.artwork.widthCM, this.artwork.heightCM), updatedAt: Date.now() };
+          if (!this.ephemeral) {
+            await store.saveCopybook(next, picture);
+            store.update(next);
+          }
           await this.showCopybook(picture);
           if (this.disposed) return;
-          this.update({ ...this.artwork, copybook: fitCopybook(w, h, this.artwork.widthCM, this.artwork.heightCM) });
+          this.artwork = next;
+          this.paper.setCopybook(next.copybook ?? null);
+          this.markMetaDirty(true);
           this.panel = null;
           this.paper.setPlacingCopybook(true);
         } catch (e) {
@@ -285,8 +306,14 @@ export class DeskScreen {
   private removeCopybook() {
     this.paper.setPlacingCopybook(false);
     this.paper.setCopybookImage(null);
-    void store.saveCopybook(this.artwork, null);
-    this.setCopybook(null);
+    const next = { ...this.artwork, copybook: null, updatedAt: Date.now() };
+    this.artwork = next;
+    this.paper.setCopybook(null);
+    if (!this.ephemeral) {
+      void store.saveCopybook(next, null);
+      store.update(next);
+    }
+    this.markMetaDirty(true);
   }
 
   // MARK: The brush under a mouse
@@ -301,6 +328,7 @@ export class DeskScreen {
   private lookCursor() {
     const bs = this.session.brushState;
     const scale = this.paper.screenPxPerCM / (this.cursorOnSheet ? 1 : this.paper.zoom);
+    this.cursor.setDpr(this.gfx.dpr);
     this.cursor.setLook({ kind: bs.kind, ink: bs.inkRGB, load: bs.load, maxWidth: bs.maxWidthCM * scale });
   }
 
@@ -348,49 +376,107 @@ export class DeskScreen {
     } else this.cursor.hide();
   }
 
-  private onHide = () => {
+  private onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') void this.save();
+  };
+
+  private onPageHide = () => {
+    void this.save();
+  };
+
+  private onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (!this.ephemeral && (this.inkDirty || this.metaDirty || this.saving || this.paper.writing)) {
+      e.preventDefault();
+    }
   };
 
   // MARK: Saving
 
-  async save() {
+  save(): Promise<void> {
+    const run = () => this.performSave();
+    const next = (this.saving ?? Promise.resolve()).then(run, run);
+    const tracked = next.finally(() => {
+      if (this.saving === tracked) this.saving = null;
+    });
+    this.saving = tracked;
+    return tracked;
+  }
+
+  private async performSave() {
     clearTimeout(this.saveTimer);
-    if (!this.loaded) return;
-    // Whatever is on the desk while a sample is put back is not to be kept.
-    if (this.resetting !== null) return;
+    if (!this.loaded || this.ephemeral || this.resetting !== null) return;
     // How deep the snow lies now goes with the work, and into its thumbnail.
     const snow = this.artwork.snow;
     const fill = snow ? this.paper.snowFill : null;
     const settled = !!snow && fill !== null && Math.abs(fill - (snow.fill ?? 0)) > 0.02;
     if (snow && fill !== null) this.artwork = { ...this.artwork, snow: { ...snow, fill } };
-    if (!this.dirty) {
-      if (!settled) return;
-      // Only the snow has changed since the ink was saved: a new picture, the same ink.
+
+    if (this.inkDirty) {
+      const gen = this.editGen;
+      const exp = await this.paper.export();
       const work = this.artwork;
-      const thumbnail = await this.paper.thumbnail();
-      store.update(work);
-      if (thumbnail) await store.saveThumbnail(work, thumbnail);
+      if (!exp) {
+        if (this.metaDirty || settled) {
+          store.update(work);
+          if (this.editGen === gen) this.metaDirty = false;
+        }
+        return;
+      }
+      const saved = { ...work, inkWidth: exp.width, inkHeight: exp.height, updatedAt: Date.now() };
+      this.artwork = saved;
+      try {
+        await store.saveInk(saved, exp.ink, exp.fine, exp.recording, exp.thumbnail);
+        if (this.editGen === gen) {
+          this.inkDirty = false;
+          this.metaDirty = false;
+          this.thumbDirty = false;
+        }
+      } catch (e) {
+        console.warn('Ink not saved', e);
+      }
       return;
     }
-    this.dirty = false;
-    const exp = await this.paper.export();
-    const work = this.artwork;
-    if (!exp) {
-      store.update(work);
-      return;
+
+    if (this.metaDirty || this.thumbDirty || settled) {
+      const gen = this.editGen;
+      const needThumb = this.thumbDirty || settled;
+      const work = this.metaDirty ? { ...this.artwork, updatedAt: Date.now() } : this.artwork;
+      this.artwork = work;
+      try {
+        const thumbnail = needThumb ? await this.paper.thumbnail() : null;
+        store.update(work);
+        if (thumbnail) await store.saveThumbnail(work, thumbnail);
+        if (this.editGen === gen) {
+          this.metaDirty = false;
+          this.thumbDirty = false;
+        }
+      } catch (e) {
+        console.warn('Metadata not saved', e);
+      }
     }
-    const saved = { ...work, inkWidth: exp.width, inkHeight: exp.height };
-    this.artwork = saved;
-    await store.saveInk(saved, exp.ink, exp.fine, exp.recording, exp.thumbnail);
   }
 
-  private markDirty() {
-    if (this.resetting !== null) return;
-    this.dirty = true;
+  private scheduleAutosave() {
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(this.autosave, 10_000);
+    if (!this.ephemeral) this.saveTimer = window.setTimeout(this.autosave, 10_000);
     this.hooks.invalidate();
+  }
+
+  private markInkDirty() {
+    if (this.resetting !== null || this.ephemeral) return;
+    this.editGen++;
+    this.inkDirty = true;
+    this.metaDirty = true;
+    this.thumbDirty = true;
+    this.scheduleAutosave();
+  }
+
+  private markMetaDirty(visual: boolean) {
+    if (this.resetting !== null || this.ephemeral) return;
+    this.editGen++;
+    this.metaDirty = true;
+    if (visual) this.thumbDirty = true;
+    this.scheduleAutosave();
   }
 
   // MARK: 恢复范例
@@ -401,7 +487,9 @@ export class DeskScreen {
     if (this.resetting !== null) return;
     this.resetting = 0;
     this.panel = null;
-    this.dirty = false;
+    this.inkDirty = false;
+    this.metaDirty = false;
+    this.thumbDirty = false;
     clearTimeout(this.saveTimer);
     this.paper.setPlacingCopybook(false);
     this.hooks.invalidate();
@@ -420,7 +508,9 @@ export class DeskScreen {
       await this.load();
       this.paper.resetZoom();
     }
-    this.dirty = false;
+    this.inkDirty = false;
+    this.metaDirty = false;
+    this.thumbDirty = false;
     clearTimeout(this.saveTimer);
     this.resetting = null;
     this.hooks.invalidate();
@@ -428,7 +518,7 @@ export class DeskScreen {
 
   /** Saves once the hand has been off the sheet a while; never in the middle of a stroke. */
   private autosave = () => {
-    if (this.disposed) return;
+    if (this.disposed || this.ephemeral) return;
     if (this.paper.writing) this.saveTimer = window.setTimeout(this.autosave, 2000);
     else void this.save();
   };
@@ -436,10 +526,20 @@ export class DeskScreen {
   private update(next: Artwork) {
     const prev = this.artwork;
     this.artwork = next;
-    if (next.paperID !== prev.paperID) this.paper.setPaper(findPaper(next.paperID));
-    if (JSON.stringify(next.guide) !== JSON.stringify(prev.guide)) this.paper.setGuide(next.guide);
-    this.paper.setCopybook(next.copybook ?? null);
-    this.markDirty();
+    let visual = false;
+    if (next.paperID !== prev.paperID) {
+      this.paper.setPaper(findPaper(next.paperID));
+      visual = true;
+    }
+    if (JSON.stringify(next.guide) !== JSON.stringify(prev.guide)) {
+      this.paper.setGuide(next.guide);
+      visual = true;
+    }
+    if (JSON.stringify(next.copybook ?? null) !== JSON.stringify(prev.copybook ?? null)) {
+      this.paper.setCopybook(next.copybook ?? null);
+      visual = true;
+    }
+    this.markMetaDirty(visual);
   }
 
   /** Lays a new sheet with `lay`, crumpling the old one into the waste-paper basket on the way. */
@@ -451,7 +551,7 @@ export class DeskScreen {
     const old = motion ? p.snapshot(side(from)) : null;
     lay();
     p.resetZoom();
-    this.markDirty();
+    this.markInkDirty();
     const to = { ...p.sheetRect };
     const fresh = old ? p.snapshot(side(to)) : null;
     if (!old || !fresh) return;
@@ -474,19 +574,22 @@ export class DeskScreen {
   }
 
   undo() {
+    if (!this.paper.canUndo || this.paper.writing) return;
     this.paper.undo();
-    this.markDirty();
+    this.markInkDirty();
   }
 
   redo() {
+    if (!this.paper.canRedo || this.paper.writing) return;
     this.paper.redo();
-    this.markDirty();
+    this.markInkDirty();
   }
 
   /** Closes what is open; false when nothing was. */
   escape() {
-    if (this.confirmingClear || this.resizing) {
+    if (this.confirmingClear || this.confirmingReset || this.resizing) {
       this.confirmingClear = false;
+      this.confirmingReset = false;
       this.resizing = null;
       return true;
     }
@@ -513,16 +616,32 @@ export class DeskScreen {
   }
 
   private async replay() {
+    if (this.closing) return;
+    this.closing = true;
     this.panel = null;
     const recording = this.paper.recorder.recording;
-    await this.save();
-    this.hooks.replay(this.artwork, recording);
+    this.hooks.invalidate();
+    try {
+      while (this.saving) await this.saving;
+      await this.save();
+    } finally {
+      this.closing = false;
+    }
+    if (!this.disposed) this.hooks.replay(this.artwork, recording);
   }
 
   private async back() {
+    if (this.closing) return;
+    this.closing = true;
     this.panel = null;
-    await this.save();
-    this.hooks.close(this.artwork);
+    this.hooks.invalidate();
+    try {
+      while (this.saving) await this.saving;
+      await this.save();
+    } finally {
+      this.closing = false;
+    }
+    if (!this.disposed) this.hooks.close(this.artwork);
   }
 
   // MARK: Frames
@@ -557,6 +676,7 @@ export class DeskScreen {
   // MARK: Drawing
 
   build(ui: UI) {
+    this.lastUI = ui;
     const desk = currentDesk();
     const look = desk.look;
     const L = deskLayout(ui.width, ui.height, this.headerButtons);
@@ -565,6 +685,14 @@ export class DeskScreen {
     this.paper.setArea(L.area, L.rest);
 
     ui.op({ kind: 'desk', key: 'desk', rect: { x: 0, y: 0, w: ui.width, h: ui.height }, material: desk.material, layout: { w: ui.width, h: ui.height }, name: 'desk' });
+
+    if (this.hideChrome) {
+      this.cursor.hide();
+      if (this.paper.ready && this.showSheet) {
+        ui.custom('paper', this.paper.sheetRect, this.paper.bounds, this.paper, `${this.paper.renderer.width}x${this.paper.renderer.height}`);
+      }
+      return;
+    }
 
     // The sheet.
     if (this.error) {
@@ -621,6 +749,7 @@ export class DeskScreen {
     this.dryNotice(ui, L, look);
     this.placingBar(ui, L, look);
     this.buildPanels(ui, desk);
+    if (this.closing) ui.region({ id: 'desk.closing', x: 0, y: 0, w: ui.width, h: ui.height, cursor: 'progress', onDown: () => true, onWheel: () => true });
   }
 
   /** The copybook's outline and handles while it is being placed: corners size it, the knob above turns it. */
@@ -777,10 +906,13 @@ export class DeskScreen {
         },
         onUp: (p) => {
           st.onUp(p.e);
-          this.follow(p, false, b);
+          const insideBowl = Math.hypot(p.x - (x + bowl / 2), p.y - (y + bowl / 2)) <= bowl / 2;
+          if (!insideBowl) st.onLeave(p.e);
+          this.follow(insideBowl ? p : null, false, b);
         },
         onCancel: (p) => {
           st.onUp(p.e);
+          st.onLeave(p.e);
           this.cursor.hide();
         },
         onHover: (p) => {
@@ -955,6 +1087,7 @@ export class DeskScreen {
     slide: number,
   ) {
     const ink = this.session.brushState.inkRGB;
+    if (!this.paper.writing) this.shownBrushLoad = s.load;
     let y = top;
     BRUSHES.forEach((kind, i) => {
       const m = metrics[i];
@@ -974,7 +1107,7 @@ export class DeskScreen {
       deskText(ui, `${key}.name`, kind.name, nameStyle, x0 + 10, cy - 8, look, { opacity: selected ? 0.95 : 0.55 });
       const sprite = brushSprite(ui, kind, headW, headH, {
         ink,
-        load: selected ? s.load : 0,
+        load: selected ? this.shownBrushLoad : 0,
         scale: L.scale,
         shadow: selected ? [5, 10, 7, 0.45] : [2, 3, 2.5, 0.5],
       });

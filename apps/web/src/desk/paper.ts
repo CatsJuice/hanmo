@@ -94,6 +94,8 @@ export class PaperScene implements Drawable {
   private drawingPointer: number | null = null;
   private pencilSeen = false;
   private strokeHasSnapshot = false;
+  private strokeSavedLoad = 0;
+  private eraserOpened = false;
   private demo: DemoPlayer | null = null;
   private touches = new Map<number, { x: number; y: number }>();
   private pinch: { dist: number; mid: { x: number; y: number } } | null = null;
@@ -434,6 +436,13 @@ export class PaperScene implements Drawable {
     return { rect: { x: sr.x + cell.x0 * k, y: sr.y + cell.y0 * k, w: (cell.x1 - cell.x0) * k, h: (cell.y1 - cell.y0) * k }, round: false };
   }
 
+  private openEraserStep(radius: number, time: number) {
+    if (this.eraserOpened) return;
+    this.eraserOpened = true;
+    this.strokeHasSnapshot = true;
+    this.renderer.beginUndoStep(false, this.recorder.beginErase(radius, time));
+  }
+
   private rub(e: PointerEvent) {
     const rb = this.rubber, r = this.renderer;
     if (!rb) return;
@@ -441,7 +450,9 @@ export class PaperScene implements Drawable {
     const p = { x, y };
     const time = e.timeStamp / 1000;
     if (rb.kind === 'free') {
+      if (this.rubbedAt && Math.hypot(p.x - this.rubbedAt.x, p.y - this.rubbedAt.y) < 0.5) return;
       const radius = (rb.diameterCM / 2) * this.engine.pxPerCM;
+      this.openEraserStep(radius, time);
       const box = r.erase(this.rubbedAt ?? p, p, radius);
       if (box) this.rubbedBoxes.push(box);
       this.recorder.erasedAt(p, time);
@@ -451,6 +462,7 @@ export class PaperScene implements Drawable {
       if (!cell) return;
       const last = this.rubbedCell;
       if (last && last.x0 === cell.x0 && last.y0 === cell.y0) return;
+      this.openEraserStep(0, time);
       this.rubbedCell = cell;
       const box = r.eraseBox(cell);
       if (box) this.rubbedBoxes.push(box);
@@ -481,7 +493,7 @@ export class PaperScene implements Drawable {
   }
 
   undo() {
-    if (this.player || !this.renderer.canUndo) return;
+    if (this.player || this.drawingPointer !== null || !this.renderer.canUndo) return;
     const tag = this.renderer.undo(now());
     if (tag !== null) this.recorder.undid(tag);
     this.snow?.inkChanged();
@@ -489,7 +501,7 @@ export class PaperScene implements Drawable {
   }
 
   redo() {
-    if (this.player || !this.renderer.canRedo) return;
+    if (this.player || this.drawingPointer !== null || !this.renderer.canRedo) return;
     const tag = this.renderer.redo(now());
     if (tag !== null) this.recorder.redid(tag);
     this.snow?.inkChanged();
@@ -498,6 +510,7 @@ export class PaperScene implements Drawable {
 
   clearSheet() {
     if (this.player) return;
+    if (this.drawingPointer !== null) this.cancelStroke();
     this.renderer.beginUndoStep(true, this.recorder.clear());
     this.renderer.clear();
     this.snow?.inkChanged();
@@ -729,6 +742,8 @@ export class PaperScene implements Drawable {
     const r = this.renderer;
     if (r.width === 0) return;
     if (e.pointerType === 'touch' && !this.placingCopybook) {
+      // Ignore palm contacts while the pen is actively writing on the sheet.
+      if (this.drawingPointer !== null && this.pencilSeen) return;
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this.touches.size === 2) {
         // A second finger: this is a pinch, not a stroke.
@@ -743,20 +758,24 @@ export class PaperScene implements Drawable {
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       return;
     }
-    if (this.drawingPointer !== null || this.player) return;
+    if (this.player) return;
     if (this.placingCopybook) {
       this.placeDown(p);
       return;
     }
-    if (e.pointerType === 'pen') this.pencilSeen = true;
+    if (e.pointerType === 'pen') {
+      if (this.drawingPointer !== null && !this.pencilSeen) this.cancelStroke();
+      this.pencilSeen = true;
+      this.touches.clear();
+      this.pinch = null;
+    }
+    if (this.drawingPointer !== null) return;
     this.drawingPointer = e.pointerId;
     r.hover[3] = 0;
     if (this.rubber) {
-      // One drag of the rubber is one undo step.
-      this.strokeHasSnapshot = true;
-      const rb = this.rubber;
-      const radius = rb.kind === 'free' ? (rb.diameterCM / 2) * this.engine.pxPerCM : 0;
-      r.beginUndoStep(false, this.recorder.beginErase(radius, e.timeStamp / 1000));
+      // One drag of the rubber is one undo step, opened lazily once something is rubbed.
+      this.strokeHasSnapshot = false;
+      this.eraserOpened = false;
       this.rubbedAt = null;
       this.rubbedCell = null;
       this.rub(e);
@@ -764,6 +783,7 @@ export class PaperScene implements Drawable {
       this.wake(false);
       return;
     }
+    this.strokeSavedLoad = this.engine.brush.load;
     // A dry brush leaves no mark, so there is nothing to undo.
     this.strokeHasSnapshot = this.engine.brush.load > 0.003;
     if (!this.strokeHasSnapshot) this.events.onDry?.();
@@ -829,7 +849,9 @@ export class PaperScene implements Drawable {
     const e = p.e;
     this.placeUp(p);
     if (this.touches.delete(e.pointerId)) {
-      if (this.touches.size < 2 && this.pinch) {
+      if (this.touches.size === 2) {
+        this.pinch = this.pinchState();
+      } else if (this.touches.size < 2 && this.pinch) {
         this.pinch = null;
         this.clampPan();
         this.changed();
@@ -848,12 +870,13 @@ export class PaperScene implements Drawable {
   /** The stroke, or the drag of the rubber, is over and what it left on the sheet stays. */
   private finishStroke(e: PointerEvent) {
     if (this.rubber) {
-      this.recorder.finish();
+      if (this.eraserOpened) this.recorder.finish();
+      this.eraserOpened = false;
       this.drawingPointer = null;
       // A finger takes the outline away with it; a hovering mouse or pen keeps it.
       if (e.pointerType === 'touch') this.rubberAt = null;
       this.events.onHistory?.();
-      if (this.renderer.canUndo) this.events.onStrokeEnd?.();
+      if (this.strokeHasSnapshot) this.events.onStrokeEnd?.();
       this.wake(false);
       return;
     }
@@ -869,8 +892,10 @@ export class PaperScene implements Drawable {
   onCancel = (p: PEvent) => {
     const e = p.e;
     this.placeUp(p);
-    this.touches.delete(e.pointerId);
-    if (this.touches.size < 2) this.pinch = null;
+    if (this.touches.delete(e.pointerId)) {
+      if (this.touches.size === 2) this.pinch = this.pinchState();
+      else if (this.touches.size < 2) this.pinch = null;
+    }
     // Broken off (the up never came, the window was left): the hand wrote what is there, so it
     // stays. Where the event says the pointer is may be nowhere, so it adds nothing more.
     if (this.drawingPointer === e.pointerId) {
@@ -881,11 +906,18 @@ export class PaperScene implements Drawable {
 
   /** Takes the stroke back: a second finger arrived, so it was the start of a pinch. */
   private cancelStroke() {
-    if (!this.rubber) this.engine.cancel();
-    this.recorder.abandon();
+    if (!this.rubber) {
+      this.engine.cancel();
+      this.engine.brush.load = this.strokeSavedLoad;
+    }
+    if (this.strokeHasSnapshot) {
+      this.recorder.abandon();
+      this.renderer.abandonStep(now());
+    }
+    this.eraserOpened = false;
+    this.strokeHasSnapshot = false;
     this.rubberAt = null;
     this.drawingPointer = null;
-    if (this.strokeHasSnapshot) this.renderer.abandonStep(now());
     this.snow?.inkChanged();
     this.changed();
   }
@@ -940,8 +972,12 @@ export class PaperScene implements Drawable {
     r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
     // Ink only drying wants no more than 30 steps of the simulation a second.
     const busy = this.engine.isActive || !!this.demo || this.isPlaying || pending.contact.count > 0 || t - this.lastInput < 0.3;
-    if (busy || t - this.lastSim >= 1 / 31) {
-      r.simulate(this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt, t);
+    if (player && this.playbackPaused) {
+      this.lastSim = t;
+    } else if (busy || t - this.lastSim >= 1 / 31) {
+      const rawDt = this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt;
+      const simDt = player ? Math.min(0.25, rawDt * this.playbackSpeed) : rawDt;
+      r.simulate(simDt, t);
       this.lastSim = t;
     }
 
