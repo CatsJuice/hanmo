@@ -425,6 +425,7 @@ export function toggle(ui: UI, key: string, x: number, y: number, w: number, lab
     w,
     h,
     cursor: disabled ? 'default' : 'pointer',
+    handOffAxis: 'y',
     onDown: () => {
       if (disabled) return true;
       st.held = true;
@@ -748,7 +749,9 @@ export function popover(ui: UI, key: string, o: PopoverOpts): number {
   ui.region({ id: `${key}.body`, ...frame, onDown: () => true });
   const { offset } = scroller(ui, key, { x: st.x, y: st.y, w: o.width, h: st.h }, contentH + 2 * pad);
   ui.pushClip({ x: st.x, y: st.y + 2, w: o.width, h: st.h - 4 });
+  ui.pushScroll(`${key}.scroll`);
   o.content(st.x + pad, st.y + pad - offset, innerW);
+  ui.popScroll();
   ui.popClip();
   return shown;
 }
@@ -826,8 +829,10 @@ function morphPopover(ui: UI, key: string, o: PopoverOpts, m: NonNullable<Popove
     else withoutRegions(ui, scroll);
     ui.pushClip({ x: fx, y: fy + 2, w: fw, h: fh - 4 });
     ui.pushFx({ blur: 9 * (1 - seen), opacity: seen });
+    ui.pushScroll(`${key}.scroll`);
     if (live) o.content(cx + pad, cy + pad - offset, innerW);
     else withoutRegions(ui, () => o.content(cx + pad, cy + pad - offset, innerW));
+    ui.popScroll();
     ui.popFx();
     ui.popClip();
   }
@@ -897,6 +902,8 @@ export function dialog(ui: UI, key: string, o: DialogOpts) {
   ui.region({ id: `${key}.card`, ...frame, onDown: () => true });
   const { offset } = scroller(ui, key, { x, y, w: width, h }, contentH + 2 * pad);
   ui.pushClip({ x, y, w: width, h });
+  ui.pushScroll(`${key}.scroll`);
   body(x + pad, y + pad - offset, width - 2 * pad);
+  ui.popScroll();
   ui.popClip();
 }

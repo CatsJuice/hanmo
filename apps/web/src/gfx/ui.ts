@@ -34,8 +34,14 @@ export interface Region extends Rect {
   onHover?: (p: PEvent | null) => void;
   onWheel?: (e: WheelEvent, x: number, y: number) => boolean | void;
   onContext?: (p: PEvent) => void;
-  /** Once a press here moves past the slop, it goes to this region (a scroll view) instead. */
+  /**
+   * Once a press here moves past the slop, it goes to this region (a scroll view) instead. Inside
+   * `pushScroll`, whatever only takes clicks gets this by itself.
+   */
   handOff?: string;
+  /** For what tracks the pointer itself, sideways: only a press that sets off up or down is handed
+   *  to the scroll view it lies in. */
+  handOffAxis?: 'y';
   /** With a mouse, a press that moves starts a drag (touch: after a long press). */
   onDragStart?: (p: PEvent) => boolean;
 }
@@ -80,6 +86,7 @@ export class UI {
   hover: string | null = null;
   focus: string | null = null;
   private clips: Rect[] = [];
+  private scrolls: string[] = [];
   private fxs: { blur: number; opacity: number }[] = [];
   private springs = new Map<string, Spring>();
   private seenSprings = new Set<string>();
@@ -146,6 +153,7 @@ export class UI {
     this.ops = [];
     this.regions = [];
     this.clips = [];
+    this.scrolls = [];
     this.fxs = [];
     this.wantsFrame = false;
     this.seenSprings.clear();
@@ -181,6 +189,18 @@ export class UI {
 
   popClip() {
     this.clips.pop();
+  }
+
+  /**
+   * What is laid out until `popScroll` scrolls in the region `id`: a finger put down on a button
+   * or a card there and moved scrolls the view, as one put down between them does.
+   */
+  pushScroll(id: string) {
+    this.scrolls.push(id);
+  }
+
+  popScroll() {
+    this.scrolls.pop();
   }
 
   /**
@@ -313,6 +333,8 @@ export class UI {
   region(r: Region) {
     if (this.measuring) return;
     if (this.clip && r.clip === undefined) r.clip = this.clip;
+    const scroll = this.scrolls[this.scrolls.length - 1];
+    if (scroll && r.handOff === undefined && r.id !== scroll && (r.handOffAxis || (!r.onDown && !r.onMove && !r.onDragStart))) r.handOff = scroll;
     this.regions.push(r);
   }
 
@@ -528,7 +550,8 @@ export class UI {
       if (region?.onDragStart && e.pointerType !== 'touch' && !c.dragging) {
         c.dragging = region.onDragStart(this.pev(c.down, c));
       }
-      if (!c.dragging && region?.handOff) {
+      const along = !region?.handOffAxis || Math.abs(e.clientY - c.startY) > Math.abs(e.clientX - c.startX);
+      if (!c.dragging && region?.handOff && along) {
         // A drag that is a scroll: the scroll view takes over.
         const to = this.find(region.handOff);
         if (to) {
