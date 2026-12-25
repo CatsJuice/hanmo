@@ -82,4 +82,52 @@ describe('InkPlayer', () => {
     expect([...new Set(moves)].filter((x) => x > 0)).toEqual([20, 40]);
     expect(sheet.evaporation).toBeCloseTo(0.3);
   });
+
+  it('flushes stroke stamps before erase or clear in a single high-speed advance', () => {
+    const rec = new InkRecorder();
+    const brush = new BrushState();
+    brush.load = 0.8;
+    rec.reset(200, 100, null, true);
+    write(rec, brush, 20);
+    rec.beginErase(0, 11);
+    rec.erasedCell({ x0: 10, y0: 10, x1: 40, y1: 60 }, 11);
+    rec.finish();
+    write(rec, brush, 80);
+
+    const events: string[] = [];
+    const engine = new StrokeEngine(new BrushState());
+    const sheet: PlaybackSheet = {
+      evaporation: 0,
+      beginStroke() {
+        events.push('beginStroke');
+      },
+      applyStamps(contact) {
+        if (contact.count > 0) events.push(`stamps:${Math.round(contact.data[2])}`);
+      },
+      erase: () => null,
+      eraseBox() {
+        events.push('eraseBox');
+        return null;
+      },
+      clear() {
+        events.push('clear');
+      },
+    };
+    const base = rec.recording;
+    const recording = {
+      ...base,
+      ops: [base.ops[0], base.ops[1], { kind: 'clear' as const, at: 12 }, base.ops[2]],
+    };
+    const player = new InkPlayer(recording);
+    player.advance(20, engine, sheet);
+    const tail = engine.takeStamps();
+    if (tail.contact.count > 0) events.push(`stamps:${Math.round(tail.contact.data[2])}`);
+    expect(events).toEqual(['beginStroke', 'stamps:20', 'beginStroke', 'eraseBox', 'clear', 'beginStroke', 'stamps:80']);
+  });
+
+  it('rejects malformed recording JSON', () => {
+    expect(decodeRecording('{"version":null,"ops":[]}')).toBeNull();
+    expect(decodeRecording('{"version":1,"width":0,"height":100,"ops":[]}')).toBeNull();
+    expect(decodeRecording('{"version":1,"width":100,"height":100,"ops":[{"kind":"stroke","at":0,"stroke":{"samples":123}}]}')).toBeNull();
+  });
 });

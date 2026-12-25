@@ -51,7 +51,11 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     const engine = new StrokeEngine(new BrushState());
     engine.paper = renderer.paper;
     engine.pxPerCM = size.pxPerCM;
-    const player = new InkPlayer(recording, size.width / Math.max(1, recording.width));
+    const player = new InkPlayer(
+      recording,
+      size.width / Math.max(1, recording.width),
+      size.height / Math.max(1, recording.height),
+    );
 
     let clock = 0;
     const step = (dt: number) => {
@@ -61,7 +65,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       renderer.simulate(dt, clock);
       clock += dt;
     };
-    const dt = 1 / 60;
+    const dt = 1 / 120;
     let slice = await pause();
     // Drying takes the last fifth of the bar.
     while (player.clock < player.duration) {
@@ -73,13 +77,14 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       slice = await pause();
       if (cancelled?.()) return null;
     }
-    // Let every last drop settle and dry.
+    // Let every last drop settle and dry (at <= 8/240s per step so simulation never drops residual dt).
+    const dryDT = 1 / 30;
     let waited = 0;
     while (renderer.isWet && waited < 150) {
       const until = performance.now() + slice;
       while (renderer.isWet && waited < 150 && performance.now() < until) {
-        step(0.05);
-        waited += 0.05;
+        step(dryDT);
+        waited += dryDT;
       }
       progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
       gl.finish();

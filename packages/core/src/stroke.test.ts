@@ -36,6 +36,32 @@ describe('StrokeEngine', () => {
     engine.move(sample(50, 0, 0.1));
     expect(engine.takeStamps().contact.count).toBe(0);
   });
+
+  it('tapers to a point when lifting in motion with stabiliser on', () => {
+    const brush = new BrushState();
+    brush.load = 0.8;
+    brush.stabilizer = 0.45;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(50, 100, 0, 0.6));
+    for (let i = 1; i <= 20; i++) engine.move(sample(50 + i * 12, 100, i / 120, 0.6));
+    engine.end();
+    const { contact } = engine.takeStamps();
+    const midR = contact.data[Math.floor(contact.count / 2) * STAMP_FLOATS + 5];
+    const endR = contact.data[(contact.count - 1) * STAMP_FLOATS + 5];
+    expect(endR).toBeLessThan(midR * 0.45);
+  });
+
+  it('includes wet-edge feather inside reported stamp bounds', () => {
+    const brush = new BrushState();
+    brush.load = 1.0;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(100, 100, 0, 0.5));
+    const batch = engine.takeStamps();
+    const rootR = batch.contact.data[5];
+    const feather = batch.contact.data[16];
+    expect(feather).toBeGreaterThan(2);
+    expect(100 - batch.min[0]).toBeGreaterThanOrEqual(rootR + 3 + feather);
+  });
 });
 
 describe('StrokeEngine without a force sensor', () => {

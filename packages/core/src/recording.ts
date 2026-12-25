@@ -9,8 +9,8 @@
 // On disk it is JSON with the float data base64-encoded, the same shape as the iOS app's
 // property list, so the sample works can be carried over as they are.
 import type { BrushState } from './brush';
-import { findBrush, findPaper, type PaperKind } from './models';
-import type { BrushSample, StrokeEngine } from './stroke';
+import { findBrush, findPaper, type PaperKind, type Vec2 } from './models';
+import type { BrushSample, StampList, StrokeEngine } from './stroke';
 
 export const RECORDING_VERSION = 1;
 
@@ -88,22 +88,34 @@ export function isReplayable(r: InkRecording | null | undefined) {
  */
 export function scaleRecording(r: InkRecording, width: number, height: number): InkRecording | null {
   if (r.width === width && r.height === height) return r;
-  if (r.width <= 0 || r.height <= 0 || Math.abs(r.width / r.height - width / height) > 0.01 * (width / height)) return null;
-  const k = width / r.width;
+  if (r.width <= 0 || r.height <= 0 || width <= 0 || height <= 0 || Math.abs(r.width / r.height - width / height) > 0.015 * (width / height)) return null;
+  const kx = width / r.width, ky = height / r.height, kr = (kx + ky) * 0.5;
   const ops = r.ops.map((op): RecordedOp => {
     if (op.stroke) {
       const samples = op.stroke.samples.slice();
       for (let o = 0; o < samples.length; o += STROKE_STRIDE) {
-        samples[o + 1] *= k;
-        samples[o + 2] *= k;
+        samples[o + 1] *= kx;
+        samples[o + 2] *= ky;
       }
       return { ...op, stroke: { ...op.stroke, samples } };
     }
     if (op.erase) {
       const e = op.erase, stride = eraseStride(e);
       const points = e.points.slice();
-      for (let o = 0; o < points.length; o += stride) for (let j = 1; j < stride; j++) points[o + j] = e.radius > 0 ? points[o + j] * k : Math.round(points[o + j] * k);
-      return { ...op, erase: { radius: e.radius * k, points } };
+      if (e.radius > 0) {
+        for (let o = 0; o < points.length; o += stride) {
+          points[o + 1] *= kx;
+          points[o + 2] *= ky;
+        }
+      } else {
+        for (let o = 0; o < points.length; o += stride) {
+          points[o + 1] = Math.round(points[o + 1] * kx);
+          points[o + 2] = Math.round(points[o + 2] * ky);
+          points[o + 3] = Math.round(points[o + 3] * kx);
+          points[o + 4] = Math.round(points[o + 4] * ky);
+        }
+      }
+      return { ...op, erase: { radius: e.radius * kr, points } };
     }
     return op;
   });
@@ -133,10 +145,30 @@ export function encodeRecording(r: InkRecording): string {
 export function decodeRecording(json: string): InkRecording | null {
   try {
     const r = JSON.parse(json);
-    if (typeof r !== 'object' || !r || !(r.version <= RECORDING_VERSION) || !Array.isArray(r.ops)) return null;
+    if (
+      typeof r !== 'object' ||
+      !r ||
+      typeof r.version !== 'number' ||
+      r.version < 1 ||
+      r.version > RECORDING_VERSION ||
+      !Number.isFinite(r.width) ||
+      r.width <= 0 ||
+      !Number.isFinite(r.height) ||
+      r.height <= 0 ||
+      !Array.isArray(r.ops)
+    ) {
+      return null;
+    }
     for (const op of r.ops as RecordedOp[]) {
-      if (op.stroke) op.stroke.samples = fromBase64(op.stroke.samples as unknown as string);
-      if (op.erase) op.erase.points = fromBase64(op.erase.points as unknown as string);
+      if (!op || (op.kind !== 'stroke' && op.kind !== 'erase' && op.kind !== 'clear')) return null;
+      if (op.stroke) {
+        if (typeof (op.stroke.samples as unknown) !== 'string' || !Array.isArray(op.stroke.pigment)) return null;
+        op.stroke.samples = fromBase64(op.stroke.samples as unknown as string);
+      }
+      if (op.erase) {
+        if (typeof (op.erase.points as unknown) !== 'string') return null;
+        op.erase.points = fromBase64(op.erase.points as unknown as string);
+      }
     }
     return { version: r.version, width: r.width, height: r.height, fromBlank: !!r.fromBlank, ops: r.ops };
   } catch {
@@ -287,7 +319,18 @@ export class InkRecorder {
   }
 
   get isReplayable() {
-    return isReplayable(this.recording);
+    let hasStroke = false;
+    for (let i = this.ops.length - 1; i >= 0; i--) {
+      const item = this.ops[i];
+      if (this.undone.has(item.tag)) continue;
+      if (item.op.kind === 'stroke') {
+        if (this.fromBlank) return true;
+        hasStroke = true;
+      } else if (item.op.kind === 'clear') {
+        return hasStroke;
+      }
+    }
+    return false;
   }
 }
 
@@ -297,6 +340,7 @@ export class InkRecorder {
 export interface PlaybackSheet {
   evaporation: number;
   beginStroke(): void;
+  applyStamps?(contact: StampList, seep: StampList, min: Vec2, max: Vec2, now: number): void;
   erase(a: { x: number; y: number }, b: { x: number; y: number }, radius: number): SheetBox | null;
   eraseBox(box: SheetBox): SheetBox | null;
   clear(): void;
@@ -322,6 +366,7 @@ export class InkPlayer {
   constructor(
     readonly recording: InkRecording,
     private scale = 1,
+    private scaleY = scale,
   ) {
     let t = 0.4;
     let previous: RecordedOp | null = null;
@@ -344,10 +389,10 @@ export class InkPlayer {
   }
 
   private sample(stroke: RecordedStroke, i: number, start: number): BrushSample {
-    const f = stroke.samples, o = i * STROKE_STRIDE, k = this.scale;
+    const f = stroke.samples, o = i * STROKE_STRIDE, kx = this.scale, ky = this.scaleY;
     return {
       time: start + f[o],
-      position: [f[o + 1] * k, f[o + 2] * k],
+      position: [f[o + 1] * kx, f[o + 2] * ky],
       force: f[o + 3],
       altitude: f[o + 4],
       azimuth: [f[o + 5], f[o + 6]],
@@ -358,10 +403,24 @@ export class InkPlayer {
   /** Moves the clock on by `dt` and feeds the engine and the sheet what happened meanwhile.
    *  Returns areas the rubber changed, and whether the whole sheet changed. */
   advance(dt: number, engine: StrokeEngine, sheet: PlaybackSheet): { rubbed: SheetBox[]; cleared: boolean } {
-    this.clock = Math.min(this.duration, this.clock + dt);
+    const prevClock = this.clock;
+    this.clock = Math.min(this.duration, this.clock + Math.max(0, dt));
     const rubbed: SheetBox[] = [];
     let cleared = false;
-    const ops = this.recording.ops, k = this.scale;
+    const ops = this.recording.ops, kx = this.scale, ky = this.scaleY, kr = (kx + ky) * 0.5;
+    const flush = () => {
+      if (!engine.hasPendingStamps || !sheet.applyStamps) return;
+      const b = engine.takeStamps();
+      if (b.contact.count > 0 || b.seep.count > 0) {
+        sheet.applyStamps(b.contact, b.seep, b.min, b.max, this.clock);
+        rubbed.push({
+          x0: Math.floor(b.min[0]) - 24,
+          y0: Math.floor(b.min[1]) - 24,
+          x1: Math.ceil(b.max[0]) + 24,
+          y1: Math.ceil(b.max[1]) + 24,
+        });
+      }
+    };
     while (this.index < ops.length && this.clock >= this.starts[this.index]) {
       const op = ops[this.index];
       const start = this.starts[this.index];
@@ -374,13 +433,16 @@ export class InkPlayer {
           done = true;
         } else {
           if (!this.strokeOpen) {
+            flush();
             this.apply(stroke, engine, sheet);
             sheet.beginStroke();
             engine.begin(this.sample(stroke, 0, start), stroke.seed);
             this.used = 1;
             this.strokeOpen = true;
           }
+          let lastSampleTime = this.used > 0 ? stroke.samples[(this.used - 1) * STROKE_STRIDE] : 0;
           while (this.used < count && stroke.samples[this.used * STROKE_STRIDE] <= local) {
+            lastSampleTime = stroke.samples[this.used * STROKE_STRIDE];
             engine.move(this.sample(stroke, this.used, start));
             this.used++;
           }
@@ -389,11 +451,18 @@ export class InkPlayer {
             this.strokeOpen = false;
             done = true;
           } else {
-            // Resting brushes keep seeping, on the playback's clock.
-            engine.tick(Math.min(dt, 0.05), this.clock);
+            // Resting brushes keep seeping, on the playback's clock, sub-stepped so 4x/8x speeds keep full seep.
+            const tickFrom = Math.max(prevClock, start + lastSampleTime);
+            const span = Math.min(0.5, Math.max(0, this.clock - tickFrom));
+            if (span > 0) {
+              const steps = Math.max(1, Math.ceil(span / (1 / 60)));
+              const sub = span / steps;
+              for (let s = 1; s <= steps; s++) engine.tick(sub, tickFrom + sub * s);
+            }
           }
         }
       } else if (op.kind === 'erase') {
+        flush();
         const erase = op.erase;
         if (!erase) {
           done = true;
@@ -408,12 +477,17 @@ export class InkPlayer {
             const o = this.used * stride;
             if (v[o] > local) break;
             if (erase.radius > 0) {
-              const p = { x: v[o + 1] * k, y: v[o + 2] * k };
-              const from = this.used > 0 ? { x: v[o - stride + 1] * k, y: v[o - stride + 2] * k } : p;
-              const box = sheet.erase(from, p, erase.radius * k);
+              const p = { x: v[o + 1] * kx, y: v[o + 2] * ky };
+              const from = this.used > 0 ? { x: v[o - stride + 1] * kx, y: v[o - stride + 2] * ky } : p;
+              const box = sheet.erase(from, p, erase.radius * kr);
               if (box) rubbed.push(box);
             } else {
-              const box = sheet.eraseBox({ x0: Math.round(v[o + 1] * k), y0: Math.round(v[o + 2] * k), x1: Math.round(v[o + 3] * k), y1: Math.round(v[o + 4] * k) });
+              const box = sheet.eraseBox({
+                x0: Math.round(v[o + 1] * kx),
+                y0: Math.round(v[o + 2] * ky),
+                x1: Math.round(v[o + 3] * kx),
+                y1: Math.round(v[o + 4] * ky),
+              });
               if (box) rubbed.push(box);
             }
             this.used++;
@@ -421,6 +495,7 @@ export class InkPlayer {
           done = this.used >= count;
         }
       } else {
+        flush();
         sheet.clear();
         cleared = true;
         done = true;
@@ -428,6 +503,10 @@ export class InkPlayer {
       if (!done) break;
       this.index++;
       this.used = 0;
+      if (this.index < ops.length && this.clock >= this.starts[this.index] && engine.hasPendingStamps && !sheet.applyStamps) {
+        // Without a direct sheet flush callback, yield so the caller renders this op's stamps before the next op.
+        break;
+      }
     }
     return { rubbed, cleared };
   }
@@ -440,7 +519,9 @@ export class InkPlayer {
     b.sensitivity = stroke.sensitivity;
     b.stabilizer = stroke.stabilizer;
     b.load = stroke.load;
-    if (stroke.pigment.length === 3) b.pigment = [stroke.pigment[0], stroke.pigment[1], stroke.pigment[2]];
+    if (Array.isArray(stroke.pigment) && stroke.pigment.length === 3) {
+      b.pigment = [stroke.pigment[0], stroke.pigment[1], stroke.pigment[2]];
+    }
     b.metal = stroke.metal ?? 0;
     engine.paper = findPaper(stroke.paperID);
     sheet.evaporation = stroke.evaporation;

@@ -40,6 +40,7 @@ final class StrokeEngine {
     private var dwell: Float = 0
     private var axis = SIMD2<Float>(0, -1)
     private var travel = SIMD2<Float>(0, 1)
+    private var pendingStep: Float = 0
     private var speed: Float = 0
     private var lastTime: TimeInterval = 0
     private var startTime: TimeInterval = 0
@@ -77,6 +78,7 @@ final class StrokeEngine {
 
     private var maxWidth: Float { max(2, brush.maxWidthCM * pxPerCM) }
     private var softness: Float { Float(brush.kind.softness) }
+    var hasPendingStamps: Bool { !stamps.isEmpty || !seepStamps.isEmpty }
 
     typealias PendingStamps = (contact: [StampInstance], seep: [StampInstance], min: SIMD2<Float>, max: SIMD2<Float>)
 
@@ -154,6 +156,8 @@ final class StrokeEngine {
         distance = 0
         dwell = 0
         momentum = 0
+        travel = SIMD2(0, 1)
+        pendingStep = 0
         seed = fixedSeed ?? Float.random(in: 0...1)
         entry = entryAt(s.time)
         press = targetPress(s) * 0.5
@@ -164,9 +168,10 @@ final class StrokeEngine {
 
     func move(_ s: BrushSample) {
         guard isActive else { return }
+        let rawDT = s.time - lastTime
         lastSample = s
-        let dt = Float(min(0.05, max(1.0 / 480.0, s.time - lastTime)))
-        lastTime = s.time
+        let dt = Float(min(0.05, max(1.0 / 480.0, rawDT)))
+        if s.time > lastTime { lastTime = s.time }
 
         // Drag of the hairs on the paper: rough paper and soft brushes trail the hand more.
         // Stabiliser: follow the hand through a low-pass filter, up to about a tenth of a
@@ -209,11 +214,13 @@ final class StrokeEngine {
         let seg = newRoot - root
         let segLength = simd_length(seg)
         if segLength > 0.25 {
+            let totalStep = segLength + pendingStep
+            pendingStep = 0
             travel = seg / segLength
             speed += (segLength / dt - speed) * 0.35
             let spacing = max(0.75, min(width, newWidth) * 0.09)
             let count = max(1, Int((segLength / spacing).rounded(.up)))
-            let stepLength = segLength / Float(count)
+            let stepLength = totalStep / Float(count)
             for i in 1...count {
                 let t = Float(i) / Float(count)
                 let r = root + seg * t
@@ -225,11 +232,24 @@ final class StrokeEngine {
             root = newRoot
             tip = newTip
             width = newWidth
+        } else if simd_distance(aim, root) > 0.35, segLength > 1e-4 {
+            travel = seg / segLength
+            speed += (segLength / dt - speed) * 0.35
+            root = newRoot
+            tip = newTip
+            width = newWidth
+            distance += segLength
+            pendingStep += segLength
+            let spacing = max(0.75, newWidth * 0.09)
+            if pendingStep >= spacing {
+                deposit(root: root, tip: tip, width: width, stepLength: pendingStep)
+                pendingStep = 0
+            }
         } else {
             // Barely moving: let pressure and tilt reshape the footprint in place.
             tip = newTip + (root - newRoot)
             width = newWidth
-            speed *= 0.9
+            speed *= pow(0.9, dt * 120)
             // Pressing down in place (顿笔) spreads the hairs over fresh paper.
             deposit(root: root, tip: tip, width: width, stepLength: 0)
         }
@@ -282,28 +302,32 @@ final class StrokeEngine {
     /// brush, so lingering on absorbent paper grows a blot.
     func tick(dt: Float, now: TimeInterval) {
         guard isActive else { return }
+        let step = max(0, dt)
         // Touch events stop when the hand stops, but the hairs keep catching up with it.
         if var held = lastSample, now - lastTime > 0.02 {
             held.time = now
             move(held)
         }
-        guard brush.load > 0.04 else { return }
         let absorb = Float(paper.absorbency)
         let still = max(0, 1 - speed / (pxPerCM * 6))
-        guard still > 0.01 else { return }
+        speed *= pow(0.8, step * 60)
+        guard brush.load > 0.04, still > 0.01 else { return }
         // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
-        let rate = dt * still * brush.load * min(1, max(0, Float(now - startTime) / 0.15))
+        let rate = step * still * brush.load * min(1, max(0, Float(now - startTime) / 0.15))
         // Gold paste stays where it is put.
         let runny = rate * (1 - brush.body)
         if runny > 0 {
             seep(root: root, tip: tip, width: width, pigment: runny * (0.6 + 1.2 * absorb), water: runny * (0.5 + 3.0 * absorb))
             consume(area: width * width * runny * 1.5)
         }
-        speed *= 0.8
     }
 
     func end() {
         guard isActive else { return }
+        if pendingStep > 0 {
+            deposit(root: root, tip: tip, width: width, stepLength: pendingStep)
+            pendingStep = 0
+        }
         // The stabiliser runs behind the hand: let the line arrive where the Pencil left.
         if var held = lastSample, isPencil, simd_distance(aim, held.position) > 1.5 {
             for _ in 0..<10 where simd_distance(aim, held.position) > 0.75 {
@@ -395,7 +419,8 @@ final class StrokeEngine {
         if simd_length(d) > 0.5 { axis = simd_normalize(d) }
         let pg = brush.dye * pigment
         let body = brush.body
-        let pad = rootRadius + 4
+        let feather = Float(paper.absorbency) * min(1, water / 1.5) * 5 * pxPerCM / 36 * (1 - body)
+        let pad = rootRadius + 4 + feather
         // Edge raggedness: none to speak of while the hairs are wet, growing as they dry, and
         // always in proportion to how rough the paper is.
         let rough = min(1.2, Float(paper.grain) * (0.12 + 1.7 * dryness)) * (1 - 0.45 * body)
@@ -406,7 +431,6 @@ final class StrokeEngine {
             radii: SIMD4(tipRadius, rootRadius, dryness, distance),
             pigment: SIMD4(pg.x, pg.y, pg.z, water),
             misc: SIMD4(rough, seed, axis.x, axis.y),
-            extra: SIMD4(Float(paper.absorbency) * min(1, water / 1.5) * 5 * pxPerCM / 36 * (1 - body),
-                         4.2 * brush.metal * (0.6 + 0.4 * min(1, load / 0.3)), 0, 0))
+            extra: SIMD4(feather, 4.2 * brush.metal * (0.6 + 0.4 * min(1, load / 0.3)), 0, 0))
     }
 }
