@@ -39,12 +39,12 @@ void main() {
   vec2 off = vec2(0.9, 1.5) * cell;
   float ms = 0.5 * (texture(uMask, uv - off).r + texture(uMask, uv - off * 0.55).r);
   float m = 0.25 * (m00 + m10 + m01 + m11);
-  if (m <= 0.001 && ms <= 0.001) { outColor = vec4(0.0); return; }
-
   vec2 g = uv * uGrid.xy;
   // A ragged edge: packed snow does not end in a clean line.
   float edge = m + 0.11 * (vnoise(g * 0.8) - 0.5) + 0.05 * (vnoise(g * 2.6) - 0.5);
+  // Compute derivative before the data-dependent early exit so quad lanes stay defined.
   float w = max(fwidth(edge) * 0.8, 0.02);
+  if (m <= 0.001 && ms <= 0.001) { outColor = vec4(0.0); return; }
   float a = smoothstep(0.5 - w, 0.5 + w, edge);
 
   vec2 slope = vec2(m10 + m11 - m00 - m01, m01 + m11 - m00 - m10);
@@ -563,16 +563,25 @@ export class SnowLayer {
     const gl = this.gl;
     this.dropReading();
     this.dropGrid();
+    if (this.pbo) {
+      gl.deleteBuffer(this.pbo);
+      this.pbo = null;
+    }
+    this.pboCap = 0;
+    this.coverScratch = null;
     gl.deleteBuffer(this.speckBuffer);
     gl.deleteBuffer(this.cornerBuffer);
     gl.deleteVertexArray(this.speckVAO);
     gl.deleteVertexArray(this.emptyVAO);
   }
 
+  private pbo: WebGLBuffer | null = null;
+  private pboCap = 0;
+  private coverScratch: Uint8Array | null = null;
+
   private dropReading() {
     const r = this.reading;
     if (!r) return;
-    this.gl.deleteBuffer(r.buffer);
     if (r.sync) this.gl.deleteSync(r.sync);
     this.reading = null;
   }
@@ -630,19 +639,23 @@ export class SnowLayer {
   private sense(grid: SnowGrid, box: Box, settled: number | null) {
     const gl = this.gl;
     const target = this.coverTarget;
-    if (!target) return;
+    if (!target || gl.isContextLost()) return;
     this.renderer.inkCover(target, box);
-    const w = box.x1 - box.x0, h = box.y1 - box.y0;
+    const bytes = (box.x1 - box.x0) * (box.y1 - box.y0) * 4;
+    if (bytes <= 0) return;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-    const buffer = gl.createBuffer()!;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ);
-    gl.readPixels(box.x0, box.y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    if (!this.pbo) this.pbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+    if (bytes > this.pboCap) {
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ);
+      this.pboCap = bytes;
+    }
+    gl.readPixels(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, gl.RGBA, gl.UNSIGNED_BYTE, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
-    this.reading = { grid, box, buffer, sync, settled };
+    this.reading = { grid, box, buffer: this.pbo, sync, settled };
   }
 
   /** Takes a reading that has come back. */
@@ -650,15 +663,29 @@ export class SnowLayer {
     const gl = this.gl;
     const r = this.reading;
     if (!r) return;
-    if (r.sync && gl.clientWaitSync(r.sync, 0, 0) === gl.TIMEOUT_EXPIRED) return;
+    if (gl.isContextLost()) {
+      this.reading = null;
+      return;
+    }
+    if (r.sync) {
+      const status = gl.clientWaitSync(r.sync, 0, 0);
+      if (status === gl.TIMEOUT_EXPIRED) return;
+      if (status === gl.WAIT_FAILED) {
+        this.dropReading();
+        return;
+      }
+      gl.deleteSync(r.sync);
+    }
     this.reading = null;
-    if (r.sync) gl.deleteSync(r.sync);
     const { box, grid } = r;
-    const cover = new Uint8Array((box.x1 - box.x0) * (box.y1 - box.y0) * 4);
+    const bytes = (box.x1 - box.x0) * (box.y1 - box.y0) * 4;
+    if (!this.coverScratch || this.coverScratch.length < bytes) {
+      this.coverScratch = new Uint8Array(bytes);
+    }
+    const cover = this.coverScratch.subarray(0, bytes);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, r.buffer);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, cover);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.deleteBuffer(r.buffer);
     if (r.settled !== null) {
       grid.fillIn(cover, r.settled);
       this.grid = grid;
