@@ -138,30 +138,108 @@ export interface SpriteStyle {
   blur?: number;
 }
 
+/**
+ * A program and what its uniforms were last set to. A panel is some hundred rectangles and pieces
+ * of lettering, most of them alike in all but place and colour, so most of what each would hand
+ * the GPU is what the one before it did: only what differs is sent. (The values stay with the
+ * program whatever is drawn in between; nothing else sets these programs' uniforms.)
+ */
+class Quad {
+  private last: Record<string, number[]> = {};
+  private locs: Record<string, WebGLUniformLocation | null> = {};
+
+  constructor(
+    private gl: GL,
+    readonly program: Program,
+  ) {}
+
+  private loc(name: string) {
+    const l = this.locs[name];
+    return l !== undefined ? l : (this.locs[name] = this.program.loc(name) ?? null);
+  }
+
+  f1(name: string, a: number) {
+    const v = this.last[name];
+    if (v && v[0] === a) return;
+    this.last[name] = [a];
+    this.gl.uniform1f(this.loc(name), a);
+  }
+
+  f2(name: string, a: number, b: number) {
+    const v = this.last[name];
+    if (v) {
+      if (v[0] === a && v[1] === b) return;
+      v[0] = a; v[1] = b;
+    } else this.last[name] = [a, b];
+    this.gl.uniform2f(this.loc(name), a, b);
+  }
+
+  f4(name: string, a: number, b: number, c: number, d: number) {
+    const v = this.last[name];
+    if (v) {
+      if (v[0] === a && v[1] === b && v[2] === c && v[3] === d) return;
+      v[0] = a; v[1] = b; v[2] = c; v[3] = d;
+    } else this.last[name] = [a, b, c, d];
+    this.gl.uniform4f(this.loc(name), a, b, c, d);
+  }
+
+  i1(name: string, a: number) {
+    const v = this.last[name];
+    if (v && v[0] === a) return;
+    this.last[name] = [a];
+    this.gl.uniform1i(this.loc(name), a);
+  }
+}
+
+const NONE = [0, 0, 0, 0] as const;
+
 export class Painter {
-  private rect: Program;
-  private sprite: Program;
+  private rect: Quad;
+  private sprite: Quad;
   private vao: WebGLVertexArrayObject;
   viewW = 1;
   viewH = 1;
+  /** The program the context is set up for, while nothing else has drawn since. */
+  private live: Quad | null = null;
+  private liveTex: WebGLTexture | null = null;
+  private liveW = 0;
+  private liveH = 0;
 
   constructor(readonly gl: GL) {
-    this.rect = new Program(gl, QUAD_VS, RECT_FS);
-    this.sprite = new Program(gl, QUAD_VS, SPRITE_FS);
+    this.rect = new Quad(gl, new Program(gl, QUAD_VS, RECT_FS));
+    this.sprite = new Quad(gl, new Program(gl, QUAD_VS, SPRITE_FS));
     this.vao = gl.createVertexArray()!;
   }
 
-  private prepare(p: Program, x0: number, y0: number, x1: number, y1: number, cx: number, cy: number, rotate: number) {
+  /**
+   * Something else has used the context (another renderer, a texture made or bound): the next
+   * thing drawn here sets it up again. Whoever draws between two of the painter's calls says so.
+   */
+  interrupted() {
+    this.live = null;
+    this.liveTex = null;
+  }
+
+  private prepare(p: Quad, x0: number, y0: number, x1: number, y1: number, cx: number, cy: number, rotate: number) {
     const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.viewW, this.viewH);
-    gl.bindVertexArray(this.vao);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    p.use()
-      .f4('uQuad', [x0, y0, x1, y1])
-      .f2('uView', this.viewW, this.viewH)
-      .f4('uTurn', [cx, cy, Math.cos(rotate), Math.sin(rotate)]);
+    if (this.live !== p || this.liveW !== this.viewW || this.liveH !== this.viewH) {
+      if (!this.live) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindVertexArray(this.vao);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
+      gl.viewport(0, 0, this.viewW, this.viewH);
+      p.program.use();
+      this.live = p;
+      this.liveW = this.viewW;
+      this.liveH = this.viewH;
+    }
+    p.f4('uQuad', x0, y0, x1, y1);
+    p.f2('uView', this.viewW, this.viewH);
+    if (rotate) p.f4('uTurn', cx, cy, Math.cos(rotate), Math.sin(rotate));
+    // Not turned, the pivot does not matter.
+    else p.f4('uTurn', 0, 0, 1, 0);
   }
 
   /** The area a rectangle draws on, shadow included, before turning. */
@@ -175,19 +253,19 @@ export class Painter {
     const q = Painter.rectReach(x, y, w, h, s);
     const cx = x + w / 2, cy = y + h / 2;
     this.prepare(this.rect, q.x0, q.y0, q.x1, q.y1, cx, cy, s.rotate ?? 0);
-    const fill = s.fill ?? [0, 0, 0, 0];
-    this.rect
-      .f4('uBox', [cx, cy, w / 2, h / 2])
-      .f1('uRadius', radius)
-      .f4('uFill', fill)
-      .f4('uFill2', s.fill2 ?? fill)
-      .f4('uStroke', s.stroke ?? [0, 0, 0, 0])
-      .f1('uStrokeW', s.stroke ? s.strokeWidth ?? 1 : 0)
-      .f4('uShadow', [s.shadow?.dx ?? 0, s.shadow?.dy ?? 0, s.shadow?.blur ?? 0, 0])
-      .f4('uShadowC', s.shadow?.color ?? [0, 0, 0, 0])
-      .f1('uOpacity', s.opacity ?? 1)
-      .f1('uAA', 1)
-      .f1('uSoft', s.blur ?? 0);
+    const fill = s.fill ?? NONE, fill2 = s.fill2 ?? fill, stroke = s.stroke ?? NONE, sc = s.shadow?.color ?? NONE;
+    const r = this.rect;
+    r.f4('uBox', cx, cy, w / 2, h / 2);
+    r.f1('uRadius', radius);
+    r.f4('uFill', fill[0], fill[1], fill[2], fill[3]);
+    r.f4('uFill2', fill2[0], fill2[1], fill2[2], fill2[3]);
+    r.f4('uStroke', stroke[0], stroke[1], stroke[2], stroke[3]);
+    r.f1('uStrokeW', s.stroke ? s.strokeWidth ?? 1 : 0);
+    r.f4('uShadow', s.shadow?.dx ?? 0, s.shadow?.dy ?? 0, s.shadow?.blur ?? 0, 0);
+    r.f4('uShadowC', sc[0], sc[1], sc[2], sc[3]);
+    r.f1('uOpacity', s.opacity ?? 1);
+    r.f1('uAA', 1);
+    r.f1('uSoft', s.blur ?? 0);
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -197,15 +275,23 @@ export class Painter {
     const e = blur > 0 ? Math.ceil(blur * 2.6) + 1 : 0;
     this.prepare(this.sprite, x - e, y - e, x + w + e, y + h + e, cx, cy, s.rotate ?? 0);
     const o = s.opacity ?? 1;
-    const t = s.tint ?? [1, 1, 1, 1];
-    this.sprite
-      .f4('uDest', [x, y, 1 / Math.max(w, 1e-4), 1 / Math.max(h, 1e-4)])
-      .f4('uUV', s.uv ?? [0, 0, 1, 1])
-      .f4('uTint', [t[0] * o, t[1] * o, t[2] * o, t[3] * o])
-      .f1('uRadius', s.radius ?? 0)
-      .f2('uHalf', w / 2, h / 2)
-      .f1('uBlur', blur)
-      .tex('uTex', 0, tex);
+    const t = s.tint, uv = s.uv;
+    const p = this.sprite;
+    p.f4('uDest', x, y, 1 / Math.max(w, 1e-4), 1 / Math.max(h, 1e-4));
+    if (uv) p.f4('uUV', uv[0], uv[1], uv[2], uv[3]);
+    else p.f4('uUV', 0, 0, 1, 1);
+    if (t) p.f4('uTint', t[0] * o, t[1] * o, t[2] * o, t[3] * o);
+    else p.f4('uTint', o, o, o, o);
+    p.f1('uRadius', s.radius ?? 0);
+    p.f2('uHalf', w / 2, h / 2);
+    p.f1('uBlur', blur);
+    p.i1('uTex', 0);
+    if (this.liveTex !== tex) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      this.liveTex = tex;
+    }
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
   }
 }

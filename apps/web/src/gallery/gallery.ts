@@ -173,6 +173,11 @@ export class GalleryScreen {
     store.subscribe(hooks.invalidate);
   }
 
+  /** A panel is up over the works (铺纸, a menu, a question), or was until a moment ago. */
+  get occupied() {
+    return !!(this.creating || this.renaming || this.deleting || this.naming || this.confirmingDelete || this.menu || this.menuShown > 0 || this.drag);
+  }
+
   /** Still moving after a flick. */
   get gliding() {
     const sc = this.scroll;

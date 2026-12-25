@@ -8,7 +8,7 @@ import { GalleryScreen, type Shade } from './gallery/gallery';
 import { Compositor, type Rect } from './gfx/compositor';
 import type { Sprite } from './gfx/sprites';
 import { UI } from './gfx/ui';
-import { inkstoneShaders, paperShaders, Program } from '@hanmo/render';
+import { inkstoneShaders, paperShaders, Program, sheetShaders } from '@hanmo/render';
 import { noteActivity, setAway, whenIdle } from './activity';
 import { frameMeter } from './perf';
 import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
@@ -102,7 +102,8 @@ export class App {
    */
   private async warm() {
     const gl = this.gfx.gl;
-    for (const [vs, fs] of [...paperShaders(), ...inkstoneShaders()]) {
+    // The two a blank sheet is painted with come first: 铺纸 shows one as soon as it opens.
+    for (const [vs, fs] of [...sheetShaders(), ...paperShaders(), ...inkstoneShaders()]) {
       await new Promise((resolve) => setTimeout(resolve, 40));
       await whenIdle();
       if (gl.isContextLost()) return;
@@ -127,8 +128,9 @@ export class App {
     this.render(now / 1000);
     this.meter?.(now, performance.now() - began);
     // Background work stands back while something is being touched or is on the move, and stops
-    // altogether while the desk or the playback is up.
-    setAway(!!(this.desk || this.playback));
+    // altogether while the desk or the playback is up, or a panel is open over the gallery (it
+    // would take the frames of whatever is being dragged or scrolled in the panel).
+    setAway(!!(this.desk || this.playback || this.gallery.occupied));
     if (this.ui.pointersDown || this.flight || (!this.desk && !this.playback && this.gallery.gliding)) noteActivity();
     if (EMBED) {
       if (this.loaded && this.shownComplete()) tellReady();

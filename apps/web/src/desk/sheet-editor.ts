@@ -23,7 +23,7 @@ import { alpha, button, dialog, menuItem, panelInk, popover, SANS, scroller, SER
 import { clearArea } from '../insets';
 import type { Desk } from '../prefs';
 import { add, LCG_A, LCG_C, mul, shr, toNumber, u64 } from '../u64';
-import { previewPictures, sheetSig, thumbnailPictures } from './sheet-pictures';
+import { paintSheet, releaseSheet, sheetThumbnail, type Painted } from './sheet-pictures';
 import { deletePreset, renamePreset, savePreset, userPresets } from './sheet-presets';
 
 /** 朱砂, for what is chosen. */
@@ -52,10 +52,8 @@ interface EditorState {
   folded: Record<string, boolean>;
   /** While the corner is dragged: the size it started at and the scale it is drawn at. */
   drag: { w: number; h: number; scale: number } | null;
-  pic: { sig: string; sprite: string; bitmap: ImageBitmap } | null;
-  /** The picture being drawn, and the one wanted next. */
-  drawing: string | null;
-  wanted: { sig: string; spec: SheetSpec; side: number } | null;
+  /** The sheet as it is shown now. */
+  pic: Painted | null;
   naming: string | null;
   renaming: { id: string; name: string } | null;
   menu: { id: string; name: string; anchor: Rect } | null;
@@ -73,12 +71,14 @@ const copy = (s: SheetSpec): SheetSpec => ({ ...s, guide: { ...s.guide } });
 
 export function sheetEditor(ui: UI, key: string, o: SheetEditorOpts) {
   const shown = ui.spring(`${key}.shown`, o.open ? 1 : 0, { stiffness: 480, damping: 34 });
-  const st = ui.state(key, (): EditorState => ({ ratio: null, folded: {}, drag: null, pic: null, drawing: null, wanted: null, naming: null, renaming: null, menu: null, grid: null }));
+  const st = ui.state(key, (): EditorState => ({ ratio: null, folded: {}, drag: null, pic: null, naming: null, renaming: null, menu: null, grid: null }));
   if (!o.open && shown < 0.02) {
     // Closed: start afresh next time.
     st.ratio = null;
     st.drag = null;
     st.menu = null;
+    releaseSheet(ui.gfx, st.pic);
+    st.pic = null;
     return;
   }
   const look = o.desk.look;
@@ -112,7 +112,8 @@ export function sheetEditor(ui: UI, key: string, o: SheetEditorOpts) {
   const preview = wide ? { x: x0, y: bodyY, w: W - INSPECTOR_W, h: bodyH } : { x: x0, y: bodyY, w: W, h: previewH };
   const panel = wide ? { x: x0 + W - INSPECTOR_W, y: bodyY, w: INSPECTOR_W, h: bodyH } : { x: x0, y: bodyY + previewH, w: W, h: bodyH - previewH };
 
-  drawPreview(ui, key, preview, o, st);
+  // Wide, the desk runs down into the card's bottom left corner, and is rounded with it.
+  drawPreview(ui, key, preview, o, st, wide ? 24 : 0);
   if (wide) ui.rect(`${key}.split`, { x: panel.x, y: panel.y, w: 1, h: panel.h }, 0, { fill: alpha(ink, 0.1) });
   else ui.rect(`${key}.split`, { x: panel.x, y: panel.y, w: panel.w, h: 1 }, 0, { fill: alpha(ink, 0.1) });
 
@@ -121,8 +122,12 @@ export function sheetEditor(ui: UI, key: string, o: SheetEditorOpts) {
   const content = (x: number, y: number, w: number) => inspector(ui, key, x, y, w, o, st, look);
   const contentH = ui.measure(() => content(0, 0, panel.w - 2 * pad));
   const { offset } = scroller(ui, `${key}.panel`, panel, contentH + 24);
-  ui.pushClip({ x: panel.x + 1, y: panel.y + 1, w: panel.w - 1, h: panel.h - 2 });
+  // Short of the card's rounded corners at the bottom: what scrolls then lies wholly on the glass,
+  // and is drawn without anything under the card being drawn again (see Compositor.coverOf).
+  ui.pushClip({ x: panel.x + 1, y: panel.y + 1, w: panel.w - 1, h: panel.h - 5 });
+  ui.pushScroll(`${key}.panel.scroll`);
   content(panel.x + pad, panel.y - offset, panel.w - 2 * pad);
+  ui.popScroll();
   ui.popClip();
 
   // 存为常用, 重命名 and a preset's menu.
@@ -131,10 +136,13 @@ export function sheetEditor(ui: UI, key: string, o: SheetEditorOpts) {
 
 // MARK: Preview
 
-function drawPreview(ui: UI, key: string, r: Rect, o: SheetEditorOpts, st: EditorState) {
+function drawPreview(ui: UI, key: string, r: Rect, o: SheetEditorOpts, st: EditorState, corner: number) {
   const spec = o.spec;
   ui.pushClip(r);
-  ui.op({ kind: 'desk', key: `${key}.wood`, rect: r, material: o.desk.material, layout: { w: r.w, h: r.h }, name: `sheet-editor:${o.desk.id}:${o.desk.dark}` });
+  // Rounded all round, and run past the top and the right by the corner's radius, where the clip
+  // cuts it square: only the bottom left corner is left round.
+  const wood = { x: r.x, y: r.y - corner, w: r.w + corner, h: r.h + corner };
+  ui.op({ kind: 'desk', key: `${key}.wood`, rect: wood, radius: corner, material: o.desk.material, layout: { w: wood.w, h: wood.h }, name: `sheet-editor:${o.desk.id}:${o.desk.dark}` });
   const pad = r.w < 500 ? 44 : 64;
   const fit = Math.min((r.w - 2 * pad) / spec.widthCM, (r.h - 2 * pad) / spec.heightCM);
   const scale = Math.max(0.1, st.drag?.scale ?? fit);
@@ -145,11 +153,11 @@ function drawPreview(ui: UI, key: string, r: Rect, o: SheetEditorOpts, st: Edito
   // at every point.
   const dpr = ui.sprites.dpr;
   const side = Math.min(1600, Math.max(320, Math.ceil((Math.max(sw, sh) * dpr) / 160) * 160));
-  want(ui, st, spec, side);
+  st.pic = paintSheet(ui.gfx, spec, side, st.pic);
 
   const tint = findPaper(spec.paperID).tint;
   ui.rect(`${key}.sheet.bg`, sheet, 0, { fill: [tint.r, tint.g, tint.b, 1], shadow: { dx: 0, dy: 6, blur: 14, color: [0, 0, 0, 0.35] } });
-  if (st.pic) ui.spriteIn(`${key}.sheet.pic`, ui.sprites.image(st.pic.sprite, st.pic.bitmap), sheet);
+  if (st.pic) ui.op({ kind: 'texture', key: `${key}.sheet.pic`, rect: sheet, tex: st.pic.picture.tex, texID: st.pic.id, style: { uv: [0, 1, 1, 0] } });
 
   // Its measurements.
   measure(ui, `${key}.mw`, `${cm(spec.widthCM)} cm`, cx, sheet.y - 20, 0);
@@ -197,39 +205,6 @@ function drawPreview(ui: UI, key: string, r: Rect, o: SheetEditorOpts, st: Edito
     ui.text(`${key}.warn`, o.warning, style, cx, wr.y + 7, panelInk(o.desk.look), { align: 'center' });
   }
   ui.popClip();
-}
-
-/** Asks for the picture of the sheet, one at a time: the latest asked for is drawn next. */
-function want(ui: UI, st: EditorState, spec: SheetSpec, side: number) {
-  const sig = `${sheetSig(spec)}|${side}`;
-  if (st.pic?.sig === sig || st.drawing === sig) {
-    st.wanted = null;
-    return;
-  }
-  st.wanted = { sig, spec: copy(spec), side };
-  if (st.drawing) return;
-  const next = () => {
-    const w = st.wanted;
-    if (!w) return;
-    st.wanted = null;
-    st.drawing = w.sig;
-    void previewPictures
-      .picture(w.spec, w.side)
-      .catch(() => null)
-      .then((bitmap) => {
-        st.drawing = null;
-        if (bitmap) {
-          if (st.pic) {
-            ui.sprites.drop(st.pic.sprite);
-            st.pic.bitmap.close();
-          }
-          st.pic = { sig: w.sig, sprite: `sheet-editor.pic.${w.sig}`, bitmap };
-        }
-        ui.onInvalidate();
-        next();
-      });
-  };
-  next();
 }
 
 /** A measurement in a dark capsule, centred on `cx`, `cy`, turned by `rotate`. */
@@ -445,9 +420,8 @@ function presetGrid(ui: UI, key: string, x: number, y: number, w: number, o: She
     const pr = { x: box.x + (box.w - p.spec.widthCM * fit) / 2, y: box.y + (box.h - p.spec.heightCM * fit) / 2, w: p.spec.widthCM * fit, h: p.spec.heightCM * fit };
     const tint = findPaper(p.spec.paperID).tint;
     ui.rect(`${kk}.paper`, pr, 0, { fill: [tint.r, tint.g, tint.b, 1], shadow: { dx: 0, dy: 1, blur: 2, color: [0, 0, 0, 0.15] } });
-    const bm = thumbnailPictures.ready(p.spec, 240);
-    if (bm) ui.spriteIn(`${kk}.pic`, ui.sprites.image(`sheet-thumb|${sheetSig(p.spec)}`, bm), pr);
-    else if (!ui.measuring) void thumbnailPictures.picture(p.spec, 240).then(() => ui.onInvalidate());
+    const pic = ui.measuring ? null : sheetThumbnail(ui.gfx, p.spec, 240);
+    if (pic) ui.op({ kind: 'texture', key: `${kk}.pic`, rect: pr, tex: pic.picture.tex, texID: pic.id, style: { uv: [0, 1, 1, 0] } });
     ui.text(`${kk}.name`, p.name, SANS(13, 600), cx + 8, cy + 80, ink, { maxWidth: cardW - 16 });
     ui.text(`${kk}.size`, `${cm(p.spec.widthCM)}×${cm(p.spec.heightCM)} cm`, SANS(11.5), cx + 8, cy + 99, alpha(ink, 0.55), { maxWidth: cardW - 16 });
     const mine = own.includes(p);
@@ -640,6 +614,7 @@ function scrubField(ui: UI, key: string, x: number, y: number, w: number, label:
     w,
     h,
     cursor: 'ew-resize',
+    handOffAxis: 'y',
     onDown: () => {
       st.from = value;
       return true;

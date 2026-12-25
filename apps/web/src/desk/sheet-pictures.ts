@@ -1,71 +1,69 @@
-// Pictures of a blank sheet, drawn with the paper renderer itself, so the sheet editor shows the
-// paper as it will be laid (SheetPictures on iOS). One renderer for the large preview and one for
-// the small pictures of 常用纸样, so the two do not keep resizing each other's textures.
+// Pictures of a blank sheet, painted with the paper's own shaders, so the sheet editor shows the
+// paper as it will be laid (SheetPictures on iOS). They are painted into textures of the canvas
+// that shows them, at once: nothing is read back from the GPU or handed from one context to
+// another, so a sheet whose size is being dragged is painted anew every frame without a hitch.
 import { findPaper, type SheetSpec } from '@hanmo/core';
-import { createContext, PaperRenderer } from '@hanmo/render';
+import { SheetPainter, type GL, type SheetPicture } from '@hanmo/render';
+import type { Compositor } from '../gfx/compositor';
 
-class SheetPictures {
-  private renderer: PaperRenderer | null = null;
-  private made: { w: number; h: number; detail: number } | null = null;
-  private cache = new Map<string, ImageBitmap>();
-  private asked = new Map<string, Promise<ImageBitmap | null>>();
+/** A painted sheet as the compositor draws it: its first row is the sheet's bottom. */
+export interface Painted {
+  sig: string;
+  picture: SheetPicture;
+  /** Changes whenever the picture does. */
+  id: number;
+}
 
-  constructor(private readonly cached: boolean) {}
+const painters = new WeakMap<GL, SheetPainter>();
 
-  /** The sheet with its guides, `longSide` pixels along its longer side. */
-  picture(spec: SheetSpec, longSide: number): Promise<ImageBitmap | null> {
-    const sig = `${sheetSig(spec)}|${longSide}`;
-    const kept = this.cache.get(sig);
-    if (kept) return Promise.resolve(kept);
-    const asked = this.asked.get(sig);
-    if (asked) return asked;
-    const made = this.draw(spec, longSide);
-    if (!this.cached) return made;
-    this.asked.set(sig, made);
-    return made.then((b) => {
-      this.asked.delete(sig);
-      if (b) this.cache.set(sig, b);
-      return b;
-    });
-  }
-
-  /** A picture already made, without waiting. */
-  ready(spec: SheetSpec, longSide: number) {
-    return this.cache.get(`${sheetSig(spec)}|${longSide}`) ?? null;
-  }
-
-  private async draw(spec: SheetSpec, longSide: number): Promise<ImageBitmap | null> {
-    if (!(spec.widthCM > 0) || !(spec.heightCM > 0)) return null;
-    if (!this.renderer) {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 1;
-      this.renderer = new PaperRenderer(createContext(canvas));
-      this.renderer.fineBudget = 4_000_000;
-    }
-    const r = this.renderer;
-    // The paper is simulated small and its detail drawn at the size asked for.
-    const simSide = Math.min(560, Math.max(64, longSide));
-    const k = simSide / Math.max(spec.widthCM, spec.heightCM);
-    const w = Math.max(8, Math.round(spec.widthCM * k)), h = Math.max(8, Math.round(spec.heightCM * k));
-    const detail = Math.max(1, longSide / simSide);
-    const paperChanged = r.paper.id !== spec.paperID;
-    r.paper = findPaper(spec.paperID);
-    if (this.made?.w !== w || this.made?.h !== h || this.made?.detail !== detail) {
-      // Lays fresh paper too.
-      r.resize(w, h, detail);
-      this.made = { w, h, detail };
-    } else if (paperChanged) {
-      r.regeneratePaper();
-    }
-    r.pxPerCM = k;
-    r.guide = { ...spec.guide };
-    const img = r.image(longSide, true);
-    return img ? createImageBitmap(img) : null;
-  }
+function painter(gl: GL) {
+  let p = painters.get(gl);
+  if (!p) painters.set(gl, (p = new SheetPainter(gl)));
+  return p;
 }
 
 export const sheetSig = (s: SheetSpec) =>
   `${s.paperID}|${s.widthCM}|${s.heightCM}|${s.guide.style}|${s.guide.rows}|${s.guide.cols}|${s.guide.margin}|${s.guide.fit ?? 'stretch'}|${s.guide.autoRows ? 1 : 0}|${s.guide.gap ?? 0}`;
 
-export const previewPictures = new SheetPictures(false);
-export const thumbnailPictures = new SheetPictures(true);
+/**
+ * The sheet with its guides, `longSide` pixels along its longer side. `had` is the picture this
+ * one takes the place of: handed back as it is when it already shows this sheet, painted over or
+ * let go otherwise. Null for a sheet of no size.
+ */
+export function paintSheet(gfx: Compositor, spec: SheetSpec, longSide: number, had: Painted | null): Painted | null {
+  if (!(spec.widthCM > 0) || !(spec.heightCM > 0) || gfx.gl.isContextLost()) return had;
+  const sig = `${sheetSig(spec)}|${longSide}`;
+  if (had?.sig === sig) return had;
+  const picture = painter(gfx.gl).paint(findPaper(spec.paperID), spec.guide, spec.widthCM, spec.heightCM, longSide, had?.picture);
+  return { sig, picture, id: gfx.retexture(picture.tex) };
+}
+
+export function releaseSheet(gfx: Compositor, p: Painted | null) {
+  if (p && !gfx.gl.isContextLost()) painter(gfx.gl).release(p.picture);
+}
+
+/** The small pictures of 常用纸样, kept by what they show. */
+const thumbs = new WeakMap<GL, Map<string, Painted>>();
+const MAX_THUMBS = 128;
+
+export function sheetThumbnail(gfx: Compositor, spec: SheetSpec, longSide: number): Painted | null {
+  let kept = thumbs.get(gfx.gl);
+  if (!kept) thumbs.set(gfx.gl, (kept = new Map()));
+  const sig = `${sheetSig(spec)}|${longSide}`;
+  const had = kept.get(sig);
+  if (had) {
+    // The one asked for last is the last to go.
+    kept.delete(sig);
+    kept.set(sig, had);
+    return had;
+  }
+  const made = paintSheet(gfx, spec, longSide, null);
+  if (!made) return null;
+  kept.set(sig, made);
+  if (kept.size > MAX_THUMBS) {
+    const [oldest, p] = kept.entries().next().value as [string, Painted];
+    kept.delete(oldest);
+    releaseSheet(gfx, p);
+  }
+  return made;
+}

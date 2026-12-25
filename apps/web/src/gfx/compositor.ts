@@ -77,6 +77,8 @@ interface Placed {
   clip: IRect | null;
   /** A glass: the glass (its index in the frame) with which its copy of the page is taken. */
   group?: number;
+  /** A glass: nothing under it changed this frame, so the copy of the page it has still holds. */
+  kept?: boolean;
 }
 
 /** How far past the first glass of a group the others may lie, in operations. */
@@ -115,7 +117,7 @@ export class Compositor {
   private nextTex = 1;
   private snapshots: { tex: WebGLTexture; w: number; h: number }[] = [];
   /** For a glance at the cost of the last frame. */
-  stats = { rects: 0, area: 0, ops: 0 };
+  stats = { rects: 0, area: 0, ops: 0, drawn: 0 };
 
   constructor(readonly canvas: HTMLCanvasElement) {
     // Alpha so the glass can copy the framebuffer into RGBA textures; everything drawn is opaque.
@@ -150,6 +152,13 @@ export class Compositor {
       id = this.nextTex++;
       this.texIDs.set(tex, id);
     }
+    return id;
+  }
+
+  /** A new picture behind the same texture: whatever draws it must count as changed. */
+  retexture(tex: WebGLTexture) {
+    const id = this.nextTex++;
+    this.texIDs.set(tex, id);
     return id;
   }
 
@@ -367,11 +376,19 @@ export class Compositor {
         const clipped = p.bounds ? intersect(r.rect, p.bounds) : null;
         if (clipped) dirty.push({ rect: clipped, z: i });
       }
-      // A change under a glass changes all of it.
+      // A change under a glass changes all of it. A glass with none keeps its copy of the page.
       placed.forEach((p, i) => {
         if (p.op.kind !== 'glass' || !p.bounds) return;
         const b = p.bounds;
-        if (dirty.some((d) => d.z < i && overlaps(d.rect, b))) dirty.push({ rect: b, z: i });
+        if (dirty.some((d) => d.z < i && overlaps(d.rect, b))) {
+          dirty.push({ rect: b, z: i });
+          return;
+        }
+        // Only a glass that was here last frame, showing as much of itself: what went on under
+        // one that was away, or under the part of it that was out of sight, nobody looked at.
+        const was = this.byKey.get(p.op.key);
+        const wb = was?.op.kind === 'glass' ? was.bounds : null;
+        p.kept = !!wb && wb.x0 === b.x0 && wb.y0 === b.y0 && wb.x1 === b.x1 && wb.y1 === b.y1;
       });
     }
     this.reported = [];
@@ -449,36 +466,44 @@ export class Compositor {
     if (!rects.length) {
       this.placed = placed;
       this.byKey = byKey;
-      this.stats = { rects: 0, area: 0, ops: placed.length };
+      this.stats = { rects: 0, area: 0, ops: placed.length, drawn: 0 };
       return 0;
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.viewW, this.viewH);
+    let drawn = 0;
     for (const R of rects) {
-      gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(R.x0, this.viewH - R.y1, R.x1 - R.x0, R.y1 - R.y0);
-      gl.disable(gl.BLEND);
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.interrupted();
+      // Whatever lies under something that hides all of this rectangle is left out.
+      const from = this.coverOf(placed, R);
+      if (from === 0) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(R.x0, this.viewH - R.y1, R.x1 - R.x0, R.y1 - R.y0);
+        gl.disable(gl.BLEND);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
       const taken = new Set<number>();
-      for (let i = 0; i < placed.length; i++) {
+      for (let i = from; i < placed.length; i++) {
         const p = placed[i];
         const S = this.scissorIn(p, R);
         if (!S) continue;
+        drawn++;
         if (p.op.kind === 'glass') {
           // The first glass of a group to come up takes the page for all of them.
           if (!taken.has(p.group!)) {
             taken.add(p.group!);
-            const list: { spec: ReturnType<Compositor['glassSpec']>; scissor: IRect }[] = [];
+            const list: { spec: ReturnType<Compositor['glassSpec']>; scissor: IRect; kept?: boolean }[] = [];
             for (let j = i; j < placed.length && j < p.group! + GROUP_SPAN; j++) {
               const q = placed[j];
               const Sq = q.op.kind === 'glass' && q.group === p.group ? this.scissorIn(q, R) : null;
-              if (Sq) list.push({ spec: this.glassSpec(q.op as Extract<Op, { kind: 'glass' }>), scissor: Sq });
+              if (Sq) list.push({ spec: this.glassSpec(q.op as Extract<Op, { kind: 'glass' }>), scissor: Sq, kept: q.kept });
             }
             this.glass.prepare(list, this.viewW, this.viewH);
           }
           this.glass.draw(this.glassSpec(p.op), this.viewW, this.viewH, S, true);
+          this.interrupted();
         } else {
           this.drawOp(p, S);
         }
@@ -489,8 +514,45 @@ export class Compositor {
     this.placed = placed;
     this.byKey = byKey;
     this.glass.prune(new Set(placed.filter((p) => p.op.kind === 'glass').map((p) => p.op.key)));
-    this.stats = { rects: rects.length, area: total, ops: placed.length };
+    this.stats = { rects: rects.length, area: total, ops: placed.length, drawn };
     return rects.length;
+  }
+
+  /**
+   * The topmost operation that hides everything under it throughout `R`, so that drawing `R` can
+   * begin with it: the desk's own surface, or a glass panel whose copy of the page still holds
+   * (it is laid on from that copy, whatever the framebuffer has under it). 0 when there is none.
+   */
+  private coverOf(placed: Placed[], R: IRect): number {
+    const s = this.dpr;
+    const within = (a: IRect, b: IRect) => a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1;
+    for (let i = placed.length - 1; i > 0; i--) {
+      const p = placed[i], op = p.op;
+      if (!p.bounds || !within(R, p.bounds) || (p.clip && !within(R, p.clip))) continue;
+      const r = op.rect;
+      if (op.kind === 'desk') {
+        if ((op.opacity ?? 1) < 1 || op.blur || op.radius) continue;
+        if (!within(R, { x0: Math.ceil(r.x * s), y0: Math.ceil(r.y * s), x1: Math.floor((r.x + r.w) * s), y1: Math.floor((r.y + r.h) * s) })) continue;
+      } else if (op.kind === 'glass') {
+        if (op.style !== 'regular' || op.with || (op.strength ?? 1) < 1 || !p.kept) continue;
+        // Inside the shape, clear of its rim and its corners: there the glass is opaque.
+        const hx = (r.w * s) / 2, hy = (r.h * s) / 2, cx = r.x * s + hx, cy = r.y * s + hy;
+        const rad = Math.min(op.radius * s, hx, hy), margin = 2 + 0.05 * rad;
+        const inside = (x: number, y: number) => {
+          const qx = Math.abs(x - cx) - hx + rad, qy = Math.abs(y - cy) - hy + rad;
+          return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rad <= -margin;
+        };
+        if (!inside(R.x0, R.y0) || !inside(R.x1, R.y0) || !inside(R.x0, R.y1) || !inside(R.x1, R.y1)) continue;
+        if (!this.glass.holds(this.glassSpec(op), R, this.viewW, this.viewH)) continue;
+      } else continue;
+      // A glass over it that takes its copy of the page along with one under it needs that page.
+      for (let j = i + 1; j < placed.length; j++) {
+        const q = placed[j];
+        if (q.op.kind === 'glass' && q.group! < i && !q.kept && q.bounds && overlaps(q.bounds, R)) return 0;
+      }
+      return i;
+    }
+    return 0;
   }
 
   /** Where `p` draws inside the rectangle `R` being redrawn, if anywhere. */
@@ -560,10 +622,22 @@ export class Compositor {
     }
   }
 
+  /** The scissor the context holds, while only the painter has drawn since it was set. */
+  private cut: IRect | null = null;
+
   private scissor(S: IRect) {
+    const c = this.cut;
+    if (c && c.x0 === S.x0 && c.y0 === S.y0 && c.x1 === S.x1 && c.y1 === S.y1) return;
     const gl = this.gl;
-    gl.enable(gl.SCISSOR_TEST);
+    if (!c) gl.enable(gl.SCISSOR_TEST);
     gl.scissor(S.x0, this.viewH - S.y1, S.x1 - S.x0, S.y1 - S.y0);
+    this.cut = { x0: S.x0, y0: S.y0, x1: S.x1, y1: S.y1 };
+  }
+
+  /** Something other than the painter has used the context: nothing it was left holding is taken for granted. */
+  private interrupted() {
+    this.cut = null;
+    this.painter.interrupted();
   }
 
   private drawOp(p: Placed, S: IRect) {
@@ -573,6 +647,7 @@ export class Compositor {
     switch (op.kind) {
       case 'desk': {
         const t = this.desk.texture(op.name, op.material, op.layout.w, op.layout.h, s);
+        this.interrupted();
         this.scissor(S);
         // The texture's first row is its bottom.
         this.painter.drawSprite(t.tex, r.x * s, r.y * s, r.w * s, r.h * s, { uv: [0, 1, 1, 0], radius: (op.radius ?? 0) * s, opacity: op.opacity, blur: op.blur ? op.blur * s : undefined });
@@ -600,10 +675,12 @@ export class Compositor {
         break;
       case 'glass':
         this.glass.draw(this.glassSpec(op), this.viewW, this.viewH, S);
+        this.interrupted();
         break;
       case 'custom':
         this.scissor(S);
         op.drawable.draw(S, this.viewW, this.viewH, s);
+        this.interrupted();
         break;
     }
   }
@@ -628,9 +705,7 @@ export class Compositor {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, s.tex);
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, this.viewW, this.viewH);
-    // A new picture behind the same texture: whatever draws it must count as changed.
-    this.texIDs.set(s.tex, this.nextTex++);
-    return { tex: s.tex, id: this.textureID(s.tex) };
+    return { tex: s.tex, id: this.retexture(s.tex) };
   }
 
   get emptyRect() {

@@ -1,7 +1,9 @@
 // Draws glass over what is already in the default framebuffer. Each glass keeps its own copy of
 // the page under it (and, for the regular glass, small blurred copies), refreshed only where the
 // frame redraws: the rest of the copy is still what lies under the glass, so a partial redraw never
-// reads the glass's own old picture back.
+// reads the glass's own old picture back. While nothing under a glass changes its copies stand as
+// they are: what is drawn over it (a panel's own contents) has it laid on again from them, without
+// reading the page or blurring it anew.
 import { drawFullscreen, FULLSCREEN_VS, Program, type GL } from './gl';
 import { GLASS_BLUR_FS, GLASS_CLEAR_FS, GLASS_DOWN_FS, GLASS_LENS_FS, GLASS_REGULAR_FS } from './shaders/glass';
 
@@ -125,8 +127,16 @@ interface Shot {
   qMaxY: number;
 }
 
+const contains = (a: IRect, b: IRect) => a.x0 <= b.x0 && a.y0 <= b.y0 && a.x1 >= b.x1 && a.y1 >= b.y1;
+
 class GlassCache {
   region: IRect | null = null;
+  /** The part of `region` where the copy is the page as it now lies under the glass. */
+  covered: IRect | null = null;
+  /** The blurred copies were made for a glass of this kind (see `blurs`). */
+  blurred = '';
+  qMaxX = 0;
+  qMaxY = 0;
   shot: Shot | null = null;
   sharp: Tex | null = null;
   quarter: Tex[] = []; // down, scratch, edge, panel, wide
@@ -142,15 +152,19 @@ class GlassCache {
       this.sharp?.dispose();
       // Some slack, so a glass that grows a little as it moves does not reallocate every frame.
       this.sharp = new Tex(this.gl, Math.ceil(w * 1.15) + 8, Math.ceil(h * 1.15) + 8, false);
+      this.covered = null;
     }
     if (regular) {
       const qw = Math.ceil(this.sharp.w / 4), qh = Math.ceil(this.sharp.h / 4);
       if (!this.quarter.length || this.quarter[0].w < qw || this.quarter[0].h < qh) {
         for (const t of this.quarter) t.dispose();
         this.quarter = Array.from({ length: 5 }, () => new Tex(this.gl, qw, qh, true));
+        this.covered = null;
       }
     }
     this.region = { ...r };
+    // Moved or resized, the copy is of somewhere else.
+    if (!same) this.covered = null;
     return !same;
   }
 
@@ -159,6 +173,7 @@ class GlassCache {
     for (const t of this.quarter) t.dispose();
     this.sharp = null;
     this.quarter = [];
+    this.covered = null;
   }
 }
 
@@ -238,16 +253,18 @@ export class GlassRenderer {
    * of the framebuffer first, so drawing into it is interrupted once for all of them rather than
    * once for each (on a tile-based GPU every interruption stores and reloads the whole screen).
    * `draw` with `prepared` then lays each glass on. Whatever is in the framebuffer inside a glass's
-   * scissor must be the page as it lies under that glass.
+   * scissor must be the page as it lies under that glass, unless the glass is marked `kept`:
+   * nothing under it has changed since its copy was taken, so wherever that copy still covers the
+   * scissor it is used as it is, and the framebuffer is not read at all.
    */
-  prepare(list: { spec: GlassSpec; scissor: IRect }[], viewW: number, viewH: number) {
+  prepare(list: { spec: GlassSpec; scissor: IRect; kept?: boolean }[], viewW: number, viewH: number) {
     const gl = this.gl;
     const shots: Shot[] = [];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
-    for (const { spec: s, scissor } of list) {
+    for (const { spec: s, scissor, kept } of list) {
       const cache = this.caches.get(s.key) ?? new GlassCache(gl);
       this.caches.set(s.key, cache);
       cache.shot = null;
@@ -257,17 +274,55 @@ export class GlassRenderer {
       const regular = s.style === 'regular';
       const frost = !regular && (s.blur ?? 0) > 0;
       cache.used = this.frame;
-      cache.fit(region, regular || frost);
+      const had = cache.covered;
+      const moved = cache.fit(region, regular || frost);
+      const blurred = this.blurKind(s, regular, frost);
+      if (kept && !moved && cache.covered && contains(cache.covered, out) && cache.blurred === blurred) {
+        cache.shot = { spec: s, cache, region, out, regular, frost, qMaxX: cache.qMaxX, qMaxY: cache.qMaxY };
+        continue;
+      }
       gl.bindTexture(gl.TEXTURE_2D, cache.sharp!.tex);
       gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, out.x0 - region.x0, region.y1 - out.y1, out.x0, viewH - out.y1, out.x1 - out.x0, out.y1 - out.y0);
+      // The page under it unchanged, what was copied before still holds beside what is copied now.
+      cache.covered = kept && !moved && had && cache.covered && contains(had, out) ? had : out;
+      cache.blurred = blurred;
       const shot: Shot = { spec: s, cache, region, out, regular, frost, qMaxX: 0, qMaxY: 0 };
       cache.shot = shot;
       shots.push(shot);
     }
-    gl.bindVertexArray(this.vao);
-    for (const shot of shots) this.blurs(shot.spec, shot);
+    if (shots.length) {
+      gl.bindVertexArray(this.vao);
+      for (const shot of shots) {
+        this.blurs(shot.spec, shot);
+        shot.cache.qMaxX = shot.qMaxX;
+        shot.cache.qMaxY = shot.qMaxY;
+      }
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, viewW, viewH);
+  }
+
+  /**
+   * True when `s`, drawn inside `scissor` with nothing changed under it, would be laid on from the
+   * copies it has: the page under it need not be in the framebuffer at all.
+   */
+  holds(s: GlassSpec, scissor: IRect, viewW: number, viewH: number) {
+    const cache = this.caches.get(s.key);
+    if (!cache?.covered || !cache.region || !cache.sharp) return false;
+    const region = intersect(this.region(s), { x0: 0, y0: 0, x1: viewW, y1: viewH });
+    const out = region && intersect(region, scissor);
+    if (!region || !out) return false;
+    const r = cache.region;
+    if (r.x0 !== region.x0 || r.y0 !== region.y0 || r.x1 !== region.x1 || r.y1 !== region.y1) return false;
+    const regular = s.style === 'regular';
+    return contains(cache.covered, out) && cache.blurred === this.blurKind(s, regular, !regular && (s.blur ?? 0) > 0);
+  }
+
+  /** Which blurred copies a glass looks through: they are made again when this changes. */
+  private blurKind(s: GlassSpec, regular: boolean, frost: boolean) {
+    if (frost) return `f${s.blur}`;
+    if (!regular) return '';
+    return Math.min(s.w, s.h) / this.density > 64 ? 'panel' : 'control';
   }
 
   /** The small blurred copies a regular (or frosted) glass looks through. */
