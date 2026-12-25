@@ -10,6 +10,7 @@ export default {
     description: 'Hanmo(翰墨)는 실물 같은 서예 책상입니다. 종이를 깔고, 먹을 갈고, 붓에 먹을 묻혀 쓰고, 붓을 씻으며 Apple Pencil로 붓글씨를 씁니다. 브라우저에서도 바로 쓸 수 있습니다.',
     ogDescription: '실물 같은 서예 책상. 종이를 깔고, 먹을 묻히고, 남은 먹을 훑어내고, 쓰고, 붓을 씻으며 Apple Pencil로 붓글씨를 씁니다.',
     ogImageAlt: 'Hanmo: 정야사, 묵죽, 복(福) 자, 매화 등 서화 작품',
+    builtWith: '<b>AirBuild</b>로 빌드',
     lede: '실물 같은 서예 책상. 종이를 깔고, 먹을 묻히고, 남은 먹을 훑어내고, 쓰고, 붓을 씻으며<br class="br"> Apple Pencil로 붓글씨를 씁니다.',
     write: '브라우저에서 쓰기',
     download: 'App Store에서 다운로드',

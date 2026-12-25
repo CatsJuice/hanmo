@@ -10,6 +10,7 @@ export default {
     description: 'Hanmo es un escritorio de caligrafía realista: extiende el papel, muele la tinta, carga el pincel, escribe y lávalo — caligrafía china con pincel usando el Apple Pencil. También puedes escribir directamente en el navegador.',
     ogDescription: 'Un escritorio de caligrafía realista. Extiende el papel, carga el pincel, escurre el exceso de tinta, escribe y lava — caligrafía con pincel usando el Apple Pencil.',
     ogImageAlt: 'Hanmo: caligrafías y pinturas a tinta, como Pensamiento en una noche tranquila, bambú, el carácter 福 y flores de ciruelo',
+    builtWith: 'Creado con <b>AirBuild</b>',
     lede: 'Un escritorio de caligrafía realista. Extiende el papel, carga el pincel, escurre el exceso de tinta, escribe y lava —<br class="br"> caligrafía china con pincel usando el Apple Pencil.',
     write: 'Escribir en el navegador',
     download: 'Descargar en el App Store',

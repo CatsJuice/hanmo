@@ -10,6 +10,7 @@ export default {
     description: '翰墨是一张拟真的书桌：铺纸、研墨、蘸墨、落笔、洗笔，用 Apple Pencil 写毛笔字。也可以直接在浏览器里写。',
     ogDescription: '一张拟真的书桌。铺纸、蘸墨、逼墨、落笔、洗笔，用 Apple Pencil 写毛笔字。',
     ogImageAlt: '翰墨：静夜思、墨竹、福字、梅花等书画作品',
+    builtWith: '使用 <b>AirBuild</b> 构建',
     lede: '一张拟真的书桌。铺纸、蘸墨、逼墨、落笔、洗笔，<br class="br">用 Apple Pencil 写毛笔字。',
     write: '在浏览器里写',
     download: '在 App Store 下载',

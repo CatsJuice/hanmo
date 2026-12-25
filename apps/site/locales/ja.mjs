@@ -10,6 +10,7 @@ export default {
     description: '翰墨は本物そっくりの書道机。紙を敷き、墨を磨り、筆に墨を含ませ、書いて、筆を洗う。Apple Pencil で毛筆の字が書けます。ブラウザでもそのまま書けます。',
     ogDescription: '本物そっくりの書道机。紙を敷き、墨を含ませ、余分な墨を落とし、書いて、筆を洗う。Apple Pencil で毛筆書道を。',
     ogImageAlt: '翰墨：静夜思、墨竹、福の字、梅などの書画作品',
+    builtWith: '<b>AirBuild</b> で構築',
     lede: '本物そっくりの書道机。紙を敷き、墨を含ませ、余分な墨を落とし、書いて、筆を洗う。<br class="br">Apple Pencil で毛筆の字を。',
     write: 'ブラウザで書く',
     download: 'App Storeでダウンロード',
