@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What brought the user to the paywall, said at the top of it.
 enum PaywallReason: String, Identifiable {
-    case general, works, export, cloud, decor
+    case general, works, export, cloud, decor, seal
     var id: String { rawValue }
 
     var line: LocalizedStringKey {
@@ -12,6 +12,7 @@ enum PaywallReason: String, Identifiable {
         case .export: "导出书写回放视频是 Pro 功能"
         case .cloud: "iCloud 同步是 Pro 功能"
         case .decor: "精致装饰素材是 Pro 功能"
+        case .seal: "刻自己的印章是 Pro 功能"
         }
     }
 }
@@ -27,6 +28,7 @@ struct PaywallView: View {
         ("square.stack.3d.up", "作品不限数量", "免费版最多 \(ProStore.freeWorks) 件，示例作品不占额度"),
         ("film", "导出书写回放", "把一笔一画的书写过程存成视频"),
         ("icloud", "iCloud 同步", "作品在你的各台设备之间保持一致"),
+        ("seal", "刻自己的印章", "打上名号或闲章，朱文白文、方印长印"),
     ]
 
     var body: some View {

@@ -4,7 +4,7 @@ import simd
 
 /// 印章: a seal that can be pressed on the sheet. Its face is a picture in the app's Seals
 /// folder, white where the stone is left standing and carries the paste.
-struct Seal: Identifiable, Equatable {
+struct Seal: Identifiable, Equatable, Codable {
     let id: String
     /// What is cut into it, as it reads.
     let text: String
@@ -12,6 +12,14 @@ struct Seal: Identifiable, Equatable {
     let white: Bool
     /// The long side of its face on the paper.
     var sizeCM: Double = 2.8
+    /// One the hand has had cut, kept on its shelf; the others come with the app.
+    var made = false
+
+    /// Where the picture of its face is.
+    var faceURL: URL? {
+        made ? SealShelf.folder.appendingPathComponent("\(id).png")
+             : Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "Seals")
+    }
 
     static let builtIn: [Seal] = [
         Seal(id: "hanmo", text: "翰墨之印", white: true),
@@ -40,7 +48,7 @@ final class SealFace {
     let soft: [UInt8]
 
     init?(_ seal: Seal) {
-        guard let url = Bundle.main.url(forResource: seal.id, withExtension: "png", subdirectory: "Seals"),
+        guard let url = seal.faceURL,
               let image = UIImage(contentsOfFile: url.path)?.cgImage,
               let bytes = Self.gray(image) else { return nil }
         self.seal = seal
@@ -89,7 +97,7 @@ final class SealFace {
     }
 
     /// Three passes of a box come close enough to a Gaussian.
-    private static func blurred(_ source: [UInt8], width w: Int, height h: Int, radius r: Int) -> [UInt8] {
+    static func blurred(_ source: [UInt8], width w: Int, height h: Int, radius r: Int) -> [UInt8] {
         var a = source.map { Float($0) }, b = a
         let n = Float(2 * r + 1)
         for _ in 0..<3 {
