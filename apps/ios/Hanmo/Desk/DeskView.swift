@@ -6,8 +6,12 @@ struct DeskView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var artwork: Artwork
+    /// The desk has faded in and is all there, and not yet on its way out.
+    var shown = true
     /// Where the canvas sits on screen, for the zoom out of and back into the gallery.
-    var onCanvasFrame: (CGRect) -> Void = { _ in }
+    /// Also the width over the height of the sheet now on the desk: the dock stands where that
+    /// leaves the sheet most room, so where the canvas is goes with the sheet's shape.
+    var onCanvasFrame: (CGRect, CGFloat) -> Void = { _, _ in }
     /// The work's ink is on the sheet: the desk is as it was left.
     var onLaid: () -> Void = {}
     let onClose: () -> Void
@@ -74,6 +78,8 @@ struct DeskView: View {
     /// Where the desk's own buttons along the top end: 10 down, 44 tall.
     private static let topButtonsBottom: CGFloat = 54
     private var columnTop: CGFloat { deskSize.width > deskSize.height ? 120 : 170 }
+
+    private var sheetAspect: CGFloat { CGFloat(artwork.widthCM / max(artwork.heightCM, 0.01)) }
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -181,6 +187,7 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
+        .onChanged(of: shown) { canvas.setDeskUp($0) }
         .onChanged(of: sealing) { on in
             if on { sealHand.takeUp() }
             canvas.setSeal(on ? sealHand : nil)
@@ -649,9 +656,9 @@ struct DeskView: View {
             .opacity(sheetHidden ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                 canvasFrame = $0
-                onCanvasFrame(restFrame)
+                onCanvasFrame(restFrame, sheetAspect)
             }
-            .onChanged(of: restFrame) { onCanvasFrame($0) }
+            .onChanged(of: restFrame) { onCanvasFrame($0, sheetAspect) }
             .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar.padding(.bottom, insets.bottom) } }
             .overlay(alignment: .bottom) {
                 if sealing, !canvas.placingCopybook {
@@ -1171,7 +1178,14 @@ struct DeskView: View {
     /// The work the desk opens with. Its ink is read off the main thread, so the sheet flying in
     /// from the gallery is not held up; until it is down, nothing on the desk is touched or saved.
     private func lay() async {
+        let active = NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification)
         let sheet = await store.loadSheet(for: artwork)
+        // Left for the background meanwhile: the system turns away what is sent to the GPU from
+        // there, and the sheet would be called laid with its paper or its ink missing. What was
+        // read is kept, and goes on the sheet when the app is back.
+        if UIApplication.shared.applicationState == .background {
+            for await _ in active { break }
+        }
         guard !Task.isCancelled else { return }
         open(sheet)
         laid = true

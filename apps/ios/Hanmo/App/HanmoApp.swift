@@ -78,9 +78,13 @@ struct RootView: View {
     var body: some View {
         ZStack {
             GalleryView(frames: frames) { present($0) }
+                // Not while a work is on its way to the desk or back: its desk takes no touches
+                // until its ink is down, and a touch would otherwise fall through to the gallery
+                // and, say, lay a new sheet that then could not be opened.
+                .allowsHitTesting(open == nil && hero == nil)
             if let work = open {
                 // The desk and its tools only fade; the sheet is what moves.
-                DeskView(artwork: work, onCanvasFrame: { canvasMoved($0) }, onLaid: { deskLaid() }) { dismiss(work.id) }
+                DeskView(artwork: work, shown: deskOpaque, onCanvasFrame: { canvasMoved($0, aspect: $1) }, onLaid: { deskLaid() }) { dismiss(work.id) }
                     .id(work.id)
                     // Nothing inside the desk takes part in the flight's animation.
                     .transaction { $0.animation = nil }
@@ -169,14 +173,16 @@ struct RootView: View {
     }
 
     /// The desk says where its canvas is.
-    private func canvasMoved(_ rect: CGRect) {
+    /// `aspect` is the width over the height of the sheet now on it, which is not always that
+    /// of the work as it was opened: the sheet may have been changed for another on the desk.
+    private func canvasMoved(_ rect: CGRect, aspect: CGFloat) {
         // While it is being laid out the desk speaks of a canvas with no size yet.
         guard rect.width > 1, rect.height > 1 else { return }
         frames.canvas = rect
         canvasScreen = screen
-        if let work = open, work.couplet == nil {
-            rests.note(rect, on: screen, aspect: CGFloat(work.widthCM / work.heightCM))
-        }
+        if open?.couplet == nil { rests.note(rect, on: screen, aspect: aspect) }
+        // Down and waiting to give way to the real sheet, which has moved: it moves with it.
+        if landed, let work = hero { stage.rest(at: sheetRect(work)) }
         // A flight that set out for somewhere else bends to where the sheet really lies: once,
         // when the desk has said all it has to say in this pass of its layout, not after each
         // word of it, which would shake the sheet about.
@@ -193,7 +199,7 @@ struct RootView: View {
         laid = true
         if fadingIn {
             fadingIn = false
-            withAnimation(.easeOut(duration: 0.25)) { deskShown = true }
+            withAnimation(.easeOut(duration: 0.25), lasting: 0.25) { deskShown = true } completion: { deskOpaque = true }
             return
         }
         // The desk fades in now, with its ink down and the main thread free again: begun any
@@ -218,6 +224,7 @@ struct RootView: View {
 
     private func dismiss(_ id: UUID) {
         guard hero == nil else { return }
+        deskOpaque = false
         // The work as saved on the way out: its picture and proportions may have changed.
         guard let work = store.works.first(where: { $0.id == id }), work.couplet == nil else {
             withAnimation(.easeOut(duration: 0.22)) { deskShown = false } completion: {
@@ -289,8 +296,11 @@ struct DeskRests {
 @MainActor
 final class HeroStage {
     fileprivate let view = UIImageView()
-    /// Counts the flights, so that one turned in the air does not land twice.
+    /// Counts the legs of the flights, so that one turned in the air lands once, at its end.
     private var flight = 0
+    /// Where the sheet is heading, or lies.
+    private var aim = CGRect.zero
+    private var landing: (() -> Void)?
     private(set) var flying = false
     private var plan: (corner: CGFloat, duration: Double, bounce: Double)?
 
@@ -310,46 +320,60 @@ final class HeroStage {
         view.layer.removeAllAnimations()
         view.image = image
         view.backgroundColor = image == nil ? tint : .clear
-        view.frame = place(rect)
+        aim = place(rect)
+        view.frame = aim
         view.layer.cornerRadius = corner
         view.alpha = 1
         view.isHidden = false
     }
 
     func fly(to rect: CGRect, corner: CGFloat, duration: Double, bounce: Double, landed: @escaping () -> Void) {
-        flight += 1
-        let mine = flight
-        flying = true
         plan = (corner, duration, bounce)
-        UIView.animate(springDuration: duration, bounce: bounce, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.view.frame = self.place(rect)
-            self.view.layer.cornerRadius = corner
-        }
+        landing = landed
+        flying = true
+        head(for: place(rect))
         // Sent now, not when the main thread next comes to rest: that may be after the desk is laid.
         CATransaction.flush()
-        // By the clock rather than the animation's own word, which a turn in the air would cut short.
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
-            guard let self, self.flight == mine else { return }
-            self.flying = false
-            landed()
-        }
     }
 
-    /// Somewhere else to come down, the flight already on its way: it bends towards it.
+    /// Somewhere else to come down, the flight already on its way: it bends towards it, and
+    /// lands when this last leg of it is over, not when the first would have been.
     func turn(to rect: CGRect) {
         let frame = place(rect)
-        guard flying, let plan, abs(view.frame.minX - frame.minX) > 0.5 || abs(view.frame.width - frame.width) > 0.5
-            || abs(view.frame.minY - frame.minY) > 0.5 || abs(view.frame.height - frame.height) > 0.5 else { return }
+        guard flying, Self.apart(frame, aim) else { return }
+        head(for: frame)
+    }
+
+    /// Sets off for `frame` from wherever the sheet now is. Each leg has its number, and only
+    /// the last one's end is the landing.
+    private func head(for frame: CGRect) {
+        guard let plan else { return }
+        flight += 1
+        let mine = flight
+        aim = frame
         UIView.animate(springDuration: plan.duration, bounce: plan.bounce, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.view.frame = frame
+            self.view.layer.cornerRadius = plan.corner
+        }
+        // By the clock rather than the animation's own word, which a turn in the air cuts short.
+        DispatchQueue.main.asyncAfter(deadline: .now() + plan.duration) { [weak self] in
+            guard let self, self.flight == mine else { return }
+            self.flying = false
+            let landed = self.landing
+            self.landing = nil
+            landed?()
         }
     }
 
-    /// Down, and exactly here.
+    private static func apart(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) > 0.5 || abs(a.minY - b.minY) > 0.5 || abs(a.width - b.width) > 0.5 || abs(a.height - b.height) > 0.5
+    }
+
+    /// Down, and exactly here, whatever it was last heading for.
     func rest(at rect: CGRect) {
         let frame = place(rect)
-        guard abs(view.frame.minX - frame.minX) > 0.5 || abs(view.frame.minY - frame.minY) > 0.5
-            || abs(view.frame.width - frame.width) > 0.5 || abs(view.frame.height - frame.height) > 0.5 else { return }
+        guard !flying, Self.apart(frame, aim) else { return }
+        aim = frame
         view.layer.removeAllAnimations()
         view.frame = frame
     }
