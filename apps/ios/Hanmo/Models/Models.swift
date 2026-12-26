@@ -431,6 +431,10 @@ struct Artwork: Identifiable, Codable, Hashable {
     var changedAt: Date? = Date()
     /// Changes whenever the ink is saved, so syncing knows whether the heavy files differ.
     var inkRev: String?
+    /// Changes whenever `thumb.jpg` is saved (including snow or metadata-only thumbnail updates).
+    var thumbRev: String?
+    /// SHA-256 hex digests of companion files belonging to this metadata revision.
+    var fileHashes: [String: String]?
     /// How the ink was written is on disk and can be played back from a blank sheet.
     var replayable: Bool?
     /// 字帖: where the picture to write over lies, if the work has one.

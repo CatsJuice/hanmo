@@ -105,11 +105,15 @@ enum SampleBaker {
         work.changedAt = stamp
         work.inkRev = "sample-" + script.slug
         work.replayable = recording.isReplayable
+        let thumbData = thumb?.jpegData(compressionQuality: 0.85)
+        var bakedHashes: [String: String] = ["strokes.bin": sha256Hex(packedRecording)]
+        if let thumbData { bakedHashes["thumb.jpg"] = sha256Hex(thumbData) }
+        work.fileHashes = bakedHashes
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(work).write(to: dir.appendingPathComponent("meta.json"))
         try packedRecording.write(to: dir.appendingPathComponent("strokes.bin"))
-        try thumb?.jpegData(compressionQuality: 0.85)?.write(to: dir.appendingPathComponent("thumb.jpg"))
+        try thumbData?.write(to: dir.appendingPathComponent("thumb.jpg"))
         // A large picture for judging the result; not part of the library.
         let previews = out.appendingPathComponent("_previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
