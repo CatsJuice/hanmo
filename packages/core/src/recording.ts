@@ -456,7 +456,8 @@ export class InkPlayer {
           while (this.used < count && stroke.samples[this.used * STROKE_STRIDE] <= local) {
             const next = this.sample(stroke, this.used, start);
             // If the hand rested still before this sample, let it seep at its resting spot first.
-            if (next.time - this.strokeClock > 0.025) tickTo(next.time);
+            // Only up to a frame short of it, so the sample itself still moves over a real time step.
+            if (next.time - this.strokeClock > 0.025) tickTo(next.time - 1 / 120);
             engine.move(next);
             tickTo(next.time);
             this.used++;

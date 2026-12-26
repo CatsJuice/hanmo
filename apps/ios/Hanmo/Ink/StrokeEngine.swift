@@ -311,8 +311,10 @@ final class StrokeEngine {
         }
         let absorb = Float(paper.absorbency)
         let still = max(0, 1 - speed / (pxPerCM * 6))
+        // A hand still moving sets the speed itself; only one coming to rest lets it fall away.
+        guard still > 0.01 else { return }
         speed *= pow(0.8, step * 60)
-        guard brush.load > 0.04, still > 0.01 else { return }
+        guard brush.load > 0.04 else { return }
         // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
         let rate = step * still * brush.load * min(1, max(0, Float(now - startTime) / 0.15))
         // Gold paste stays where it is put.

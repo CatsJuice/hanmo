@@ -443,7 +443,9 @@ final class InkPlayer {
                 }
                 while used < stroke.count, stroke.time(used) <= local {
                     let next = stroke.sample(used, startingAt: start, scale: scale)
-                    if next.time - strokeClock > 0.025 { tickTo(next.time) }
+                    // If the hand rested before this sample, let it seep where it stood first, but only
+                    // up to a frame short of it, so the sample itself still moves over a real time step.
+                    if next.time - strokeClock > 0.025 { tickTo(next.time - 1.0 / 120.0) }
                     engine.move(next)
                     tickTo(next.time)
                     used += 1

@@ -31,7 +31,7 @@ enum InkRebuild {
         var frames = 0
         func step(_ dt: Double) {
             if !player.isFinished || player.clock < player.duration {
-                _ = player.advance(dt: dt, engine: engine, renderer: renderer)
+                _ = player.advance(dt: dt, engine: engine, renderer: renderer, now: clock)
             }
             guard let cb = renderer.queue.makeCommandBuffer() else { return }
             let pending = engine.takeStamps()

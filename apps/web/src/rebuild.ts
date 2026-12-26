@@ -60,7 +60,7 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
 
     let clock = 0;
     const step = (dt: number) => {
-      if (player.clock < player.duration) player.advance(dt, engine, renderer);
+      if (player.clock < player.duration) player.advance(dt, engine, renderer, clock);
       const pending = engine.takeStamps();
       renderer.applyStamps(pending.contact, pending.seep, pending.min, pending.max, clock);
       renderer.simulate(dt, clock);

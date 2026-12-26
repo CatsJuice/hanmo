@@ -929,7 +929,7 @@ export class PaperScene implements Drawable {
     if (player) {
       if (!this.playbackPaused && player.clock < player.duration) {
         // The player ticks the engine itself, on its own clock.
-        const res = player.advance(dt * this.playbackSpeed, this.engine, r);
+        const res = player.advance(dt * this.playbackSpeed, this.engine, r, t);
         this.rubbedBoxes.push(...res.rubbed);
         if (res.cleared) this.needsFull = true;
         this.lastActivity = t;

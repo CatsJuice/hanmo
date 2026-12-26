@@ -86,6 +86,25 @@ describe('StrokeEngine', () => {
   });
 });
 
+describe('StrokeEngine speed while the hand keeps moving', () => {
+  it('is not worn down by the frame tick, so a fast stroke is as dry with it as without', () => {
+    const dryness = (ticking: boolean) => {
+      const brush = new BrushState();
+      brush.load = 0.3;
+      brush.stabilizer = 0;
+      const engine = new StrokeEngine(brush);
+      engine.begin(sample(50, 100, 0, 0.6));
+      for (let i = 1; i <= 40; i++) {
+        engine.move(sample(50 + i * 12, 100, i / 120, 0.6));
+        if (ticking) engine.tick(1 / 120, i / 120);
+      }
+      const { contact } = engine.takeStamps();
+      return contact.data[(contact.count - 1) * STAMP_FLOATS + 6];
+    };
+    expect(dryness(true)).toBeCloseTo(dryness(false), 3);
+  });
+});
+
 describe('StrokeEngine without a force sensor', () => {
   const touch = (x: number, time: number): BrushSample => ({ position: [x, 100], force: 0, altitude: Math.PI / 2, azimuth: [0, 0], time, isPencil: false });
   const start = () => {
