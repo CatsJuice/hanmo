@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 @main
@@ -54,6 +55,8 @@ struct RootView: View {
     @State private var deskShown = false
     @State private var heroImage: UIImage?
     @State private var heroOpacity = 1.0
+
+    @Environment(\.requestReview) private var requestReview
 
     var body: some View {
         ZStack {
@@ -167,7 +170,10 @@ struct RootView: View {
         guard hero == nil else { return }
         // The work as saved on the way out: its picture and proportions may have changed.
         guard let work = store.works.first(where: { $0.id == id }), work.couplet == nil else {
-            withAnimation(.easeOut(duration: 0.22)) { deskShown = false } completion: { open = nil }
+            withAnimation(.easeOut(duration: 0.22)) { deskShown = false } completion: {
+                open = nil
+                askForReview()
+            }
             return
         }
         expanded = true
@@ -183,7 +189,17 @@ struct RootView: View {
                 open = nil
                 hero = nil
                 frames.flying = nil
+                askForReview()
             }
+        }
+    }
+
+    /// Back at the gallery with a sheet put away: the pause in which a rating may be asked for.
+    private func askForReview() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            // Still at the gallery, with nothing on its way to the desk.
+            guard open == nil, hero == nil, ReviewPrompt.claim() else { return }
+            requestReview()
         }
     }
 }

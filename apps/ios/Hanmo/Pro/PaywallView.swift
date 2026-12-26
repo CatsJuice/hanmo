@@ -159,7 +159,11 @@ struct PaywallView: View {
         .padding(.top, 18)
         .padding(.bottom, 22)
         .task { await pro.loadProduct() }
-        .onAppear { pro.problem = nil }
+        .onAppear {
+            pro.problem = nil
+            // Whatever comes of it, this is not the visit to ask for a rating in.
+            ReviewPrompt.trouble()
+        }
         // Bought: nothing left to ask.
         .onChanged(of: pro.isPro) { if $0 { dismiss() } }
     }

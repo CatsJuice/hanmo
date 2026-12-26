@@ -8,6 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: ArtworkStore
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var paywall: PaywallReason?
 
@@ -62,6 +63,21 @@ struct SettingsView: View {
                 }
                 .padding(.top, 28)
                 SettingsFootnote(text: Text(cloudFooter))
+
+                SettingsCard {
+                    // To the store's page: the system's own question cannot be had on demand.
+                    Button {
+                        openURL(ReviewPrompt.writeURL)
+                    } label: {
+                        SettingsRow(symbol: "star.fill", title: "给翰墨评分") {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(SettingsRowButtonStyle())
+                }
+                .padding(.top, 28)
 
                 VStack(spacing: 14) {
                     MadeWithAirBuild()
