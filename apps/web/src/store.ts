@@ -49,6 +49,11 @@ export class ArtworkStore {
   /** Changes whenever anything in the store does, for useSyncExternalStore. */
   getVersion = () => this.version;
 
+  /** True when persistent browser/container storage is unavailable and works live only in memory. */
+  get ephemeral() {
+    return !!host.db.ephemeral;
+  }
+
   private emit() {
     this.version++;
     for (const l of this.listeners) l();
@@ -74,7 +79,7 @@ export class ArtworkStore {
     for (const w of this.works) {
       if (w.folderID && !known.has(w.folderID)) {
         w.folderID = null;
-        void this.put('works', w);
+        void this.put('works', w).catch(() => {});
       }
     }
     // Laid out at once from their sizes; the pictures follow.
@@ -193,24 +198,29 @@ export class ArtworkStore {
     host.kv.set('hanmo.samplesAdded', '1');
   }
 
-  private deferredEmbedSamples: { meta: Artwork; slug: string }[] = [];
+  private deferredEmbedSamples: { meta: Artwork; slug: string; thumb?: Blob }[] = [];
 
   private async addSamples(samples: { meta: Artwork; slug: string }[]) {
     if (EMBED) {
       // In embedded mode on the landing page, fetch only lightweight thumbnails upfront;
       // defer multi-MB `strokes.bin` downloads and IndexedDB writes until the visitor engages.
-      const engagedList: { meta: Artwork; slug: string }[] = [];
+      // Separate thumbnail readiness (`incoming` cleared so `hanmo:ready` fires and the page enables
+      // pointer events) from edit readiness (`preparing` set so a card cannot open blank before rebuild).
+      const engagedList: { meta: Artwork; slug: string; thumb: Blob }[] = [];
       await Promise.all(
         samples.map(async ({ meta, slug }) => {
           try {
             const thumb = await host.asset.blob(`samples/${slug}/thumb.jpg`);
+            if (!this.works.some((w) => w.id === meta.id)) return;
             const old = this.thumbnails.get(meta.id);
             if (old) URL.revokeObjectURL(old);
             this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
-            engagedList.push({ meta, slug });
+            if (meta.replayable !== false) this.preparing.set(meta.id, 0);
+            engagedList.push({ meta, slug, thumb });
           } catch (e) {
             console.warn('Sample thumbnail not loaded', meta.title, e);
             this.works = this.works.filter((w) => w.id !== meta.id);
+          } finally {
             this.incoming.delete(meta.id);
           }
           this.emit();
@@ -222,11 +232,14 @@ export class ArtworkStore {
     await this.commitSamples(samples);
   }
 
-  private async commitSamples(samples: { meta: Artwork; slug: string }[]) {
+  private async commitSamples(samples: { meta: Artwork; slug: string; thumb?: Blob }[]) {
     await Promise.all(
-      samples.map(async ({ meta, slug }) => {
+      samples.map(async ({ meta, slug, thumb: cachedThumb }) => {
         try {
-          const [strokes, thumb] = await Promise.all([host.asset.blob(`samples/${slug}/strokes.bin`), host.asset.blob(`samples/${slug}/thumb.jpg`)]);
+          const [strokes, thumb] = await Promise.all([
+            host.asset.blob(`samples/${slug}/strokes.bin`),
+            cachedThumb ? Promise.resolve(cachedThumb) : host.asset.blob(`samples/${slug}/thumb.jpg`),
+          ]);
           if (!this.works.some((w) => w.id === meta.id)) return;
           if (host.db.saveWork) {
             await host.db.saveWork(meta, [[`${meta.id}/strokes`, strokes], [`${meta.id}/thumb`, thumb]], []);
@@ -235,16 +248,19 @@ export class ArtworkStore {
             await this.putBlob(`${meta.id}/thumb`, thumb);
             await this.put('works', meta);
           }
-          const old = this.thumbnails.get(meta.id);
-          if (old) URL.revokeObjectURL(old);
-          this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
+          if (!cachedThumb) {
+            const old = this.thumbnails.get(meta.id);
+            if (old) URL.revokeObjectURL(old);
+            this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
+          }
           this.noteOffered([slug]);
           // Mark as `preparing` BEFORE clearing `incoming` so there is zero gap where a card opens blank.
-          if (meta.replayable !== false) this.preparing.set(meta.id, 0);
+          if (meta.replayable !== false && !this.preparing.has(meta.id)) this.preparing.set(meta.id, 0);
         } catch (e) {
           // Not noted: it is tried again next time.
           console.warn('Sample work not added', meta.title, e);
           this.works = this.works.filter((w) => w.id !== meta.id);
+          this.preparing.delete(meta.id);
         }
         this.incoming.delete(meta.id);
         this.emit();
@@ -337,6 +353,18 @@ export class ArtworkStore {
     return host.db.getBlob(key);
   }
 
+  /** Initiates a consistent snapshot of `keys` synchronously so a concurrent `delete` cannot wipe
+   *  the source blobs while an earlier async step (such as `blobFromURL`) is still awaiting. */
+  private snapshotBlobs(keys: string[]): Promise<Map<string, Blob>> {
+    if (host.db.getBlobs) return host.db.getBlobs(keys);
+    const reqs = keys.map((k) => this.getBlob(k).then((b) => [k, b] as const));
+    return Promise.all(reqs).then((entries) => {
+      const out = new Map<string, Blob>();
+      for (const [k, b] of entries) if (b) out.set(k, b);
+      return out;
+    });
+  }
+
   // MARK: Folders
 
   worksIn(folder: string | null) {
@@ -346,7 +374,7 @@ export class ArtworkStore {
   createFolder(name: string): WorkFolder {
     const folder = { id: crypto.randomUUID(), name, createdAt: Date.now() };
     this.folders.push(folder);
-    void this.put('folders', folder);
+    void this.put('folders', folder).catch(() => {});
     this.emit();
     return folder;
   }
@@ -355,7 +383,7 @@ export class ArtworkStore {
     const f = this.folders.find((x) => x.id === id);
     if (!f) return;
     f.name = name;
-    void this.put('folders', f);
+    void this.put('folders', f).catch(() => {});
     this.emit();
   }
 
@@ -363,7 +391,7 @@ export class ArtworkStore {
   deleteFolder(id: string) {
     this.move(new Set(this.worksIn(id).map((w) => w.id)), null);
     this.folders = this.folders.filter((f) => f.id !== id);
-    void host.db.remove('folders', id);
+    void host.db.remove('folders', id).catch(() => {});
     this.emit();
   }
 
@@ -371,7 +399,7 @@ export class ArtworkStore {
     for (const w of this.works) {
       if (ids.has(w.id) && w.folderID !== folder) {
         w.folderID = folder;
-        void this.put('works', w);
+        void this.put('works', w).catch(() => {});
       }
     }
     this.emit();
@@ -382,7 +410,7 @@ export class ArtworkStore {
   create(title: string, paperID: string, size: PaperSize, guide: GuideConfig, folderID: string | null = null): Artwork {
     const work = { ...newArtwork(title, paperID, size, guide), folderID };
     this.works.unshift(work);
-    void this.put('works', work);
+    void this.put('works', work).catch(() => {});
     this.emit();
     return work;
   }
@@ -395,6 +423,19 @@ export class ArtworkStore {
     const snowed = !!copy.snow;
     delete copy.snow;
     const inflight = this.pendingInk.get(work.id);
+    const inflightSnap = inflight
+      ? {
+          ink: inflight.ink.slice(),
+          fine: inflight.fine ? inflight.fine.slice(0) : null,
+          recording: structuredClone(inflight.recording),
+        }
+      : null;
+    // Capture source blobs synchronously BEFORE the first `await` (`blobFromURL`) so deleting the
+    // original immediately after `duplicate(work)` cannot strip the copy of its ink or recording.
+    const sourceKeys = inflightSnap ? [`${work.id}/thumb`, `${work.id}/copybook`] : BLOBS.map((k) => `${work.id}/${k}`);
+    const sourceSnapshot = this.snapshotBlobs(sourceKeys);
+    const thumbUrl = this.thumbnails.get(work.id);
+
     this.incoming.add(copy.id);
     const i = this.works.findIndex((w) => w.id === copy.id);
     if (i >= 0) this.works[i] = structuredClone(copy);
@@ -404,55 +445,88 @@ export class ArtworkStore {
 
     // Copy all blobs before exposing the duplicate as ready so opening it immediately never sees blank ink.
     void (async () => {
+      let succeeded = false;
+      let needsRebuild = false;
       try {
+        const [snap, urlThumb] = await Promise.all([
+          sourceSnapshot,
+          thumbUrl ? host.blobFromURL(thumbUrl) : Promise.resolve(null),
+        ]);
+        if (!this.works.some((w) => w.id === copy.id)) return;
+
         const puts: [string, Blob][] = [];
-        const thumbUrl = this.thumbnails.get(work.id);
-        if (thumbUrl) {
-          const blob = await host.blobFromURL(thumbUrl);
-          if (blob && this.works.some((w) => w.id === copy.id)) {
-            this.thumbnails.set(copy.id, URL.createObjectURL(blob));
-            puts.push([`${copy.id}/thumb`, blob]);
-            this.emit();
-          }
+        const thumbBlob = urlThumb ?? snap.get(`${work.id}/thumb`) ?? null;
+        if (thumbBlob) {
+          this.thumbnails.set(copy.id, URL.createObjectURL(thumbBlob));
+          puts.push([`${copy.id}/thumb`, thumbBlob]);
+          this.emit();
         }
-        if (inflight) {
-          puts.push([`${copy.id}/ink`, await compress(inflight.ink)]);
-          if (inflight.fine) puts.push([`${copy.id}/fine`, await compress(inflight.fine)]);
-          if (inflight.recording) puts.push([`${copy.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(inflight.recording)))]);
-          const cb = await this.getBlob(`${work.id}/copybook`);
+        if (inflightSnap) {
+          puts.push([`${copy.id}/ink`, await compress(inflightSnap.ink)]);
+          if (inflightSnap.fine) puts.push([`${copy.id}/fine`, await compress(inflightSnap.fine)]);
+          if (inflightSnap.recording) {
+            puts.push([`${copy.id}/strokes`, await compress(new TextEncoder().encode(encodeRecording(inflightSnap.recording)))]);
+          }
+          const cb = snap.get(`${work.id}/copybook`);
           if (cb) puts.push([`${copy.id}/copybook`, cb]);
         } else {
           for (const k of BLOBS) {
-            if (k === 'thumb' && puts.some(([pk]) => pk === `${copy.id}/thumb`)) continue;
-            const blob = await this.getBlob(`${work.id}/${k}`);
+            if (k === 'thumb' && thumbBlob) continue;
+            const blob = snap.get(`${work.id}/${k}`);
             if (blob) puts.push([`${copy.id}/${k}`, blob]);
           }
         }
+
+        const hasInk = puts.some(([k]) => k === `${copy.id}/ink`);
+        const hasStrokes = puts.some(([k]) => k === `${copy.id}/strokes`);
+        const expectsPayload = (copy.inkWidth > 0 && copy.inkHeight > 0) || !!copy.replayable;
+        if (expectsPayload && !hasInk && !hasStrokes) {
+          throw new Error('Source work ink and recording are missing');
+        }
         if (!this.works.some((w) => w.id === copy.id)) return;
+
         const latest = this.works.find((w) => w.id === copy.id) ?? copy;
+        if (latest.replayable && !hasStrokes) latest.replayable = false;
+        if (latest.copybook && !puts.some(([k]) => k === `${copy.id}/copybook`)) delete latest.copybook;
+        if (!hasInk && hasStrokes) {
+          needsRebuild = true;
+          this.preparing.set(copy.id, 0);
+        }
+
         if (host.db.saveWork) {
           await host.db.saveWork(latest, puts, []);
         } else {
           for (const [k, b] of puts) await this.putBlob(k, b);
           await this.put('works', latest);
         }
-        if (snowed && this.works.some((w) => w.id === copy.id)) await this.redrawThumbnail(latest);
+        succeeded = true;
+        if (snowed && hasInk && this.works.some((w) => w.id === copy.id)) await this.redrawThumbnail(latest);
+      } catch (e) {
+        console.warn('Could not duplicate work', work.title, e);
+        if (this.works.some((w) => w.id === copy.id)) {
+          this.delete(new Set([copy.id]));
+        }
       } finally {
-        this.incoming.delete(copy.id);
-        this.emit();
+        if (succeeded) {
+          this.incoming.delete(copy.id);
+          this.emit();
+          if (needsRebuild) void this.prepareInk();
+        }
       }
     })();
     return copy;
   }
 
-  update(work: Artwork) {
+  update(work: Artwork): Promise<void> {
     const copy = structuredClone(work);
     const i = this.works.findIndex((w) => w.id === work.id);
     if (i >= 0) this.works[i] = copy;
     else this.works.unshift(copy);
     this.sortWorks();
-    void this.put('works', copy);
+    const done = this.put('works', copy).then(() => {});
+    done.catch(() => {});
     this.emit();
+    return done;
   }
 
   delete(ids: Set<string>) {
@@ -503,7 +577,7 @@ export class ArtworkStore {
       return null;
     }
     const fresh: Artwork = { ...structuredClone(found.meta), folderID: work.folderID };
-    this.update(fresh);
+    await this.update(fresh);
     this.preparing.set(work.id, 0);
     this.emit();
     try {

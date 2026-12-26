@@ -24,15 +24,19 @@ export interface Host {
 
   /** Works, folders, and each work's files. */
   db: {
+    /** True when persistent storage failed or is unavailable and works live only in memory for this session. */
+    readonly ephemeral?: boolean;
     open(): Promise<void>;
     all<T>(store: DocStore): Promise<T[]>;
     put(store: DocStore, value: { id: string }): Promise<unknown>;
     remove(store: DocStore, id: string): Promise<unknown>;
     /** Takes works off the record together with their files (`keys`). */
-    removeWorks(ids: string[], keys: string[]): void;
+    removeWorks(ids: string[], keys: string[]): void | Promise<void>;
     /** Atomically writes a work record alongside its updated/deleted blobs when supported. */
     saveWork?(work: { id: string }, puts: [string, Blob][], deletes: string[]): Promise<void>;
     getBlob(key: string): Promise<Blob | undefined>;
+    /** Reads a consistent snapshot of multiple blobs in one transaction/turn when supported. */
+    getBlobs?(keys: string[]): Promise<Map<string, Blob>>;
     hasBlob(key: string): Promise<boolean>;
     putBlob(key: string, blob: Blob): Promise<unknown>;
     deleteBlob(key: string): Promise<unknown>;

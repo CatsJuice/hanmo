@@ -12,8 +12,8 @@ function request<T>(r: IDBRequest<T>): Promise<T> {
   });
 }
 
-function openDB(): Promise<IDBDatabase> {
-  if (typeof indexedDB === 'undefined') return Promise.reject(new Error('IndexedDB unavailable'));
+async function openDB(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined' || !indexedDB) throw new Error('IndexedDB unavailable');
   const r = indexedDB.open(DB_NAME, DB_VERSION);
   r.onupgradeneeded = () => {
     const d = r.result;
@@ -21,30 +21,125 @@ function openDB(): Promise<IDBDatabase> {
     if (!d.objectStoreNames.contains('folders')) d.createObjectStore('folders', { keyPath: 'id' });
     if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs');
   };
-  return request(r).then((d) => {
-    d.onclose = () => {
-      if (db === d) db = null;
-    };
-    d.onversionchange = () => {
-      d.close();
-      if (db === d) db = null;
-    };
-    return d;
-  });
+  const d = await request(r);
+  d.onclose = () => {
+    if (db === d) db = null;
+  };
+  d.onversionchange = () => {
+    d.close();
+    if (db === d) db = null;
+  };
+  return d;
 }
 
 let db: IDBDatabase | null = null;
 let openingDB: Promise<IDBDatabase | null> | null = null;
 let useMemoryDB = false;
+let warnedEphemeral = false;
 const memDocs: Record<DocStore, Map<string, { id: string }>> = { works: new Map(), folders: new Map() };
 const memBlobs = new Map<string, Blob>();
 const memKV = new Map<string, string>();
+/** Keys tied to the persisted work library: must live in memory whenever works live in memory. */
+const LIBRARY_SCOPED_KV = new Set(['hanmo.samplesOffered', 'hanmo.samplesAdded', 'hanmo.galleryHint']);
+
+function showEphemeralNotice() {
+  if (warnedEphemeral) return;
+  warnedEphemeral = true;
+  if (typeof document === 'undefined') return;
+  document.documentElement?.setAttribute('data-ephemeral-storage', 'true');
+  if (typeof dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    dispatchEvent(new CustomEvent('hanmo:ephemeral-storage'));
+  }
+  const mount = () => {
+    if (!document.body || document.getElementById('hanmo-ephemeral-banner')) return;
+    const bar = document.createElement('div');
+    bar.id = 'hanmo-ephemeral-banner';
+    bar.setAttribute('role', 'status');
+    bar.setAttribute('aria-live', 'polite');
+    bar.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'bottom:16px',
+      'transform:translateX(-50%)',
+      'z-index:2147483646',
+      'max-width:min(92vw,560px)',
+      'padding:10px 14px',
+      'border-radius:14px',
+      'background:rgba(28,24,21,0.9)',
+      'backdrop-filter:blur(14px)',
+      '-webkit-backdrop-filter:blur(14px)',
+      'color:rgba(255,250,242,0.95)',
+      'box-shadow:0 8px 28px rgba(0,0,0,0.28),0 0 0 1px rgba(255,255,255,0.12)',
+      'font:500 13px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Songti SC",sans-serif',
+      'display:flex',
+      'align-items:center',
+      'gap:10px',
+      'pointer-events:auto',
+    ].join(';');
+
+    const msg = document.createElement('span');
+    msg.textContent = '当前浏览器存储不可用（如无痕或受限环境），刷新或关闭页面后作品会丢失；写完请点「分享」导出图片保存。';
+    msg.style.cssText = 'flex:1;min-width:0;';
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.textContent = '导出图片';
+    exportBtn.style.cssText = [
+      'flex:none',
+      'border:0',
+      'border-radius:999px',
+      'padding:5px 11px',
+      'background:rgba(255,255,255,0.18)',
+      'color:#fff',
+      'font:600 12px/1.2 inherit',
+      'cursor:pointer',
+    ].join(';');
+    exportBtn.onclick = () => {
+      if (typeof dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        dispatchEvent(new CustomEvent('hanmo:open-share'));
+      }
+    };
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭提示');
+    closeBtn.textContent = '知道了';
+    closeBtn.style.cssText = [
+      'flex:none',
+      'border:0',
+      'border-radius:999px',
+      'padding:5px 10px',
+      'background:transparent',
+      'color:rgba(255,250,242,0.72)',
+      'font:500 12px/1.2 inherit',
+      'cursor:pointer',
+    ].join(';');
+    closeBtn.onclick = () => bar.remove();
+
+    bar.appendChild(msg);
+    bar.appendChild(exportBtn);
+    bar.appendChild(closeBtn);
+    document.body.appendChild(bar);
+  };
+
+  const isEmbed = typeof location !== 'undefined' && new URLSearchParams(location.search).has('embed') && typeof window !== 'undefined' && window.parent !== window;
+  const scheduleMount = () => {
+    if (document.body) mount();
+    else document.addEventListener('DOMContentLoaded', mount, { once: true });
+  };
+  if (isEmbed) {
+    document.addEventListener('pointerdown', scheduleMount, { once: true, capture: true });
+  } else {
+    scheduleMount();
+  }
+}
 
 async function ensureDB(): Promise<IDBDatabase | null> {
   if (useMemoryDB) return null;
   if (db) return db;
   if (!openingDB) {
-    openingDB = openDB()
+    openingDB = Promise.resolve()
+      .then(() => openDB())
       .then((d) => {
         db = d;
         openingDB = null;
@@ -54,6 +149,7 @@ async function ensureDB(): Promise<IDBDatabase | null> {
         console.warn('IndexedDB unavailable, falling back to memory store', e);
         useMemoryDB = true;
         openingDB = null;
+        showEphemeralNotice();
         return null;
       });
   }
@@ -92,6 +188,9 @@ export const host: Host = {
 
   kv: {
     get(key) {
+      if (useMemoryDB && LIBRARY_SCOPED_KV.has(key)) {
+        return memKV.has(key) ? memKV.get(key)! : null;
+      }
       try {
         return localStorage.getItem(key) ?? (memKV.has(key) ? memKV.get(key)! : null);
       } catch {
@@ -100,6 +199,7 @@ export const host: Host = {
     },
     set(key, value) {
       memKV.set(key, value);
+      if (useMemoryDB && LIBRARY_SCOPED_KV.has(key)) return;
       try {
         localStorage.setItem(key, value);
       } catch {
@@ -109,6 +209,9 @@ export const host: Host = {
   },
 
   db: {
+    get ephemeral() {
+      return useMemoryDB;
+    },
     async open() {
       await ensureDB();
     },
@@ -133,7 +236,7 @@ export const host: Host = {
         },
       ),
     removeWorks(ids, keys) {
-      void withDB(
+      const done = withDB(
         (d) => {
           const tx = d.transaction(['works', 'blobs'], 'readwrite');
           for (const id of ids) tx.objectStore('works').delete(id);
@@ -145,6 +248,8 @@ export const host: Host = {
           for (const k of keys) memBlobs.delete(k);
         },
       );
+      done.catch(() => {});
+      return done;
     },
     saveWork(work, puts, deletes) {
       return withDB(
@@ -168,6 +273,44 @@ export const host: Host = {
         (d) => request(d.transaction('blobs', 'readonly').objectStore('blobs').get(key) as IDBRequest<Blob | undefined>),
         () => memBlobs.get(key),
       ),
+    getBlobs(keys) {
+      if (useMemoryDB) {
+        const out = new Map<string, Blob>();
+        for (const k of keys) {
+          const b = memBlobs.get(k);
+          if (b) out.set(k, b);
+        }
+        return Promise.resolve(out);
+      }
+      const runSnapshot = (d: IDBDatabase) => {
+        const tx = d.transaction('blobs', 'readonly');
+        const store = tx.objectStore('blobs');
+        const out = new Map<string, Blob>();
+        for (const k of keys) {
+          const req = store.get(k) as IDBRequest<Blob | undefined>;
+          req.onsuccess = () => {
+            if (req.result !== undefined) out.set(k, req.result);
+          };
+        }
+        return txDone(tx).then(() => out);
+      };
+      if (db) {
+        try {
+          return runSnapshot(db);
+        } catch (e) {
+          if ((e as { name?: string } | null)?.name === 'InvalidStateError') db = null;
+          else return Promise.reject(e);
+        }
+      }
+      return withDB(runSnapshot, () => {
+        const out = new Map<string, Blob>();
+        for (const k of keys) {
+          const b = memBlobs.get(k);
+          if (b) out.set(k, b);
+        }
+        return out;
+      });
+    },
     hasBlob: async (key) => !!(await host.db.getBlob(key)),
     putBlob: (key, blob) =>
       withDB<unknown>(
