@@ -291,7 +291,13 @@ final class SealHand: ObservableObject {
         return kept > 0 ? min(max(kept, sizes.lowerBound), sizes.upperBound) : 2.8
     }
 
-    private(set) var face: SealFace?
+    /// Read when it is first wanted: a desk is laid many times for each time a seal is taken up.
+    private var loaded = false
+    private var cut: SealFace?
+    var face: SealFace? {
+        if !loaded { load() }
+        return cut
+    }
     /// The face turned up to the eye: stone where it is bare, red where the paste has taken.
     @Published private(set) var faceImage: UIImage?
     /// Where the paste lies on the face, as the print would have it: white where there is a
@@ -302,10 +308,14 @@ final class SealHand: ObservableObject {
     /// Paste on the face: 1 is a full coat, past that it is too thick.
     private var paste = [Float](repeating: 0, count: SealGrid.count)
 
-    init() { load() }
+    /// The seal taken in the hand: its face is read, if it has not been yet.
+    func takeUp() {
+        if !loaded { load() }
+    }
 
     private func load() {
-        face = SealFace(seal)
+        loaded = true
+        cut = SealFace(seal)
         paste = [Float](repeating: 0, count: SealGrid.count)
         tip = .pat
         drawFace()
@@ -317,6 +327,7 @@ final class SealHand: ObservableObject {
     /// (`lean`, −1…1 each way) only decides how even the coat is. Patting on and on piles the
     /// paste up too thick.
     func pat(pressure: Float, lean: SIMD2<Float>) {
+        takeUp()
         let amount = 0.85 + 0.15 * pressure
         let seed = UInt32.random(in: 0..<1_000_000)
         let n = SealGrid.side
