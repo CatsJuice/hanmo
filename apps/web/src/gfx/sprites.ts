@@ -216,6 +216,14 @@ export class SpriteCache {
     return this.entries.has(key);
   }
 
+  /** Returns an already-cached sprite and marks it used this frame, or null if absent/evicted. */
+  getExisting(key: string): Sprite | null {
+    const e = this.entries.get(key);
+    if (!e) return null;
+    e.used = this.frame;
+    return e.sprite;
+  }
+
   /** Every sprite is drawn again at the new scale when next asked for. */
   clear() {
     for (const e of this.entries.values()) this.gl.deleteTexture(e.sprite.tex);

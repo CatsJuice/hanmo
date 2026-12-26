@@ -72,6 +72,7 @@ interface State {
 /** The head drawn flat, tip to the left, with room round it for the hairs to bend into. */
 interface Head {
   key: string;
+  shapeKey: string;
   canvas: HTMLCanvasElement;
   w: number;
   h: number;
@@ -95,6 +96,7 @@ export class BrushCursor {
   /** Room in `bent` round the head, CSS px. */
   private margin = { x: 0, y: 0 };
   private head: Head | null = null;
+  private profiles = new Map<string, Float32Array>();
   /** Where the tip lies in the canvas, CSS px. */
   private hot = { x: 0, y: 0 };
   private size = { w: 0, h: 0 };
@@ -140,6 +142,15 @@ export class BrushCursor {
   private onOut = (e: PointerEvent) => {
     if (!e.relatedTarget) this.hide();
   };
+
+  setDpr(dpr: number) {
+    if (dpr === this.dpr || !(dpr > 0)) return;
+    this.dpr = dpr;
+    this.head = null;
+    this.profiles.clear();
+    this.drawn = '';
+    if (this.shown) this.redraw();
+  }
 
   /** What brush is in the hand, and how it is loaded. Cheap to call every frame. */
   setLook(look: BrushCursorLook) {
@@ -334,8 +345,6 @@ export class BrushCursor {
     // Kept within bounds, so a far zoom does not give a tiny or a huge brush.
     let scale = look.maxWidth > 0 ? (0.85 * look.maxWidth) / brushMetrics(kind, 1).diameter : PLAIN_SCALE;
     scale = Math.round(Math.min(3.2, Math.max(0.4, scale)) * 50) / 50;
-    const key = `${kind.id}|${look.ink.map((v) => v.toFixed(3)).join(',')}|${load}|${scale}|${this.dpr}`;
-    if (this.head?.key === key) return this.head;
     const full = (s: number) => {
       const m = brushMetrics(kind, s);
       // A good length of the handle shows: past its first node and into the inscription.
@@ -343,22 +352,37 @@ export class BrushCursor {
     };
     const natural = full(scale).length;
     if (natural > MAX_LENGTH) scale *= MAX_LENGTH / natural;
+    const dpr = this.dpr;
+    const shapeKey = `${kind.id}|${scale.toFixed(4)}|${dpr}`;
+    const key = `${shapeKey}|${look.ink.map((v) => v.toFixed(3)).join(',')}|${load}`;
+    if (this.head?.key === key) return this.head;
     const { m, length } = full(scale);
     const w = Math.ceil(length), h = Math.ceil(m.diameter + 6);
-    const dpr = this.dpr;
+    const cw = Math.ceil(w * dpr), ch = Math.ceil(h * dpr);
+    const sameShape = this.head?.shapeKey === shapeKey;
     const canvas = this.head?.canvas ?? document.createElement('canvas');
-    canvas.width = Math.ceil(w * dpr);
-    canvas.height = Math.ceil(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
     const c = canvas.getContext('2d')!;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, cw, ch);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawBrushHead(c, kind, w, h, { ink: look.ink, load, scale });
-    // How wide the head is at each column, for pressing it out to the width of the stroke.
-    const px = c.getImageData(0, 0, canvas.width, canvas.height).data;
-    const profile = new Float32Array(canvas.width);
-    for (let x = 0; x < canvas.width; x++) {
-      let n = 0;
-      for (let y = 0; y < canvas.height; y++) n += px[(y * canvas.width + x) * 4 + 3] / 255;
-      profile[x] = n;
+    // The silhouette of the tuft depends only on kind, scale and dpr — never on ink colour or load —
+    // so the column profile is measured once per shape rather than via getImageData mid-stroke.
+    let profile = this.profiles.get(shapeKey);
+    if (!profile) {
+      const px = c.getImageData(0, 0, cw, ch).data;
+      profile = new Float32Array(cw);
+      for (let x = 0; x < cw; x++) {
+        let n = 0;
+        for (let y = 0; y < ch; y++) n += px[(y * cw + x) * 4 + 3] / 255;
+        profile[x] = n;
+      }
+      if (this.profiles.size > 32) this.profiles.clear();
+      this.profiles.set(shapeKey, profile);
     }
     // The handle goes on out of sight up the hand: let it fade rather than stop.
     const handleFrom = 1.5 + m.length + m.ferrule;
@@ -369,8 +393,9 @@ export class BrushCursor {
     c.fillStyle = fade;
     c.fillRect(handleFrom, 0, w - handleFrom, h);
     c.globalCompositeOperation = 'source-over';
-    this.head = { key, canvas, w, h, tipX: 1.5, cy: h / 2, tuft: m.length, diameter: m.diameter, softness: kind.softness, profile };
-    this.layOut(this.head);
+    this.head = { key, shapeKey, canvas, w, h, tipX: 1.5, cy: h / 2, tuft: m.length, diameter: m.diameter, softness: kind.softness, profile };
+    if (!sameShape) this.layOut(this.head);
+    else this.drawn = '';
     return this.head;
   }
 

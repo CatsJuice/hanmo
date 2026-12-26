@@ -13,6 +13,8 @@ try {
   const box = document.createElement('div');
   box.className = 'fatal';
   box.innerHTML = '<h1>这个浏览器无法运行翰墨</h1><p></p>';
-  box.querySelector('p')!.textContent = `需要 WebGL2。${e instanceof Error ? e.message : String(e)}`;
+  const msg = e instanceof Error ? e.message : String(e);
+  const noGL2 = !document.createElement('canvas').getContext('webgl2');
+  box.querySelector('p')!.textContent = noGL2 ? `需要 WebGL2。${msg}` : msg;
   document.body.appendChild(box);
 }

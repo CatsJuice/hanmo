@@ -85,6 +85,7 @@ export class PaperScene implements Drawable {
   private player: InkPlayer | null = null;
   private playbackPaused = false;
   playbackSpeed = 1;
+  private playSimClock = 0;
   zoom = 1;
   private pan = { x: 0, y: 0 };
   /** The part of the desk the sheet lies in, CSS px. */
@@ -94,6 +95,8 @@ export class PaperScene implements Drawable {
   private drawingPointer: number | null = null;
   private pencilSeen = false;
   private strokeHasSnapshot = false;
+  private strokeSavedLoad = 0;
+  private eraserOpened = false;
   private demo: DemoPlayer | null = null;
   private touches = new Map<number, { x: number; y: number }>();
   private pinch: { dist: number; mid: { x: number; y: number } } | null = null;
@@ -165,7 +168,16 @@ export class PaperScene implements Drawable {
 
   /** `recording` is how the ink being loaded was written, if it was recorded. */
   layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null, recording?: InkRecording | null) {
-    const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
+    // No longer than the largest texture this device makes, as the rebuilt ink is (see rebuild.ts).
+    const maxSide = (this.renderer.gl.getParameter(this.renderer.gl.MAX_TEXTURE_SIZE) as number) || 4096;
+    const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS, maxSide);
+    // Ink kept at another size (a device with larger textures wrote it) cannot be laid on this
+    // one: the sheet opens blank, with nothing recorded, rather than half loaded.
+    if (ink && ink.length !== size.width * size.height * 4) {
+      ink = null;
+      fine = null;
+      recording = null;
+    }
     // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
     const screenPxPerCM = (96 / 2.54) * this.dpr;
     this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);
@@ -434,6 +446,13 @@ export class PaperScene implements Drawable {
     return { rect: { x: sr.x + cell.x0 * k, y: sr.y + cell.y0 * k, w: (cell.x1 - cell.x0) * k, h: (cell.y1 - cell.y0) * k }, round: false };
   }
 
+  private openEraserStep(radius: number, time: number) {
+    if (this.eraserOpened) return;
+    this.eraserOpened = true;
+    this.strokeHasSnapshot = true;
+    this.renderer.beginUndoStep(false, this.recorder.beginErase(radius, time));
+  }
+
   private rub(e: PointerEvent) {
     const rb = this.rubber, r = this.renderer;
     if (!rb) return;
@@ -441,7 +460,9 @@ export class PaperScene implements Drawable {
     const p = { x, y };
     const time = e.timeStamp / 1000;
     if (rb.kind === 'free') {
+      if (this.rubbedAt && Math.hypot(p.x - this.rubbedAt.x, p.y - this.rubbedAt.y) < 0.5) return;
       const radius = (rb.diameterCM / 2) * this.engine.pxPerCM;
+      this.openEraserStep(radius, time);
       const box = r.erase(this.rubbedAt ?? p, p, radius);
       if (box) this.rubbedBoxes.push(box);
       this.recorder.erasedAt(p, time);
@@ -451,6 +472,7 @@ export class PaperScene implements Drawable {
       if (!cell) return;
       const last = this.rubbedCell;
       if (last && last.x0 === cell.x0 && last.y0 === cell.y0) return;
+      this.openEraserStep(0, time);
       this.rubbedCell = cell;
       const box = r.eraseBox(cell);
       if (box) this.rubbedBoxes.push(box);
@@ -481,7 +503,7 @@ export class PaperScene implements Drawable {
   }
 
   undo() {
-    if (this.player || !this.renderer.canUndo) return;
+    if (this.player || this.drawingPointer !== null || !this.renderer.canUndo) return;
     const tag = this.renderer.undo(now());
     if (tag !== null) this.recorder.undid(tag);
     this.snow?.inkChanged();
@@ -489,7 +511,7 @@ export class PaperScene implements Drawable {
   }
 
   redo() {
-    if (this.player || !this.renderer.canRedo) return;
+    if (this.player || this.drawingPointer !== null || !this.renderer.canRedo) return;
     const tag = this.renderer.redo(now());
     if (tag !== null) this.recorder.redid(tag);
     this.snow?.inkChanged();
@@ -498,6 +520,7 @@ export class PaperScene implements Drawable {
 
   clearSheet() {
     if (this.player) return;
+    if (this.drawingPointer !== null) this.cancelStroke();
     this.renderer.beginUndoStep(true, this.recorder.clear());
     this.renderer.clear();
     this.snow?.inkChanged();
@@ -547,6 +570,7 @@ export class PaperScene implements Drawable {
     r.clear();
     this.player = new InkPlayer(recording, r.width / Math.max(1, recording.width));
     this.playbackPaused = false;
+    this.playSimClock = 0;
     this.changed();
   }
 
@@ -556,8 +580,15 @@ export class PaperScene implements Drawable {
   }
 
   setPaused(paused: boolean) {
+    if (this.playbackPaused === paused) return;
     this.playbackPaused = paused;
-    this.changed();
+    if (!paused) {
+      this.lastFrame = 0;
+      this.lastSim = 0;
+      this.wake(false);
+    } else {
+      this.events.onHistory?.();
+    }
   }
 
   /** Seconds played, and in all. */
@@ -729,6 +760,8 @@ export class PaperScene implements Drawable {
     const r = this.renderer;
     if (r.width === 0) return;
     if (e.pointerType === 'touch' && !this.placingCopybook) {
+      // Ignore palm contacts while the pen is actively writing on the sheet.
+      if (this.drawingPointer !== null && this.pencilSeen) return;
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this.touches.size === 2) {
         // A second finger: this is a pinch, not a stroke.
@@ -743,20 +776,24 @@ export class PaperScene implements Drawable {
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       return;
     }
-    if (this.drawingPointer !== null || this.player) return;
+    if (this.player) return;
     if (this.placingCopybook) {
       this.placeDown(p);
       return;
     }
-    if (e.pointerType === 'pen') this.pencilSeen = true;
+    if (e.pointerType === 'pen') {
+      if (this.drawingPointer !== null && !this.pencilSeen) this.cancelStroke();
+      this.pencilSeen = true;
+      this.touches.clear();
+      this.pinch = null;
+    }
+    if (this.drawingPointer !== null) return;
     this.drawingPointer = e.pointerId;
     r.hover[3] = 0;
     if (this.rubber) {
-      // One drag of the rubber is one undo step.
-      this.strokeHasSnapshot = true;
-      const rb = this.rubber;
-      const radius = rb.kind === 'free' ? (rb.diameterCM / 2) * this.engine.pxPerCM : 0;
-      r.beginUndoStep(false, this.recorder.beginErase(radius, e.timeStamp / 1000));
+      // One drag of the rubber is one undo step, opened lazily once something is rubbed.
+      this.strokeHasSnapshot = false;
+      this.eraserOpened = false;
       this.rubbedAt = null;
       this.rubbedCell = null;
       this.rub(e);
@@ -764,6 +801,7 @@ export class PaperScene implements Drawable {
       this.wake(false);
       return;
     }
+    this.strokeSavedLoad = this.engine.brush.load;
     // A dry brush leaves no mark, so there is nothing to undo.
     this.strokeHasSnapshot = this.engine.brush.load > 0.003;
     if (!this.strokeHasSnapshot) this.events.onDry?.();
@@ -829,7 +867,9 @@ export class PaperScene implements Drawable {
     const e = p.e;
     this.placeUp(p);
     if (this.touches.delete(e.pointerId)) {
-      if (this.touches.size < 2 && this.pinch) {
+      if (this.touches.size === 2) {
+        this.pinch = this.pinchState();
+      } else if (this.touches.size < 2 && this.pinch) {
         this.pinch = null;
         this.clampPan();
         this.changed();
@@ -848,12 +888,13 @@ export class PaperScene implements Drawable {
   /** The stroke, or the drag of the rubber, is over and what it left on the sheet stays. */
   private finishStroke(e: PointerEvent) {
     if (this.rubber) {
-      this.recorder.finish();
+      if (this.eraserOpened) this.recorder.finish();
+      this.eraserOpened = false;
       this.drawingPointer = null;
       // A finger takes the outline away with it; a hovering mouse or pen keeps it.
       if (e.pointerType === 'touch') this.rubberAt = null;
       this.events.onHistory?.();
-      if (this.renderer.canUndo) this.events.onStrokeEnd?.();
+      if (this.strokeHasSnapshot) this.events.onStrokeEnd?.();
       this.wake(false);
       return;
     }
@@ -869,8 +910,10 @@ export class PaperScene implements Drawable {
   onCancel = (p: PEvent) => {
     const e = p.e;
     this.placeUp(p);
-    this.touches.delete(e.pointerId);
-    if (this.touches.size < 2) this.pinch = null;
+    if (this.touches.delete(e.pointerId)) {
+      if (this.touches.size === 2) this.pinch = this.pinchState();
+      else if (this.touches.size < 2) this.pinch = null;
+    }
     // Broken off (the up never came, the window was left): the hand wrote what is there, so it
     // stays. Where the event says the pointer is may be nowhere, so it adds nothing more.
     if (this.drawingPointer === e.pointerId) {
@@ -881,11 +924,18 @@ export class PaperScene implements Drawable {
 
   /** Takes the stroke back: a second finger arrived, so it was the start of a pinch. */
   private cancelStroke() {
-    if (!this.rubber) this.engine.cancel();
-    this.recorder.abandon();
+    if (!this.rubber) {
+      this.engine.cancel();
+      this.engine.brush.load = this.strokeSavedLoad;
+    }
+    if (this.strokeHasSnapshot) {
+      this.recorder.abandon();
+      this.renderer.abandonStep(now());
+    }
+    this.eraserOpened = false;
+    this.strokeHasSnapshot = false;
     this.rubberAt = null;
     this.drawingPointer = null;
-    if (this.strokeHasSnapshot) this.renderer.abandonStep(now());
     this.snow?.inkChanged();
     this.changed();
   }
@@ -903,7 +953,18 @@ export class PaperScene implements Drawable {
   /** True while ink is moving or wet, or input just arrived. */
   get active() {
     const t = now();
-    return !this.disposed && (!!this.snowing?.isLive || this.engine.isActive || this.renderer.isWet || !!this.demo || this.isPlaying || t - this.lastActivity <= 0.4 || t - this.lastInput < 0.3 || this.needsFull);
+    const frozenPlayback = !!this.player && this.playbackPaused;
+    const liveInk = !frozenPlayback && (this.engine.isActive || this.renderer.isWet);
+    return (
+      !this.disposed &&
+      (!!this.snowing?.isLive ||
+        liveInk ||
+        !!this.demo ||
+        this.isPlaying ||
+        t - this.lastActivity <= 0.4 ||
+        t - this.lastInput < 0.3 ||
+        this.needsFull)
+    );
   }
 
   /**
@@ -925,24 +986,65 @@ export class PaperScene implements Drawable {
         this.events.onHistory?.();
       }
     }
+
     const player = this.player;
-    if (player) {
-      if (!this.playbackPaused && player.clock < player.duration) {
-        // The player ticks the engine itself, on its own clock.
-        const res = player.advance(dt * this.playbackSpeed, this.engine, r, t);
-        this.rubbedBoxes.push(...res.rubbed);
-        if (res.cleared) this.needsFull = true;
-        this.lastActivity = t;
-        this.lastInput = t;
+    const frozenPlayback = !!player && this.playbackPaused;
+    let stampBounds: Box | null = null;
+    const mergeStampBounds = (min: [number, number], max: [number, number]) => {
+      const b: Box = { x0: min[0] - 24, y0: min[1] - 24, x1: max[0] + 24, y1: max[1] + 24 };
+      if (!stampBounds) stampBounds = b;
+      else {
+        stampBounds.x0 = Math.min(stampBounds.x0, b.x0);
+        stampBounds.y0 = Math.min(stampBounds.y0, b.y0);
+        stampBounds.x1 = Math.max(stampBounds.x1, b.x1);
+        stampBounds.y1 = Math.max(stampBounds.y1, b.y1);
       }
-    } else if (this.engine.isActive) this.engine.tick(dt, t);
-    const pending = this.engine.takeStamps();
-    r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
-    // Ink only drying wants no more than 30 steps of the simulation a second.
-    const busy = this.engine.isActive || !!this.demo || this.isPlaying || pending.contact.count > 0 || t - this.lastInput < 0.3;
-    if (busy || t - this.lastSim >= 1 / 31) {
-      r.simulate(this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt, t);
-      this.lastSim = t;
+    };
+    const retiredBoxes: Box[] = [];
+
+    if (player) {
+      if (frozenPlayback) {
+        this.lastSim = t;
+      } else {
+        const playerRunning = player.clock < player.duration;
+        const totalSim = dt * this.playbackSpeed;
+        if (totalSim > 0 && (playerRunning || r.isWet)) {
+          // Slice playback time strictly below `PaperRenderer` cap (8/240s) so `8×` replay
+          // preserves 100% of capillary diffusion time and interleaves stamps with simulation.
+          const maxSlice = 7 / 240;
+          const slices = Math.max(1, Math.ceil(totalSim / maxSlice));
+          const sliceDt = totalSim / slices;
+          for (let s = 0; s < slices; s++) {
+            this.playSimClock += sliceDt;
+            if (player.clock < player.duration) {
+              const res = player.advance(sliceDt, this.engine, r, this.playSimClock);
+              this.rubbedBoxes.push(...res.rubbed);
+              if (res.cleared) this.needsFull = true;
+              this.lastActivity = t;
+              this.lastInput = t;
+            }
+            const pending = this.engine.takeStamps();
+            if (pending.contact.count > 0 || pending.seep.count > 0) mergeStampBounds(pending.min, pending.max);
+            r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, this.playSimClock);
+            r.simulate(sliceDt, this.playSimClock);
+            retiredBoxes.push(...r.retiredRects);
+          }
+        }
+        this.lastSim = t;
+      }
+    } else {
+      if (this.engine.isActive) this.engine.tick(dt, t);
+      const pending = this.engine.takeStamps();
+      if (pending.contact.count > 0 || pending.seep.count > 0) mergeStampBounds(pending.min, pending.max);
+      r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
+      // Ink only drying wants no more than 30 steps of the simulation a second.
+      const busy = this.engine.isActive || !!this.demo || pending.contact.count > 0 || t - this.lastInput < 0.3;
+      if (busy || t - this.lastSim >= 1 / 31) {
+        const rawDt = this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt;
+        r.simulate(rawDt, t);
+        retiredBoxes.push(...r.retiredRects);
+        this.lastSim = t;
+      }
     }
 
     let full = this.needsFull;
@@ -952,11 +1054,9 @@ export class PaperScene implements Drawable {
     if (snow) {
       // Where the ink changed, the snow looks again at what it lies on. Wet ink creeps, so its
       // tiles are looked at now and then too.
-      if (pending.contact.count > 0 || pending.seep.count > 0) {
-        snow.inkChanged({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
-      }
+      if (stampBounds) snow.inkChanged(stampBounds);
       for (const b of this.rubbedBoxes) snow.inkChanged(b);
-      for (const b of r.retiredRects) snow.inkChanged(b);
+      for (const b of retiredBoxes) snow.inkChanged(b);
       if (t - this.sinceWet > 0.33) {
         this.sinceWet = t;
         for (const b of r.wetRects) snow.inkChanged(b);
@@ -1011,12 +1111,10 @@ export class PaperScene implements Drawable {
     if (!full) {
       // Between full redraws only the places that changed are shaded: under the brush, where
       // ink is still wet, and under the shadow of the hovering tip.
-      if (pending.contact.count > 0 || pending.seep.count > 0) {
-        boxes.push({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
-      }
-      boxes.push(...r.retiredRects, ...this.rubbedBoxes);
-      // Drying is slow to the eye: 20 times a second is plenty.
-      if (t - this.lastDamp > 0.05) {
+      if (stampBounds) boxes.push(stampBounds);
+      boxes.push(...retiredBoxes, ...this.rubbedBoxes);
+      // Drying is slow to the eye: 20 times a second is plenty; skip when playback is paused.
+      if (!frozenPlayback && t - this.lastDamp > 0.05) {
         this.lastDamp = t;
         boxes.push(...r.wetRects);
       }
@@ -1032,7 +1130,7 @@ export class PaperScene implements Drawable {
     }
     this.rubbedBoxes = [];
     this.drawnHover = [...r.hover] as [number, number, number, number];
-    if (this.engine.isActive || r.isWet) this.lastActivity = t;
+    if (!frozenPlayback && (this.engine.isActive || r.isWet)) this.lastActivity = t;
 
     const d = this.dpr;
     const sr = this.sheetRect;

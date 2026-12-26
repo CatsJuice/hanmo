@@ -1,7 +1,7 @@
 // Port of RootView in apps/ios/Hanmo/App/HanmoApp.swift: the gallery, with the desk opened over
 // it; the sheet flies between its thumbnail and its place on the desk. Everything is drawn into
 // one WebGL canvas.
-import { defaultGuide, findPaper, PAPER_SIZES, type Artwork, type InkRecording } from '@hanmo/core';
+import { defaultGuide, findPaper, newArtwork, PAPER_SIZES, type Artwork, type InkRecording } from '@hanmo/core';
 import { DeskScreen } from './desk/desk';
 import { PlaybackScreen } from './desk/playback';
 import { GalleryScreen, type Shade } from './gallery/gallery';
@@ -11,7 +11,7 @@ import { UI } from './gfx/ui';
 import { inkstoneShaders, paperShaders, Program, sheetShaders } from '@hanmo/render';
 import { noteActivity, setAway, whenIdle } from './activity';
 import { frameMeter } from './perf';
-import { EMBED, engagedWithApp, pixelRatio, tellReady, tellScreen } from './embed';
+import { EMBED, engagedWithApp, firstEngaged, pixelRatio, tellReady, tellScreen } from './embed';
 import { onPrefsChange } from './prefs';
 import { store } from './store';
 
@@ -82,17 +82,28 @@ export class App {
     canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
     canvas.addEventListener('webglcontextrestored', () => location.reload());
 
-    // `?desk` opens (or creates) a sheet straight away, `?demo` also writes the reference strokes.
+    // `?desk` opens (or creates) a sheet straight away, `?demo` writes the reference strokes on an ephemeral sheet.
     const q = new URLSearchParams(location.search);
-    void store.ready.then(() => {
-      this.loaded = true;
-      if (q.has('desk') || q.has('demo')) {
-        const work = store.works[0] ?? store.create('试笔', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
-        this.showDesk(work);
-      }
-      this.invalidate();
-      void this.warm();
-    });
+    void store.ready
+      .then(() => {
+        this.loaded = true;
+        if (q.has('demo')) {
+          const work = newArtwork('演示', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
+          this.showDesk(work, true);
+        } else if (q.has('desk')) {
+          const work =
+            store.works.find((w) => !store.incoming.has(w.id) && !store.preparing.has(w.id)) ??
+            store.create('试笔', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
+          this.showDesk(work);
+        }
+        this.invalidate();
+        void this.warm();
+      })
+      .catch((e) => {
+        console.warn('Library not loaded', e);
+        this.loaded = true;
+        this.invalidate();
+      });
     this.invalidate();
   }
 
@@ -101,6 +112,7 @@ export class App {
    * that opening the first sheet does not stop to build all of them as it flies in.
    */
   private async warm() {
+    if (EMBED) await firstEngaged;
     const gl = this.gfx.gl;
     // The two a blank sheet is painted with come first: 铺纸 shows one as soon as it opens.
     for (const [vs, fs] of [...sheetShaders(), ...paperShaders(), ...inkstoneShaders()]) {
@@ -175,7 +187,10 @@ export class App {
   private land(t: number) {
     const f = this.flight;
     if (!f || f.landed || t - f.start < FLY) return;
-    const ready = f.kind === 'open' ? this.desk?.loaded ?? true : this.gallery.thumbReady(f.work) || t - f.start > FLY + 1.5;
+    const ready =
+      f.kind === 'open'
+        ? (this.desk ? this.desk.loaded || !!this.desk.error : true) || t - f.start > FLY + 4
+        : this.gallery.thumbReady(f.work) || t - f.start > FLY + 1.5;
     if (!ready) return;
     f.landed = t;
     if (f.kind === 'open' && this.desk) this.desk.showSheet = true;
@@ -242,8 +257,8 @@ export class App {
     this.invalidate();
   }
 
-  private showDesk(work: Artwork) {
-    const desk = new DeskScreen(this.gfx, work, { invalidate: this.invalidate, close: (w) => this.close(w), replay: (w, r) => this.replay(w, r) });
+  private showDesk(work: Artwork, ephemeral = false) {
+    const desk = new DeskScreen(this.gfx, work, { invalidate: this.invalidate, close: (w) => this.close(w), replay: (w, r) => this.replay(w, r) }, ephemeral);
     this.desk = desk;
     this.ui.blur();
     void desk.load().catch((e) => {
@@ -274,14 +289,20 @@ export class App {
     const desk = this.desk;
     if (!desk || this.flight) return;
     const W = innerWidth, H = innerHeight;
+    if (desk.paper.zoomed) desk.paper.resetZoom();
     // The desk as it is now, to cut the sheet out of and fly it back; then the desk without the
     // sheet (or its shadow) to fade away, so the sheet is not left behind on it.
+    desk.hideChrome = true;
     this.render(performance.now() / 1000);
     const sheet = this.gfx.snapshot(1);
+    desk.hideChrome = false;
     desk.showSheet = false;
     this.render(performance.now() / 1000);
     const snap = this.gfx.snapshot();
-    const from = desk.paper.ready ? desk.paper.sheetRect : centreRect(work, 0.7, W, H);
+    const raw = desk.paper.ready ? desk.paper.sheetRect : centreRect(work, 0.7, W, H);
+    const x0 = Math.max(0, Math.min(W, raw.x)), y0 = Math.max(0, Math.min(H, raw.y));
+    const x1 = Math.max(x0, Math.min(W, raw.x + raw.w)), y1 = Math.max(y0, Math.min(H, raw.y + raw.h));
+    const from = x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : centreRect(work, 0.7, W, H);
     const uv: [number, number, number, number] = [from.x / W, 1 - from.y / H, (from.x + from.w) / W, 1 - (from.y + from.h) / H];
     desk.dispose();
     this.desk = null;
