@@ -190,6 +190,96 @@ static half4 wool(float2 pos, half4 color, float2 size, half4 felt) {
     return wool(pos, color, size, felt);
 }
 
+// 泥金 swatch: swirled satin gold paste in a small dish, with suspended gold powder glints and
+// curved meniscus light, matching how gold ink renders in Inkstone.metal and Paper.metal.
+static float3 goldSwatchRamp(float tone) {
+    float3 c = mix(float3(0.50f, 0.27f, 0.02f), float3(0.76f, 0.51f, 0.04f), smoothstep(0.0f, 0.36f, tone));
+    c = mix(c, float3(0.89f, 0.69f, 0.09f), smoothstep(0.30f, 0.64f, tone));
+    c = mix(c, float3(0.98f, 0.85f, 0.20f), smoothstep(0.58f, 0.92f, tone));
+    return mix(c, float3(1.0f, 0.97f, 0.66f), smoothstep(0.90f, 1.30f, tone));
+}
+
+static float2 goldSwatchTwist(float2 p, float2 o, float turn, float rad) {
+    float2 d = p - o;
+    float a = turn * exp(-dot(d, d) / (rad * rad));
+    float k = cos(a), q = sin(a);
+    return o + float2(d.x * k - d.y * q, d.x * q + d.y * k);
+}
+
+static float2 goldSwatchWarp(float2 c) {
+    float2 sc = c * 0.54f + float2(0.03f, -0.02f);
+    float a = 2.8f * dot(sc, sc) - 3.0f * (1.0f - smoothstep(0.06f, 0.56f, length(sc - float2(0.03f, 0.02f))));
+    float k = cos(a), q = sin(a);
+    float2 p = float2(sc.x * k - sc.y * q, sc.x * q + sc.y * k);
+    p = goldSwatchTwist(p, float2(-0.24f, 0.18f), -1.9f, 0.22f);
+    p = goldSwatchTwist(p, float2(0.22f, -0.26f), 1.8f, 0.23f);
+    p = goldSwatchTwist(p, float2(0.06f, 0.04f), 4.6f, 0.34f);
+    p += (float2(snoise(sc * 3.0f + 3.0f), snoise(sc * 3.0f + 17.0f)) - 0.5f) * 0.14f;
+    return p;
+}
+
+static half4 goldMud(float2 pos, half4 color, float2 size) {
+    float2 uv = pos / max(size, float2(1.0f));
+    float2 c = uv * 2.0f - 1.0f;
+    float r = length(c);
+    float2 e = r > 1e-4f ? c / r : float2(0.0f);
+    float2 goldLight = float2(-0.6f, -0.8f);
+
+    float2 p = goldSwatchWarp(c);
+    float eps = 2.0f / max(size.x * 2.0f, 48.0f);
+    float2 px = goldSwatchWarp(c + float2(eps, 0.0f)) - p;
+    float2 py = goldSwatchWarp(c + float2(0.0f, eps)) - p;
+    float tight = length(float2(abs(px.x) + abs(py.x), abs(px.y) + abs(py.y)));
+
+    float broad = snoise(p * float2(2.3f, 4.2f) + 5.3f);
+    float f = fract(broad * 2.5f + p.x * 0.8f);
+    float fold = smoothstep(0.0f, 0.15f, f) * (1.0f - smoothstep(0.15f, 0.88f, f));
+    float wh = smoothstep(0.35f, 0.75f, snoise(p * 2.7f + 71.0f)) * (1.0f - smoothstep(0.025f, 0.075f, tight));
+    float fine = (snoise(p * float2(7.0f, 24.0f) + 11.0f) * 0.6f + snoise(p * float2(14.0f, 48.0f) + 37.0f) * 0.4f - 0.5f)
+               * (1.0f - smoothstep(0.012f, 0.045f, tight));
+    float silkX = (broad - 0.5f) * 1.15f + (fold - 0.35f) * 0.55f * wh;
+
+    float climb = smoothstep(0.72f, 1.0f, r);
+    float w1 = sin(length(c - float2(-0.10f, -0.08f)) * 13.0f - 0.9f) * exp(-r * 1.5f);
+    float2 swell = e * (w1 * (1.0f - climb) * 0.075f);
+    float2 lean = -swell - e * climb * climb * 0.48f;
+    float2 lq = (c + lean * 0.8f - float2(-0.16f, -0.20f)) / 0.48f;
+    float lamp = exp(-dot(lq, lq));
+
+    float tone = 0.38f + 0.34f * lamp + 0.74f * dot(lean, goldLight)
+               + max(silkX, -0.42f) * (0.50f + 0.25f * lamp)
+               + fine * (0.13f + 0.12f * lamp);
+
+    float grain = snoise(uv * 64.0f) * 0.6f + snoise(uv * 128.0f + float2(19.0f, 31.0f)) * 0.4f - 0.5f;
+    float2 g = uv * 28.0f;
+    float2 cell = floor(g), fuv = fract(g);
+    float2 center = float2(0.22f + 0.56f * shash(cell + float2(5.0f, 11.0f)),
+                           0.22f + 0.56f * shash(cell + float2(17.0f, 23.0f)));
+    float fd = length(fuv - center);
+    float spark = smoothstep(0.78f, 0.96f, shash(cell + float2(13.0f, 29.0f)))
+                * exp(-fd * fd * 28.0f)
+                * smoothstep(0.05f, 0.65f, lamp + dot(lean, goldLight) * 0.65f);
+    tone += grain * (0.065f + 0.075f * lamp) + spark * 0.36f;
+
+    float3 col = goldSwatchRamp(tone);
+
+    float across = (r - 0.83f) / 0.052f;
+    float lit = dot(e, normalize(float2(0.85f, 0.52f)));
+    float window = (1.0f - smoothstep(0.1f, 1.0f, abs(across) + 0.85f * smoothstep(0.98f, 0.84f, lit)))
+                 * smoothstep(0.82f, 0.94f, lit);
+    float back = exp(-pow((r - 0.90f) / 0.030f, 2.0f))
+               * smoothstep(0.48f, 0.92f, dot(e, normalize(float2(-0.84f, -0.54f))));
+    col = mix(col, float3(1.0f, 0.985f, 0.85f), max(window * 0.80f, back * 0.44f));
+
+    float rimShade = smoothstep(0.76f, 1.0f, r) * saturate(dot(e, normalize(float2(-0.52f, -0.85f))) * 1.2f);
+    col *= float3(1.0f - 0.15f * rimShade, 1.0f - 0.24f * rimShade, 1.0f - 0.30f * rimShade);
+    return half4(half3(saturate(col)), 1.0h) * color.a;
+}
+
+[[ stitchable ]] half4 goldInkSwatch(float2 pos, half4 color, float2 size) {
+    return goldMud(pos, color, size);
+}
+
 // The same two surfaces drawn once into a picture, for systems without SwiftUI shader effects
 // (before iOS 17). See SurfacePicture.swift.
 
@@ -219,4 +309,8 @@ fragment half4 deskSurfaceFragment(SurfaceVertex in [[stage_in]], constant Surfa
 
 fragment half4 feltWoolFragment(SurfaceVertex in [[stage_in]], constant SurfaceUniforms &u [[buffer(0)]]) {
     return wool(in.position.xy / u.scale, half4(1.0h), u.size, half4(u.light));
+}
+
+fragment half4 goldInkSwatchFragment(SurfaceVertex in [[stage_in]], constant SurfaceUniforms &u [[buffer(0)]]) {
+    return goldMud(in.position.xy / u.scale, half4(1.0h), u.size);
 }

@@ -35,6 +35,10 @@ enum SurfacePicture {
         picture("feltWoolFragment", size: size, scale: scale, kind: 0, dark: color, light: color, p: .zero)
     }
 
+    static func goldInk(size: CGSize, scale: CGFloat) -> UIImage? {
+        picture("goldInkSwatchFragment", size: size, scale: scale, kind: 0, dark: InkColor.gold.rgb, light: InkColor.gold.rgb, p: .zero)
+    }
+
     private static func picture(_ fragment: String, size: CGSize, scale: CGFloat, kind: Float, dark: RGB, light: RGB, p: SIMD4<Float>) -> UIImage? {
         let w = Int((size.width * scale).rounded()), h = Int((size.height * scale).rounded())
         guard w > 0, h > 0, w <= 8192, h <= 8192 else { return nil }
