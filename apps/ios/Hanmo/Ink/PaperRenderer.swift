@@ -15,6 +15,7 @@ struct StampInstance {
 private struct PaperGenUniforms { var a: SIMD4<Float> }
 private struct StepUniforms { var a: SIMD4<Float>; var b: SIMD4<Float> }
 private struct EraseUniforms { var seg: SIMD4<Float>; var p: SIMD4<Float> }
+private struct SealUniforms { var rect: SIMD4<Float>; var turn: SIMD4<Float>; var pigment: SIMD4<Float> }
 private struct CompositeUniforms {
     var rect: SIMD4<Float>
     var tint: SIMD4<Float>
@@ -51,6 +52,9 @@ final class PaperRenderer {
     private let copyPSO: MTLRenderPipelineState
     private let erasePSO: MTLRenderPipelineState
     private let eraseFinePSO: MTLRenderPipelineState
+    /// 印章: takes the ink under a seal's print off the sheet, and lays the paste in the detail layer.
+    private let sealCoverPSO: MTLRenderPipelineState?
+    private let sealFinePSO: MTLRenderPipelineState?
     /// Reads how much ink covers the sheet, coarsely, for whatever lies on the strokes (snow).
     private let sensePSO: MTLRenderPipelineState?
     private let sampler: MTLSamplerState
@@ -171,7 +175,7 @@ final class PaperRenderer {
         self.queue = queue
 
         func pipeline(_ vertex: String, _ fragment: String, _ formats: [MTLPixelFormat], additive: Bool = false, maximum: Bool = false, fading: Bool = false,
-                      covering: Bool = false, droppingAlpha: Bool = false) -> MTLRenderPipelineState? {
+                      covering: Bool = false, droppingAlpha: Bool = false, over: Bool = false) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
@@ -204,6 +208,14 @@ final class PaperRenderer {
                     a.sourceAlphaBlendFactor = .zero
                     a.destinationRGBBlendFactor = .oneMinusSourceAlpha
                     a.destinationAlphaBlendFactor = .one
+                }
+                if over {
+                    // The colour drawn, over what is there less the alpha drawn; alpha only fades.
+                    a.isBlendingEnabled = true
+                    a.sourceRGBBlendFactor = .one
+                    a.sourceAlphaBlendFactor = .zero
+                    a.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                    a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
                 }
                 if droppingAlpha {
                     // The smaller of the two alphas; the colour as it is.
@@ -239,6 +251,8 @@ final class PaperRenderer {
               let erase = pipeline("fs_vert", "erase_frag", [.rgba16Float, .rgba16Float], fading: true),
               let eraseFine = pipeline("fs_vert", "erase_fine_frag", [.rgba16Float], fading: true) else { return nil }
         sensePSO = pipeline("snow_fs_vert", "snow_sense_frag", [.r8Unorm])
+        sealCoverPSO = pipeline("fs_vert", "seal_cover_frag", [.rgba16Float, .rgba16Float], fading: true)
+        sealFinePSO = pipeline("fs_vert", "seal_fine_frag", [.rgba16Float], over: true)
         erasePSO = erase
         eraseFinePSO = eraseFine
         finePSO = fineP
@@ -768,6 +782,83 @@ final class PaperRenderer {
         }
         cb.commit()
         // Rubbing writes both pairs directly, including tiles that have already dried.
+        for y in (box.y0 / tileSize)...((box.y1 - 1) / tileSize) {
+            for x in (box.x0 / tileSize)...((box.x1 - 1) / tileSize) { baseDirtyTiles[y * tilesX + x] = true }
+        }
+        if stepOpen { stepBox = Self.union(stepBox, box) }
+        return box
+    }
+
+    // MARK: Seals
+
+    /// Lays a seal's print on the sheet: `cover` is how thick the paste lies over the seal's
+    /// face, 0…255, `center` and `size` where the face came down in sheet pixels, turned by
+    /// `rotation`. Returns the area that changed. Wants an undo step open to be undoable.
+    @discardableResult
+    func printSeal(cover: [UInt8], width cw: Int, height ch: Int, center: SIMD2<Float>, size: SIMD2<Float>,
+                   rotation: Float = 0, pigment: SIMD3<Float>) -> Box? {
+        guard !wet.isEmpty, let sealCoverPSO, let sealFinePSO, cw > 0, ch > 0, cover.count == cw * ch,
+              let cb = queue.makeCommandBuffer() else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: cw, height: ch, mipmapped: false)
+        d.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: d) else { return nil }
+        cover.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, cw, ch), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: cw) }
+
+        // Turned, its corners reach further out.
+        let c = abs(cos(rotation)), s = abs(sin(rotation))
+        let reach = SIMD2(size.x * c + size.y * s, size.x * s + size.y * c) / 2 + 1
+        let box: Box = (max(0, Int((center.x - reach.x).rounded(.down))), max(0, Int((center.y - reach.y).rounded(.down))),
+                        min(width, Int((center.x + reach.x).rounded(.up))), min(height, Int((center.y + reach.y).rounded(.up))))
+        guard box.x1 > box.x0, box.y1 > box.y0 else { return nil }
+        let fb: Box = (max(0, Int(Float(box.x0) * fineScale)), max(0, Int(Float(box.y0) * fineScale)),
+                       min(fineWidth, Int((Float(box.x1) * fineScale).rounded(.up))), min(fineHeight, Int((Float(box.y1) * fineScale).rounded(.up))))
+        // The detail layer is written directly, so what it held is kept first, as for the rubber.
+        if stepOpen, let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
+            let kept = pendingFine
+            let all = Self.union(kept?.box, fb)
+            if kept == nil || all != kept!.box, let blit = cb.makeBlitCommandEncoder() {
+                let snap = snapshot(blit, of: fine, all)
+                if let kept {
+                    copyBox(blit, from: kept.tex, at: (0, 0), size: (kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0),
+                            to: snap, at: (kept.box.x0 - all.x0, kept.box.y0 - all.y0))
+                }
+                blit.endEncoding()
+                pendingFine = (all, snap)
+            }
+        }
+        func uniforms(_ scale: Float) -> SealUniforms {
+            SealUniforms(rect: SIMD4(center.x, center.y, size.x / 2, size.y / 2) * scale,
+                         turn: SIMD4(cos(rotation), sin(rotation), 0, 0), pigment: SIMD4(pigment, 0))
+        }
+        func draw(_ enc: MTLRenderCommandEncoder, _ pso: MTLRenderPipelineState, _ area: Box, scale: Float) {
+            var u = uniforms(scale)
+            enc.setRenderPipelineState(pso)
+            enc.setScissorRect(MTLScissorRect(x: area.x0, y: area.y0, width: area.x1 - area.x0, height: area.y1 - area.y0))
+            enc.setFragmentBytes(&u, length: MemoryLayout<SealUniforms>.stride, index: 0)
+            enc.setFragmentTexture(tex, index: 0)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        for i in 0..<2 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = wet[i]
+            rp.colorAttachments[1].texture = dry[i]
+            for slot in 0..<2 {
+                rp.colorAttachments[slot].loadAction = .load
+                rp.colorAttachments[slot].storeAction = .store
+            }
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) { draw(enc, sealCoverPSO, box, scale: 1) }
+        }
+        if let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = fine
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) { draw(enc, sealFinePSO, fb, scale: fineScale) }
+            fineContent = Self.union(fineContent, fb)
+        }
+        cb.commit()
         for y in (box.y0 / tileSize)...((box.y1 - 1) / tileSize) {
             for x in (box.x0 / tileSize)...((box.x1 - 1) / tileSize) { baseDirtyTiles[y * tilesX + x] = true }
         }

@@ -16,10 +16,14 @@ struct DeskView: View {
     @StateObject private var canvas = CanvasController()
 
     private enum Panel: Identifiable {
-        case brush, ink, paper, desk, pen, share, eraser, copybook, effects
+        case brush, ink, paper, desk, pen, share, eraser, copybook, effects, seal
         var id: Self { self }
     }
     @State private var panel: Panel?
+    /// 印章: a seal is in the hand, and the paste box, its face and its size stand on the dock
+    /// where the inkstone, the water bowl and the gauge were.
+    @State private var sealing = false
+    @StateObject private var sealHand = SealHand()
     @State private var shareAnchor = ShareAnchor.Box()
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
@@ -180,6 +184,8 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
+        .onChanged(of: sealing) { canvas.setSeal($0 ? sealHand : nil) }
+        .onChanged(of: sealHand.seal) { _ in if sealing { canvas.setSeal(sealHand) } }
         .onChanged(of: snow) { canvas.setSnow($0, settled: artwork.snow?.fill ?? 0) }
         .onChanged(of: artwork.snow?.size) { _ in markDirty() }
         // A panel hangs on a button of one layout: when the desk turns or folds into another, it
@@ -277,7 +283,7 @@ struct DeskView: View {
                         waterBowl(side: bowl, rim: 4)
                     }
                     HStack(alignment: .center, spacing: 18) {
-                        LiveLoadGauge(meter: session.meter, color: inkColor)
+                        gauge()
                         paperCorner(landscape: true).frame(width: min(130, left * 0.36))
                     }
                 }
@@ -292,6 +298,8 @@ struct DeskView: View {
         .padding(padding)
         .frame(width: width - 24, height: height.map { $0 - 12 })
         .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
+        // The seal lying on the rest is drawn over the dock, and is cut off where the dock ends.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvas.setSealDock($0) }
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
@@ -600,6 +608,17 @@ struct DeskView: View {
             }
             .onChanged(of: restFrame) { onCanvasFrame($0) }
             .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar.padding(.bottom, insets.bottom) } }
+            .overlay(alignment: .bottom) {
+                if sealing, !canvas.placingCopybook {
+                    SealTipView(hand: sealHand)
+                        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+                        .padding(.bottom, insets.bottom + 14)
+                        .padding(.leading, insets.leading)
+                        .padding(.trailing, insets.trailing)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.spring(duration: 0.3), value: sealing)
             .overlay(alignment: .top) {
                 if dryShown {
                     dryNotice
@@ -712,24 +731,46 @@ struct DeskView: View {
     }
 
     /// 砚台，右下角换墨色。
+    /// With a seal in the hand the paste box stands in its place.
+    @ViewBuilder
     private func inkstone(side: CGFloat, rim: CGFloat) -> some View {
-        InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush)
-            .frame(width: side, height: side)
-            .overlay(alignment: .bottomTrailing) {
-                rimButton("paintpalette", label: "墨：颜色、浓淡、风干速度") { panel = .ink }
-                    .popover(isPresented: panelBinding(.ink)) { InkPanel(session: session).panelBackground() }
-                    .offset(x: rim, y: 4)
-            }
+        if sealing {
+            SealDish(hand: sealHand).frame(width: side, height: side)
+        } else {
+            InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush)
+                .frame(width: side, height: side)
+                .overlay(alignment: .bottomTrailing) {
+                    rimButton("paintpalette", label: "墨：颜色、浓淡、风干速度") { panel = .ink }
+                        .popover(isPresented: panelBinding(.ink)) { InkPanel(session: session).panelBackground() }
+                        .offset(x: rim, y: 4)
+                }
+        }
+    }
+
+    /// 含墨, or with a seal in the hand how large it prints.
+    @ViewBuilder
+    private func gauge(vertical: Bool = false) -> some View {
+        if sealing {
+            SealSizeGauge(hand: sealHand, vertical: vertical) { canvas.previewSeal($0) }
+        } else {
+            LiveLoadGauge(meter: session.meter, color: inkColor, vertical: vertical)
+        }
     }
 
     /// 清水盂：把笔伸进去涮动洗笔，水浑了点右下角换水。
+    /// With a seal in the hand its face lies in the bowl's place.
+    @ViewBuilder
     private func waterBowl(side: CGFloat, rim: CGFloat) -> some View {
-        InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush, water: true, epoch: session.waterEpoch)
-            .frame(width: side, height: side)
-            .overlay(alignment: .bottomTrailing) {
-                rimButton("arrow.triangle.2.circlepath", label: "换一盂清水") { session.changeWater() }
-                    .offset(x: rim, y: 4)
-            }
+        if sealing {
+            SealFaceView(hand: sealHand).frame(width: side, height: side)
+        } else {
+            InkstoneCanvas(brush: session.brushState, ink: session.ink, brushKind: session.brush, water: true, epoch: session.waterEpoch)
+                .frame(width: side, height: side)
+                .overlay(alignment: .bottomTrailing) {
+                    rimButton("arrow.triangle.2.circlepath", label: "换一盂清水") { session.changeWater() }
+                        .offset(x: rim, y: 4)
+                }
+        }
     }
 
     /// The tools, on a floating glass dock: down the right in landscape (the left, `onLeft`,
@@ -751,7 +792,7 @@ struct DeskView: View {
             // it: the rim buttons reach out to the gauge's right end.
             inkstone(side: bowl, rim: landscape ? 12 : 4)
             waterBowl(side: bowl, rim: landscape ? 12 : 4)
-            LiveLoadGauge(meter: session.meter, color: inkColor, vertical: !landscape)
+            gauge(vertical: !landscape)
                 .frame(width: landscape ? nil : gaugeWidth, height: landscape ? nil : bowl)
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
@@ -781,6 +822,8 @@ struct DeskView: View {
         .fixedSize(horizontal: false, vertical: !landscape)
         .frame(maxWidth: landscape ? nil : size.width - 24)
         .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
+        // The seal lying on the rest is drawn over the dock, and is cut off where the dock ends.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvas.setSealDock($0) }
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding(landscape ? EdgeInsets(top: 12, leading: onLeft ? 12 : 0, bottom: 12, trailing: onLeft ? 0 : 12)
                            : EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
@@ -799,7 +842,7 @@ struct DeskView: View {
                     inkstone(side: bowl, rim: 2)
                     waterBowl(side: bowl, rim: 2)
                 }
-                LiveLoadGauge(meter: session.meter, color: inkColor)
+                gauge()
                 paperCorner(landscape: true).frame(width: left * 0.66)
             }
             .frame(width: left)
@@ -811,6 +854,8 @@ struct DeskView: View {
         .padding(12)
         .frame(width: size.width - 24)
         .dockSurface(radii: dockRadii, fallback: corner, light: desk.isLight)
+        // The seal lying on the rest is drawn over the dock, and is cut off where the dock ends.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvas.setSealDock($0) }
         .environment(\.colorScheme, desk.isLight ? .light : .dark)
         .padding([.horizontal, .bottom], 12)
     }
@@ -818,8 +863,13 @@ struct DeskView: View {
     private var brushDock: some View {
         // Bigger brushes where the screen has the room.
         let dockScale: CGFloat = compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
-        return BrushDock(session: session, meter: session.meter, scale: dockScale) { kind in
-            if session.erasing {
+        var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, sealing: sealing) { kind in
+            if sealing {
+                // Taking a brush puts the seal down.
+                sealing = false
+                session.erasing = false
+                session.brush = kind
+            } else if session.erasing {
                 session.erasing = false
                 session.brush = kind
             } else if session.brush.id == kind.id {
@@ -830,8 +880,26 @@ struct DeskView: View {
         } onRubber: {
             // The first touch picks the rubber up; a touch while it is in the hand opens its
             // settings. Taking a brush from the rest puts it down.
-            if session.erasing { panel = .eraser } else { session.erasing = true }
+            if sealing {
+                sealing = false
+                session.erasing = true
+            } else if session.erasing { panel = .eraser } else { session.erasing = true }
+        } onSeal: {
+            // The seal is a tool like the rest: taking it up puts the brush or the rubber down,
+            // and taking one of them puts it down. A touch while it is in the hand brings up the
+            // seals to choose from.
+            if sealing {
+                panel = .seal
+            } else {
+                canvas.setPlacingCopybook(false)
+                sealing = true
+            }
         }
+        dock.sealPanel = panelBinding(.seal)
+        dock.onSealFrame = { canvas.setSealRest($0) }
+        dock.sealSolid = SealArt.solid
+        dock.sealChoices = AnyView(SealPanel(hand: sealHand) { panel = nil }.panelBackground())
+        return dock
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !compact { brushHeight = $0 } }
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
         // On a view of its own: two popovers on one view do not both present.
@@ -840,6 +908,7 @@ struct DeskView: View {
                 EraserPanel(session: session, hasGuides: artwork.guide.style != .none).panelBackground()
             }
         }
+
     }
 
     private func paperCorner(landscape: Bool) -> some View {

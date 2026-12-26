@@ -241,6 +241,29 @@ struct BrushHead: View {
     }
 }
 
+/// 印章: a jade seal lying after the brushes, its face to the left and red with paste. Along it:
+/// the maker's lines and a spray of plum cut into its side, a band of scrolls round its shoulder,
+/// and the bridge its cord runs through. The picture is rendered ahead of time.
+struct SealStone: View {
+    var scale: CGFloat = 1
+
+    /// How far the paste has crept up the stone from its face, and the stone's thickness, in points.
+    static func metrics(scale: CGFloat = 1) -> (bare: CGFloat, thickness: CGFloat) { (24 * scale, 30 * scale) }
+
+    var body: some View {
+        if let picture = SealArt.side {
+            // The picture has a little room round the stone, for the tassel's spread.
+            let height = Self.metrics(scale: scale).thickness * 1.24
+            Color.clear.overlay(alignment: .leading) {
+                Image(uiImage: picture)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: height * picture.size.width / max(picture.size.height, 1), height: height)
+            }
+        }
+    }
+}
+
 /// A block rubber lying among the brushes, its rubbing end to the left; the paper sleeve runs off
 /// the right edge.
 struct RubberBlock: View {
@@ -335,14 +358,24 @@ struct RubberBlock: View {
 }
 
 /// The brushes, laid so that only their heads reach in from the edge of the screen, and the rubber
-/// after them. The one in use is drawn further out.
+/// and the seal after them. The one in use is drawn further out.
 struct BrushDock: View {
     @CurrentDesk private var desk
     @ObservedObject var session: DeskSession
     @ObservedObject var meter: LoadMeter
     var scale: CGFloat = 1.4
+    /// 印章: the seal is in the hand, and everything else back on the rest.
+    var sealing = false
     let onPick: (BrushKind) -> Void
     let onRubber: () -> Void
+    let onSeal: () -> Void
+    /// The seals to choose from, shown from the seal itself.
+    var sealPanel: Binding<Bool> = .constant(false)
+    var sealChoices: AnyView?
+    /// Where the seal's picture lies, in the window; and whether the stone itself is shown
+    /// there in its place, to fly to the sheet and back.
+    var onSealFrame: (CGRect) -> Void = { _ in }
+    var sealSolid = false
 
     private var slide: CGFloat { 46 * scale }
 
@@ -350,7 +383,7 @@ struct BrushDock: View {
         VStack(alignment: .trailing, spacing: 6 * scale) {
             ForEach(BrushKind.presets) { kind in
                 // With the rubber in the hand, every brush is back on the rest.
-                let selected = kind.id == session.brush.id && !session.erasing
+                let selected = kind.id == session.brush.id && !session.erasing && !sealing
                 let m = BrushHead.metrics(kind, scale: scale)
                 let rgb = session.brushState.inkRGB
                 Button {
@@ -379,15 +412,53 @@ struct BrushDock: View {
                 .accessibilityLabel("毛笔 \(kind.localizedName)")
             }
             rubber
+            seal
         }
         .animation(.spring(duration: 0.35, bounce: 0.25), value: session.brush.id)
         .animation(.spring(duration: 0.35, bounce: 0.25), value: session.erasing)
+        .animation(.spring(duration: 0.35, bounce: 0.25), value: sealing)
     }
 }
 
 private extension BrushDock {
+    var seal: some View {
+        let selected = sealing
+        let m = SealStone.metrics(scale: scale)
+        return Button(action: onSeal) {
+            HStack(spacing: 9) {
+                Text("印章")
+                    .font(.system(size: 11, weight: selected ? .bold : .regular, design: .serif))
+                    .tracking(1)
+                    .foregroundStyle(desk.textColor.opacity(selected ? 0.95 : 0.55))
+                    .shadow(color: desk.textShadow, radius: 1, y: 1)
+                    .fixedSize()
+                SealStone(scale: scale)
+                    .opacity(sealSolid ? 0 : 1)
+                    // Its head runs off the end of the rest, as the brushes' handles do.
+                    .frame(width: m.bare + 43 * scale + slide, height: m.thickness + 8)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        // The picture lies at the leading edge, this high and as wide as it is drawn.
+                        let high = m.thickness * 1.24
+                        let wide = high * (SealArt.side.map { $0.size.width / max($0.size.height, 1) } ?? 2.27)
+                        onSealFrame(CGRect(x: frame.minX, y: frame.midY - high / 2, width: wide, height: high))
+                    }
+                    .shadow(color: .black.opacity(selected ? 0.5 : 0.6), radius: selected ? 7 : 2.5, x: selected ? 5 : 2, y: selected ? 10 : 3)
+            }
+            .frame(height: max(30, m.thickness + 10))
+            .padding(.leading, 10)
+            .fixedSize()
+            .contentShape(Rectangle())
+            // Shorter than a brush, it has less far to go back to leave as much of itself showing.
+            .offset(x: selected ? 0 : slide * 0.55)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("印章")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .popover(isPresented: sealPanel, arrowEdge: .trailing) { sealChoices }
+    }
+
     var rubber: some View {
-        let selected = session.erasing
+        let selected = session.erasing && !sealing
         let m = RubberBlock.metrics(scale: scale)
         return Button(action: onRubber) {
             HStack(spacing: 9) {

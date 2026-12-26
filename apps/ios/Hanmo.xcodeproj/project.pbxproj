@@ -34,9 +34,11 @@
 		88AE323D784DAC1505907C87 /* PaperSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9193A86ACE0FD2F679211920 /* PaperSwap.swift */; };
 		8D6260270A5A53FE07D43C5E /* DeskSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */; };
 		8DA764E069EE20D5E0E314C8 /* SheetEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55B5F1AEC0D733D5078A647 /* SheetEditor.swift */; };
+		8ECB245A8B9188A0D6BFE247 /* Seal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA3BA1B958138A52EEE56E7 /* Seal.swift */; };
 		8F6F120B0E826326121D2831 /* SampleBaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906171B8197800249332F22C /* SampleBaker.swift */; };
 		9255F871B2CE0FA3C18A820B /* PaywallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54E836CED8DE2CE37E7DE151 /* PaywallView.swift */; };
 		9393BAC83142C1D27E5050DB /* DemoScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B2C8DB29F6F86268F3D1536 /* DemoScript.swift */; };
+		945E17EB25BD51582AA51BFA /* SealTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70B3CF9D6EFF733F650A6967 /* SealTray.swift */; };
 		A05B49466645D914671D0D2F /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03567323D168088A2502C0 /* GalleryView.swift */; };
 		A8EC182BE8D4B6390D0B1EDF /* InkRebuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93708C4BE94A5C24F75E217 /* InkRebuild.swift */; };
 		A95D087FFDFAEADF63132076 /* StrokeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 363AB205774D602DDBA85F8F /* StrokeEngine.swift */; };
@@ -46,10 +48,12 @@
 		C10C74D51DAAA04BC70D8B4E /* DeskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB045AE0E8E3C311F852523 /* DeskView.swift */; };
 		C9129CFAA677356CEB3F38C9 /* Snow.metal in Sources */ = {isa = PBXBuildFile; fileRef = A31153FF643D4D81EAF4A947 /* Snow.metal */; };
 		E1107CD3C0C19387254CEB34 /* SnowLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FECA99E25FFE8556DCB2304 /* SnowLayer.swift */; };
+		E35098C3E0843BECAD9B946F /* Seals in Resources */ = {isa = PBXBuildFile; fileRef = 5EF24A9F04D877C2A2E1EE8D /* Seals */; };
 		E665D810E9E76E0462E5BD1D /* InkRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C1B452EE3F81EEE2E67A7CA /* InkRecording.swift */; };
 		F045BCE30E334C1BFA27CB6D /* PaperSwap.metal in Sources */ = {isa = PBXBuildFile; fileRef = 1E333D4CCB3BE0A9311C141C /* PaperSwap.metal */; };
 		F08FE9463D302807637ADDA5 /* PaperRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */; };
 		F1BC72C5FCEC19B835FD7420 /* PlaybackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 430C13A157AEFCFAC153AECC /* PlaybackView.swift */; };
+		F732990914E96BDABC01C612 /* SealArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ACAF5538935A65C3F3ABC92 /* SealArt.swift */; };
 		F9FD2164B497EC2F7E2ACDAB /* HanmoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 420FBFFADB3A33F8004F8A93 /* HanmoApp.swift */; };
 		FA0911FFBF91042B6BB92C45 /* ProStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 706B6D63A5E5CE29C7F93169 /* ProStore.swift */; };
 		FD8DC0942071EC6853C63126 /* Paper.metal in Sources */ = {isa = PBXBuildFile; fileRef = 60CC0AAA6C8A1EB26AF03168 /* Paper.metal */; };
@@ -71,11 +75,14 @@
 		46FCD0362B75C4E8AB6A1661 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
 		4BB045AE0E8E3C311F852523 /* DeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskView.swift; sourceTree = "<group>"; };
 		54E836CED8DE2CE37E7DE151 /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
+		5EF24A9F04D877C2A2E1EE8D /* Seals */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Seals; path = Hanmo/Seals; sourceTree = SOURCE_ROOT; };
 		60CC0AAA6C8A1EB26AF03168 /* Paper.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Paper.metal; sourceTree = "<group>"; };
+		6ACAF5538935A65C3F3ABC92 /* SealArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SealArt.swift; sourceTree = "<group>"; };
 		6B2FD12936AADA3643C20511 /* SurfacePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfacePicture.swift; sourceTree = "<group>"; };
 		6BB19C27D27F685BBE90BA20 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		6EC1B1FAE8DF2AF7DFE1E761 /* Glass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 		706B6D63A5E5CE29C7F93169 /* ProStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStore.swift; sourceTree = "<group>"; };
+		70B3CF9D6EFF733F650A6967 /* SealTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SealTray.swift; sourceTree = "<group>"; };
 		73E7100B3E836BB080BB13B0 /* DeskObjects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskObjects.swift; sourceTree = "<group>"; };
 		767271640C70B92D488A5F0F /* CoupletShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoupletShare.swift; sourceTree = "<group>"; };
 		795F24F1A215E39DC1EA6603 /* Hanmo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Hanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -105,6 +112,7 @@
 		EF42493A12CEF16F9E647804 /* Compat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compat.swift; sourceTree = "<group>"; };
 		F084301ECD06A473EA951A51 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
 		F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FAA3BA1B958138A52EEE56E7 /* Seal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Seal.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -119,6 +127,7 @@
 				F084301ECD06A473EA951A51 /* Panels.swift */,
 				9193A86ACE0FD2F679211920 /* PaperSwap.swift */,
 				430C13A157AEFCFAC153AECC /* PlaybackView.swift */,
+				70B3CF9D6EFF733F650A6967 /* SealTray.swift */,
 				2E666C46B69E38D26576DE28 /* SharePanel.swift */,
 				A55B5F1AEC0D733D5078A647 /* SheetEditor.swift */,
 				6B2FD12936AADA3643C20511 /* SurfacePicture.swift */,
@@ -185,6 +194,7 @@
 				9A525DF8BBF5BA80BFB9AC91 /* InfoPlist.xcstrings */,
 				EA4B5D875DA5525EE6433CE6 /* Localizable.xcstrings */,
 				F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */,
+				5EF24A9F04D877C2A2E1EE8D /* Seals */,
 				D5F8D31F077AAE178C104769 /* App */,
 				1BCCE1A15B33E10EF15EE054 /* Desk */,
 				C29097638A58B8E13916D0C5 /* Gallery */,
@@ -208,6 +218,8 @@
 				CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */,
 				E89355923FCBFDB62102C2AA /* PlaybackVideo.swift */,
 				A972A6088EA4A0CBBABD5CBB /* ReplayProbe.swift */,
+				FAA3BA1B958138A52EEE56E7 /* Seal.swift */,
+				6ACAF5538935A65C3F3ABC92 /* SealArt.swift */,
 				8FECA99E25FFE8556DCB2304 /* SnowLayer.swift */,
 				363AB205774D602DDBA85F8F /* StrokeEngine.swift */,
 			);
@@ -335,6 +347,7 @@
 				820F7D3166D2A833267F25A8 /* Localizable.xcstrings in Resources */,
 				189970F98EC58FAE94E1F844 /* PrivacyInfo.xcprivacy in Resources */,
 				20704C7B7F9765D492F56F81 /* SampleWorks in Resources */,
+				E35098C3E0843BECAD9B946F /* Seals in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -377,6 +390,9 @@
 				FA0911FFBF91042B6BB92C45 /* ProStore.swift in Sources */,
 				584E4B41059BEB3D74DBE339 /* ReplayProbe.swift in Sources */,
 				8F6F120B0E826326121D2831 /* SampleBaker.swift in Sources */,
+				8ECB245A8B9188A0D6BFE247 /* Seal.swift in Sources */,
+				F732990914E96BDABC01C612 /* SealArt.swift in Sources */,
+				945E17EB25BD51582AA51BFA /* SealTray.swift in Sources */,
 				A99650E49CB88A01A7BCF445 /* SettingsView.swift in Sources */,
 				25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */,
 				8DA764E069EE20D5E0E314C8 /* SheetEditor.swift in Sources */,
