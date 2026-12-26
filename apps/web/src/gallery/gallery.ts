@@ -230,7 +230,7 @@ export class GalleryScreen {
   /** The work cannot be opened, moved or changed yet: its files are still coming in, or its ink is
    *  still being written. */
   private busy(work: Artwork) {
-    return store.incoming.has(work.id) || store.preparing.has(work.id);
+    return store.incoming.has(work.id) || store.preparing.has(work.id) || store.deferred.has(work.id);
   }
 
   /** The grey of a placeholder, breathing gently. */
