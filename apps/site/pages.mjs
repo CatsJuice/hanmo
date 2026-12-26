@@ -221,6 +221,9 @@ ${list(p.noCollect)}
     <h2>${p.storageTitle}</h2>
 ${list(p.storage)}
 
+    <h2>${p.purchaseTitle}</h2>
+${list(p.purchase)}
+
     <h2>${p.hostingTitle}</h2>
     <p>${fill(p.hosting)}</p>
 
