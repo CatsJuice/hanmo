@@ -57,11 +57,12 @@ static float fbm(float2 p) {
 static constant float2 GOLD_LIGHT = float2(-0.6, -0.8);
 
 // Metal has no colour of its own to speak of, only what it mirrors: tone 0 is a dark room, 0.5
-// the wall, 1 the lamp.
+// the wall, 1 the lamp. The shade leans to orange: a dark yellow reads as olive green, on red
+// paper most of all.
 static float3 goldRamp(float tone) {
-    float3 c = mix(float3(0.40, 0.25, 0.02), float3(0.78, 0.60, 0.07), smoothstep(0.0, 0.45, tone));
-    c = mix(c, float3(0.98, 0.86, 0.25), smoothstep(0.4, 0.8, tone));
-    return mix(c, float3(1.0, 0.98, 0.70), smoothstep(0.8, 1.2, tone));
+    float3 c = mix(float3(0.50, 0.30, 0.04), float3(0.84, 0.61, 0.13), smoothstep(0.0, 0.45, tone));
+    c = mix(c, float3(1.0, 0.85, 0.32), smoothstep(0.4, 0.8, tone));
+    return mix(c, float3(1.0, 0.97, 0.78), smoothstep(0.8, 1.15, tone));
 }
 
 // MARK: Paper structure
@@ -527,7 +528,7 @@ static float3 goldColor(texture2d<float> fine, texture2d<float> stroke, sampler 
     float seen = clamp(pxCM / 50.0, 0.3, 1.0);
     float3 n = normalize(float3(-relief - folds * 1.05 - flake * 0.28 * seen, 1.0));
     float facing = dot(n.xy, GOLD_LIGHT);
-    float tone = 0.62 + (0.85 + 0.2 * wetness) * facing + 0.06 * (0.5 - uv.y);
+    float tone = 0.69 + (1.0 + 0.2 * wetness) * facing + 0.06 * (0.5 - uv.y);
     // Now and then a flake catches the lamp.
     float spark = step(0.985, hash21(cell + 13.0)) * smoothstep(-0.1, 0.25, facing) * seen;
     float3 c = goldRamp(tone + 0.35 * spark);

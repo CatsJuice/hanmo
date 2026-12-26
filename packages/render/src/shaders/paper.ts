@@ -411,7 +411,7 @@ vec3 goldColor(vec2 uv, float wetness) {
   float seen = clamp(pxCM / 50.0, 0.3, 1.0);
   vec3 n = normalize(vec3(-relief - folds * 1.05 - flake * 0.28 * seen, 1.0));
   float facing = dot(n.xy, GOLD_LIGHT);
-  float tone = 0.62 + (0.85 + 0.2 * wetness) * facing + 0.06 * (0.5 - uv.y);
+  float tone = 0.69 + (1.0 + 0.2 * wetness) * facing + 0.06 * (0.5 - uv.y);
   // Now and then a flake catches the lamp.
   float spark = step(0.985, hash21(cell + 13.0)) * smoothstep(-0.1, 0.25, facing) * seen;
   vec3 c = goldRamp(tone + 0.35 * spark);
