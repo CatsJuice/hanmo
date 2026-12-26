@@ -24,6 +24,12 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "node scripts/build-xhs.mjs && exec python3 -m http.server 5182 -d apps/web/dist-xhs"],
       "port": 5182
+    },
+    {
+      "name": "design",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "5191", "-d", "design"],
+      "port": 5191
     }
   ]
 }
