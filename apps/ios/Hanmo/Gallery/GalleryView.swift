@@ -62,8 +62,12 @@ struct GalleryView: View {
         }
         .sheet(isPresented: $creating, onDismiss: {
             // The desk is presented over the gallery, so wait for this sheet to be gone.
-            if let work = created { onOpen(work) }
+            guard let work = created else { return }
             created = nil
+            // And for SwiftUI to be done putting it away: opening a work commits the flight's
+            // transaction there and then, and a layout from in here, while SwiftUI still holds
+            // the sheet's state, is an exclusive access violation, which is a crash.
+            DispatchQueue.main.async { onOpen(work) }
         }) {
             NewWorkSheet { work in
                 var work = work
