@@ -246,6 +246,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// taken away goes on saying where it is after the new one has spoken, and it is nowhere
     /// on the dock: the last word that is on the dock is the one believed.
     private var sealRestsSaid: [CGRect] = []
+    /// The stone is to be made shortly, the rest having been heard of.
+    private var stoneDue = false
     private var sealLain = CGRect.zero
     private var sealLainSpeed = CGPoint.zero
     /// The shape of the seal last taken up: which stone lies there.
@@ -830,8 +832,24 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func setSealRest(_ frame: CGRect) {
         sealRestsSaid.append(frame)
         if sealRestsSaid.count > 8 { sealRestsSaid.removeFirst() }
-        readyStone()
-        flyStone(dt: 0)
+        // The stone is a scene of its own and slow to make. The rest is first heard of while the
+        // desk is being laid, with the sheet waiting to fly to it: the stone is made after that.
+        guard sealModel == nil, sealHand == nil else {
+            readyStone()
+            flyStone(dt: 0)
+            return
+        }
+        guard !stoneDue else { return }
+        stoneDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            let fresh = self.sealModel == nil
+            self.readyStone()
+            self.flyStone(dt: 0)
+            guard fresh else { return }
+            self.sealHolder.alpha = 0
+            UIView.animate(withDuration: 0.3) { self.sealHolder.alpha = 1 }
+        }
     }
 
     override func didMoveToWindow() {

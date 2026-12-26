@@ -1,3 +1,4 @@
+import Accelerate
 import Metal
 import QuartzCore
 import UIKit
@@ -1520,7 +1521,7 @@ final class PaperRenderer {
         data.withUnsafeBytes { raw in
             let pixels = raw.baseAddress! + headerBytes
             // Gold is a number below zero in alpha: as a half float, one with its sign bit set.
-            hasGold = (0..<(w * h)).contains { pixels.loadUnaligned(fromByteOffset: $0 * 8 + 6, as: UInt16.self) > 0x8000 }
+            hasGold = Self.holdsGold(pixels, count: w * h)
             if fullW == fineWidth, fullH == fineHeight {
                 fine.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 8)
                 fineContent = (x, y, x + w, y + h)
@@ -1546,6 +1547,30 @@ final class PaperRenderer {
             fineContent = (max(0, Int(Double(x) * sx)), max(0, Int(Double(y) * sy)),
                            min(fineWidth, Int((Double(x + w) * sx).rounded(.up))), min(fineHeight, Int((Double(y + h) * sy).rounded(.up))))
         }
+    }
+
+    /// Whether any of `count` RGBA16F pixels has gold in it: a number below zero in alpha, as a
+    /// half float one with its sign bit set. Every pixel of a sheet is looked at on the way to
+    /// the desk, so this is done a block at a time by vDSP rather than one by one.
+    private static func holdsGold(_ pixels: UnsafeRawPointer, count: Int) -> Bool {
+        let alpha = pixels + 6
+        guard Int(bitPattern: alpha) % MemoryLayout<UInt16>.alignment == 0 else {
+            return (0..<count).contains { alpha.loadUnaligned(fromByteOffset: $0 * 8, as: UInt16.self) > 0x8000 }
+        }
+        let halves = alpha.assumingMemoryBound(to: UInt16.self)
+        let block = 1 << 16
+        var floats = [Float](repeating: 0, count: block)
+        var at = 0
+        while at < count {
+            let n = min(block, count - at)
+            var most: Float = 0
+            // Every fourth half is an alpha.
+            vDSP_vfltu16(halves + at * 4, 4, &floats, 1, vDSP_Length(n))
+            vDSP_maxv(floats, 1, &most, vDSP_Length(n))
+            if most > 0x8000 { return true }
+            at += n
+        }
+        return false
     }
 
     /// Files from before there was gold hold the strokes' cover, above zero, where gold now goes.

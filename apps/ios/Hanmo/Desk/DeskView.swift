@@ -8,6 +8,8 @@ struct DeskView: View {
     @State var artwork: Artwork
     /// Where the canvas sits on screen, for the zoom out of and back into the gallery.
     var onCanvasFrame: (CGRect) -> Void = { _ in }
+    /// The work's ink is on the sheet: the desk is as it was left.
+    var onLaid: () -> Void = {}
     let onClose: () -> Void
 
     @StateObject private var session = DeskSession()
@@ -25,6 +27,8 @@ struct DeskView: View {
     @State private var sealing = false
     @StateObject private var sealHand = SealHand()
     @State private var shareAnchor = ShareAnchor.Box()
+    /// The work's ink has been read and put on the sheet.
+    @State private var laid = false
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
     @State private var confirmingClear = false
@@ -157,7 +161,7 @@ struct DeskView: View {
                 .ignoresSafeArea()
             }
         }
-        .task { open() }
+        .task { await lay() }
         .onChanged(of: artwork.paperID) { _ in
             canvas.setPaper(artwork.paper)
             markDirty()
@@ -177,7 +181,10 @@ struct DeskView: View {
             markDirty()
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
-        .onChanged(of: sealing) { canvas.setSeal($0 ? sealHand : nil) }
+        .onChanged(of: sealing) { on in
+            if on { sealHand.takeUp() }
+            canvas.setSeal(on ? sealHand : nil)
+        }
         .onChanged(of: sealHand.seal) { _ in if sealing { canvas.setSeal(sealHand) } }
         .onChanged(of: snow) { canvas.setSnow($0, settled: artwork.snow?.fill ?? 0) }
         .onChanged(of: artwork.snow?.size) { _ in markDirty() }
@@ -196,6 +203,8 @@ struct DeskView: View {
             }
         }
         .persistentSystemOverlays(.hidden)
+        // Not before the work's own ink is on the sheet.
+        .allowsHitTesting(laid)
     }
 
     // MARK: Pieces
@@ -1159,12 +1168,24 @@ struct DeskView: View {
 
     // MARK: Loading & saving
 
-    private func open() {
+    /// The work the desk opens with. Its ink is read off the main thread, so the sheet flying in
+    /// from the gallery is not held up; until it is down, nothing on the desk is touched or saved.
+    private func lay() async {
+        let sheet = await store.loadSheet(for: artwork)
+        guard !Task.isCancelled else { return }
+        open(sheet)
+        laid = true
+        onLaid()
+    }
+
+    /// Puts `artwork` on the desk, with its ink as given or else read here and now.
+    private func open(_ sheet: (ink: Data?, fine: Data?, recording: InkRecording?)? = nil) {
+        let sheet = sheet ?? (store.loadInk(for: artwork), store.loadFine(for: artwork), store.loadRecording(for: artwork))
         canvas.setPaper(artwork.paper)
         canvas.setGuide(artwork.guide)
         canvas.setEvaporation(session.ink.evaporation)
-        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
-                      fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
+        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: sheet.ink,
+                      fine: sheet.fine, recording: sheet.recording)
         setDecor()
         // The snow lies again as deep as it had grown when the work was put away.
         canvas.setSnow(snow, settled: artwork.snow?.fill ?? 0)
@@ -1226,6 +1247,8 @@ struct DeskView: View {
         saveTask?.cancel()
         // Whatever is on the desk while a sample is put back is not to be kept.
         if resetting { return }
+        // Nor a sheet still bare, its ink not yet read: that would be saved over the ink.
+        guard laid else { return }
         // How deep the snow lies now goes with the work, and into its thumbnail.
         let fill = artwork.snow != nil ? canvas.snowFill : nil
         let settled = fill != nil && abs((fill ?? 0) - (artwork.snow?.fill ?? 0)) > 0.02
