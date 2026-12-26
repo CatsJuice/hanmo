@@ -367,6 +367,9 @@ struct BrushDock: View {
     /// How many of the brushes lie on the rest, where there is not the room for them all: the one
     /// in use is always among them, and the others are a touch away, in its panel.
     var count = BrushKind.presets.count
+    /// The dock's left edge, in the window: the brush in use comes out no further than leaves
+    /// its name on the dock, where the dock is narrower than the brush is long.
+    var leading: CGFloat?
     /// 印章: the seal is in the hand, and everything else back on the rest.
     var sealing = false
     let onPick: (BrushKind) -> Void
@@ -385,6 +388,16 @@ struct BrushDock: View {
     /// The first of the brushes shown, of those there are: it moves only when the brush in use
     /// would otherwise be left out.
     @State private var first: Int?
+    /// Where each brush's row starts, in the window, drawn out as far as it goes.
+    @State private var rowStart: [String: CGFloat] = [:]
+
+    /// How far back the brush in use stays, for its name to keep clear of the dock's edge.
+    private func held(_ id: String) -> CGFloat {
+        guard let leading, let start = rowStart[id] else { return 0 }
+        // Its name is set bolder, and so wider, than on the rest: on the narrowest dock it lies
+        // a little further back than the others for that.
+        return min(slide + 14, max(0, leading + 6 - start))
+    }
 
     /// How tall the rest stands with `count` brushes on it, the rubber and the seal after them:
     /// with its thickest brushes, so that it is no taller whichever are shown.
@@ -474,9 +487,11 @@ struct BrushDock: View {
                     .padding(.leading, 10)
                     .fixedSize()
                     .contentShape(Rectangle())
-                    .offset(x: selected ? 0 : slide)
+                    .offset(x: selected ? held(kind.id) : slide)
                 }
                 .buttonStyle(.plain)
+                // The button's own frame: where the row lies before it is slid either way.
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX.rounded() } action: { rowStart[kind.id] = $0 }
                 .accessibilityLabel("毛笔 \(kind.localizedName)")
                 .transition(.opacity)
             }

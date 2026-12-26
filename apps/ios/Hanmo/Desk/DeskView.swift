@@ -828,7 +828,7 @@ struct DeskView: View {
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
             if landscape {
-                brushDock(count: sideBrushes(height: size.height))
+                brushDock(count: sideBrushes(height: size.height), margin: onLeft ? 12 : 0)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, -14)
                     .touchesInside()
@@ -895,7 +895,8 @@ struct DeskView: View {
         .padding([.horizontal, .bottom], 12)
     }
 
-    private func brushDock(count: Int) -> some View {
+    /// `margin`: how far in from the layer's left edge the dock itself starts.
+    private func brushDock(count: Int, margin: CGFloat = 12) -> some View {
         var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, count: count, sealing: sealing) { kind in
             if sealing {
                 // Taking a brush puts the seal down.
@@ -929,6 +930,7 @@ struct DeskView: View {
             }
         }
         dock.sealPanel = panelBinding(.seal)
+        dock.leading = dockFrame.width > 1 ? dockFrame.minX + margin : nil
         dock.onSealFrame = { canvas.setSealRest($0) }
         dock.sealSolid = SealArt.solid
         dock.sealChoices = AnyView(SealPanel(hand: sealHand) { panel = nil }.panelBackground())
