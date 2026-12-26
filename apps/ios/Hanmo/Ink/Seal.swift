@@ -290,8 +290,11 @@ final class SealHand: ObservableObject {
     /// How long the longer side of the print is on the sheet. Any seal in the hand is cut to
     /// this size; kept from one sitting to the next.
     @Published var sizeCM: Double = SealHand.keptSize {
-        didSet { UserDefaults.standard.set(sizeCM, forKey: SealHand.sizeKey) }
+        didSet { if !trial { UserDefaults.standard.set(sizeCM, forKey: SealHand.sizeKey) } }
     }
+    /// A hand that is only trying a seal out, on the welcome's sheet: the size it is given
+    /// there is not what the desk's is kept at.
+    private let trial: Bool
     static let sizes: ClosedRange<Double> = 1.2...6
     private static let sizeKey = "seal.sizeCM"
     private static var keptSize: Double {
@@ -315,6 +318,13 @@ final class SealHand: ObservableObject {
 
     /// Paste on the face: 1 is a full coat, past that it is too thick.
     private var paste = [Float](repeating: 0, count: SealGrid.count)
+
+    init(trial: Bool = false) {
+        self.trial = trial
+        // The welcome's sheet has the seal out from the start; a desk reads it when it is
+        // first taken up.
+        if trial { load() }
+    }
 
     /// The seal taken in the hand: its face is read, if it has not been yet.
     func takeUp() {
