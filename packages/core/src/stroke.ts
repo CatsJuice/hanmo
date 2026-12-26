@@ -51,6 +51,10 @@ export class StampList {
     return false;
   }
 
+  get isEmpty() {
+    return this.count === 0;
+  }
+
   get view() {
     return this.data.subarray(0, this.count * STAMP_FLOATS);
   }
@@ -114,6 +118,7 @@ export class StrokeEngine {
   /** The speed the hand had a moment ago: what carries the brush on as it lifts. */
   private momentum = 0;
   private heading: Vec2 = [0, 1];
+  private pendingStep = 0;
   /**
    * 0…1: how far a pen has come into the stroke (露锋). A brush lands on the very point of its
    * hairs, so the footprint opens from nothing over the first stretch however hard the pen hits
@@ -122,6 +127,10 @@ export class StrokeEngine {
   private entry = 1;
 
   constructor(readonly brush: BrushState) {}
+
+  get hasPendingStamps() {
+    return this.stamps.count > 0 || this.seepStamps.count > 0;
+  }
 
   private get maxWidth() {
     return Math.max(2, this.brush.maxWidthCM * this.pxPerCM);
@@ -215,7 +224,7 @@ export class StrokeEngine {
   /** `seed` repeats a recorded stroke's bristle pattern; leave it out for a fresh one. */
   begin(s: BrushSample, seed?: number) {
     this.isActive = true;
-    this.lastSample = { ...s };
+    this.lastSample = { ...s, position: [...s.position], azimuth: [...s.azimuth] };
     this.isPencil = s.isPencil;
     this.root = [...s.position];
     this.aim = [...s.position];
@@ -226,6 +235,8 @@ export class StrokeEngine {
     this.distance = 0;
     this.dwell = 0;
     this.momentum = 0;
+    this.heading = [0, 1];
+    this.pendingStep = 0;
     this._seed = seed ?? Math.random();
     this.entry = this.entryAt(s.time);
     this.press = this.targetPress(s) * 0.5;
@@ -237,9 +248,10 @@ export class StrokeEngine {
 
   move(s: BrushSample) {
     if (!this.isActive) return;
-    this.lastSample = { ...s, position: [...s.position] };
-    const dt = Math.min(0.05, Math.max(1 / 480, s.time - this.lastTime));
-    this.lastTime = s.time;
+    const rawDT = s.time - this.lastTime;
+    this.lastSample = { ...s, position: [...s.position], azimuth: [...s.azimuth] };
+    const dt = Math.min(0.05, Math.max(1 / 480, rawDT));
+    if (s.time > this.lastTime) this.lastTime = s.time;
 
     // Stabiliser: follow the hand through a low-pass filter.
     const steady = this.brush.stabilizer * this.brush.stabilizer * 0.11;
@@ -289,27 +301,44 @@ export class StrokeEngine {
     const sx = newRoot[0] - this.root[0], sy = newRoot[1] - this.root[1];
     const segLength = len(sx, sy);
     if (segLength > 0.25) {
+      const totalStep = segLength + this.pendingStep;
+      this.pendingStep = 0;
       this.heading = [sx / segLength, sy / segLength];
       this.speed += (segLength / dt - this.speed) * 0.35;
       const spacing = Math.max(0.75, Math.min(this.width, newWidth) * 0.09);
       const count = Math.max(1, Math.ceil(segLength / spacing));
-      const stepLength = segLength / count;
+      const distStep = segLength / count;
+      const inkStep = totalStep / count;
       for (let i = 1; i <= count; i++) {
         const t = i / count;
         const r: Vec2 = [this.root[0] + sx * t, this.root[1] + sy * t];
         const tp: Vec2 = [this.tip[0] + (newTip[0] - this.tip[0]) * t, this.tip[1] + (newTip[1] - this.tip[1]) * t];
         const w = this.width + (newWidth - this.width) * t;
-        this.distance += stepLength;
-        this.deposit(r, tp, w, stepLength);
+        this.distance += distStep;
+        this.deposit(r, tp, w, inkStep);
       }
       this.root = newRoot;
       this.tip = newTip;
       this.width = newWidth;
+    } else if (len(this.aim[0] - this.root[0], this.aim[1] - this.root[1]) > 0.35 && segLength > 1e-4) {
+      // High-rate slow drag: keep advancing root smoothly instead of freezing in place.
+      this.heading = [sx / segLength, sy / segLength];
+      this.speed += (segLength / dt - this.speed) * 0.35;
+      this.root = newRoot;
+      this.tip = newTip;
+      this.width = newWidth;
+      this.distance += segLength;
+      this.pendingStep += segLength;
+      const spacing = Math.max(0.75, newWidth * 0.09);
+      if (this.pendingStep >= spacing) {
+        this.deposit(this.root, this.tip, this.width, this.pendingStep);
+        this.pendingStep = 0;
+      }
     } else {
       // Barely moving: let pressure and tilt reshape the footprint in place.
       this.tip = [newTip[0] + (this.root[0] - newRoot[0]), newTip[1] + (this.root[1] - newRoot[1])];
       this.width = newWidth;
-      this.speed *= 0.9;
+      this.speed *= Math.pow(0.9, dt * 120);
       // Pressing down in place (顿笔) spreads the hairs over fresh paper.
       this.deposit(this.root, this.tip, this.width, 0);
     }
@@ -367,31 +396,37 @@ export class StrokeEngine {
    */
   tick(dt: number, now: number) {
     if (!this.isActive) return;
+    const step = Math.max(0, dt);
     // Input events stop when the hand stops, but the hairs keep catching up with it.
     if (this.lastSample && now - this.lastTime > 0.02) {
       this.move({ ...this.lastSample, time: now });
     }
-    if (this.brush.load <= 0.04) return;
     const absorb = this.paper.absorbency;
     const still = Math.max(0, 1 - this.speed / (this.pxPerCM * 6));
+    // A hand still moving sets the speed itself; only one coming to rest lets it fall away.
     if (still <= 0.01) return;
+    this.speed *= Math.pow(0.8, step * 60);
+    if (this.brush.load <= 0.04) return;
     // Ink only starts to seep once the brush has stood a moment, not the instant it lands.
-    const rate = dt * still * this.brush.load * clamp((now - this.startTime) / 0.15, 0, 1);
+    const rate = step * still * this.brush.load * clamp((now - this.startTime) / 0.15, 0, 1);
     // Gold paste stays where it is put.
     const runny = 1 - this.brush.body;
     if (runny > 0) {
       this.seep(this.root, this.tip, this.width, rate * runny * (0.6 + 1.2 * absorb), rate * runny * (0.5 + 3.0 * absorb));
       this.consume(this.width * this.width * rate * runny * 1.5);
     }
-    this.speed *= 0.8;
   }
 
   end() {
     if (!this.isActive) return;
+    if (this.pendingStep > 0) {
+      this.deposit(this.root, this.tip, this.width, this.pendingStep);
+      this.pendingStep = 0;
+    }
     // The stabiliser runs behind the hand: let the line arrive where the pen left.
     const held = this.lastSample;
     if (held && this.isPencil && len(this.aim[0] - held.position[0], this.aim[1] - held.position[1]) > 1.5) {
-      const h = { ...held };
+      const h = { ...held, position: [...held.position] as Vec2, azimuth: [...held.azimuth] as Vec2 };
       for (let i = 0; i < 10 && len(this.aim[0] - h.position[0], this.aim[1] - h.position[1]) > 0.75; i++) {
         h.time = this.lastTime + 1 / 120;
         // Lifting off: the pressure is on its way to nothing.
@@ -399,15 +434,16 @@ export class StrokeEngine {
         this.move(h);
       }
     }
-    if (held) {
+    const last = this.lastSample;
+    if (last) {
       if (this.isPencil) {
         // The hairs trail the pen, so they are still short of where it left the glass: run them
         // on to there, letting the footprint go as the pressure went. A pen eased off as it
         // flew leaves a point (出锋); one lifted where it stood, still pressing, its full end.
-        const press = this.targetPress(held);
-        this.flickOff(held.position, Math.min(1, press / Math.max(0.02, this.press)), PEN_CARRY);
+        const press = this.targetPress(last);
+        this.flickOff(last.position, Math.min(1, press / Math.max(0.02, this.press)), PEN_CARRY);
       } else {
-        this.flickOff(held.position);
+        this.flickOff(last.position);
       }
     }
     this.isActive = false;
@@ -476,7 +512,8 @@ export class StrokeEngine {
     if (dl > 0.5) this.axis = [dx / dl, dy / dl];
     const pg = this.brush.dye;
     const body = this.brush.body;
-    const pad = rootRadius + 4;
+    const feather = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36) * (1 - body);
+    const pad = rootRadius + 4 + feather;
     // Edge raggedness grows as the hairs dry, in proportion to how rough the paper is.
     const rough = Math.min(1.2, this.paper.grain * (0.12 + 1.7 * dryness)) * (1 - 0.45 * body);
     this.boundsMin = [Math.min(this.boundsMin[0], r[0] - pad, tp[0] - pad), Math.min(this.boundsMin[1], r[1] - pad, tp[1] - pad)];
@@ -487,7 +524,7 @@ export class StrokeEngine {
     s[8] = pg[0] * pigment; s[9] = pg[1] * pigment; s[10] = pg[2] * pigment; s[11] = water;
     // A seeping brush soaks in everywhere, with no bristle gaps.
     s[12] = seep ? 0 : rough; s[13] = this._seed; s[14] = this.axis[0]; s[15] = this.axis[1];
-    s[16] = ((this.paper.absorbency * Math.min(1, water / 1.5) * 5 * this.pxPerCM) / 36) * (1 - body);
+    s[16] = feather;
     s[17] = 4.2 * this.brush.metal * (0.6 + 0.4 * Math.min(1, this.brush.load / 0.3)); s[18] = 0; s[19] = 0;
   }
 }

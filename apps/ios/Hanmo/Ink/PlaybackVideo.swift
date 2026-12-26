@@ -115,7 +115,7 @@ final class PlaybackVideo: @unchecked Sendable {
                 // The player commits work of its own (a new stroke layer, the rubber), so each
                 // step gets its own command buffer, committed in order.
                 if !player.isFinished || player.clock < player.duration {
-                    _ = player.advance(dt: dt * speed, engine: engine, renderer: renderer)
+                    _ = player.advance(dt: dt * speed, engine: engine, renderer: renderer, now: clock)
                 }
                 guard let step = renderer.queue.makeCommandBuffer() else { throw Failure.writing }
                 let pending = engine.takeStamps()

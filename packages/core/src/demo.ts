@@ -67,6 +67,7 @@ export class DemoPlayer {
   private basePigment: [number, number, number] | null = null;
   private baseMetal = 0;
   private baseSensitivity = 0.35;
+  private baseLoad: number | null = null;
 
   constructor(
     private strokes: DemoStroke[],
@@ -82,6 +83,17 @@ export class DemoPlayer {
   }
 
   private sample(stroke: DemoStroke, t: number, time: number): BrushSample {
+    if (stroke.points.length === 1) {
+      const a = stroke.points[0];
+      return {
+        position: [a[0] * this.size[0], a[1] * this.size[1]],
+        force: stroke.force(t),
+        altitude: stroke.altitude ?? 1.1,
+        azimuth: [0.6, 0.8],
+        time,
+        isPencil: true,
+      };
+    }
     const f = t * (stroke.points.length - 1);
     const i = Math.min(stroke.points.length - 2, Math.floor(f));
     const a = stroke.points[i], b = stroke.points[i + 1];
@@ -96,12 +108,36 @@ export class DemoPlayer {
     };
   }
 
+  restore(engine: StrokeEngine) {
+    if (this.basePigment) {
+      engine.brush.pigment = this.basePigment;
+      engine.brush.metal = this.baseMetal;
+      engine.brush.sensitivity = this.baseSensitivity;
+      this.basePigment = null;
+    }
+    if (this.baseLoad !== null) {
+      engine.brush.load = this.baseLoad;
+      this.baseLoad = null;
+    }
+  }
+
+  cancel(engine: StrokeEngine) {
+    engine.cancel();
+    this.restore(engine);
+    this.index = this.strokes.length;
+  }
+
   advance(engine: StrokeEngine, now: number) {
     if (this.isFinished) return;
     const stroke = this.strokes[this.index];
+    if (stroke.points.length === 0) {
+      this.index++;
+      return;
+    }
     const hold = stroke.hold ?? 0;
     if (this.started === null) {
       this.started = now;
+      if (this.baseLoad === null) this.baseLoad = engine.brush.load;
       if (stroke.load !== undefined) engine.brush.load = stroke.load;
       // Always the same thick black ink, whatever the desk is set to.
       const a = absorbance(INK_COLORS[0].rgb);
@@ -120,19 +156,21 @@ export class DemoPlayer {
     if (elapsed <= hold) {
       engine.move(this.sample(stroke, 0, now));
     } else if (elapsed <= hold + stroke.duration) {
-      engine.move(this.sample(stroke, (elapsed - hold) / stroke.duration, now));
+      engine.move(this.sample(stroke, (elapsed - hold) / Math.max(1e-4, stroke.duration), now));
     } else if (engine.isActive) {
       engine.move(this.sample(stroke, 1, now));
       engine.end();
       if (this.basePigment) {
         engine.brush.pigment = this.basePigment;
         engine.brush.metal = this.baseMetal;
+        this.basePigment = null;
       }
       engine.brush.sensitivity = this.baseSensitivity;
       this.onEnd();
     } else if (elapsed > hold + stroke.duration + (stroke.pause ?? 0.35)) {
       this.index++;
       this.started = null;
+      if (this.isFinished) this.restore(engine);
     }
   }
 }

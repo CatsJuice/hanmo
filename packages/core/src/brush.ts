@@ -48,9 +48,11 @@ export class BrushState {
 
   /** 蘸墨：笔在砚池中停留，墨量上升并与池中墨色按量混合。 */
   dip(dt: number, press: number) {
-    const added = Math.min(1 - this.load, dt * (0.9 + 1.6 * press));
+    const step = Math.max(0, dt);
+    const p = Math.max(0, Math.min(1, press));
+    const added = Math.min(1 - this.load, step * (0.9 + 1.6 * p));
     if (!(added > 0)) {
-      const k = Math.min(1, dt * 1.5);
+      const k = Math.min(1, step * 1.5);
       for (let i = 0; i < 3; i++) this.pigment[i] += (this.poolPigment[i] - this.pigment[i]) * k;
       this.mixMetal(this.metal + (this.poolMetal - this.metal) * k);
       return;
@@ -72,7 +74,9 @@ export class BrushState {
   scrape(distance: number, press: number): number {
     const floor = 0.45;
     if (this.load <= floor) return 0;
-    const removed = Math.min(this.load - floor, (this.load - floor) * distance * (0.9 + 1.6 * press));
+    const dist = Math.max(0, distance);
+    const p = Math.max(0, Math.min(1, press));
+    const removed = Math.min(this.load - floor, (this.load - floor) * dist * (0.9 + 1.6 * p));
     this.load -= removed;
     return removed;
   }
@@ -83,7 +87,9 @@ export class BrushState {
       this.load = 0;
       return false;
     }
-    const removed = Math.min(this.load, dt * (0.3 + 3.2 * agitation) * Math.max(this.load, 0.25));
+    const step = Math.max(0, dt);
+    const stir = Math.max(0, agitation);
+    const removed = Math.min(this.load, step * (0.3 + 3.2 * stir) * Math.max(this.load, 0.25));
     this.load -= removed;
     for (let i = 0; i < 3; i++) this.waterMurk[i] = Math.min(this.waterMurk[i] + this.pigment[i] * removed * 0.4, 5);
     return true;

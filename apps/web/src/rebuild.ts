@@ -43,7 +43,8 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     renderer.fineBudget = 8_000_000;
     renderer.paper = findPaper(work.paperID);
     renderer.guide = { ...work.guide };
-    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS, maxTex);
     // The detail layer as the desk would make it on this screen (see PaperScene.layOut).
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
@@ -51,17 +52,21 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     const engine = new StrokeEngine(new BrushState());
     engine.paper = renderer.paper;
     engine.pxPerCM = size.pxPerCM;
-    const player = new InkPlayer(recording, size.width / Math.max(1, recording.width));
+    const player = new InkPlayer(
+      recording,
+      size.width / Math.max(1, recording.width),
+      size.height / Math.max(1, recording.height),
+    );
 
     let clock = 0;
     const step = (dt: number) => {
-      if (player.clock < player.duration) player.advance(dt, engine, renderer);
+      if (player.clock < player.duration) player.advance(dt, engine, renderer, clock);
       const pending = engine.takeStamps();
       renderer.applyStamps(pending.contact, pending.seep, pending.min, pending.max, clock);
       renderer.simulate(dt, clock);
       clock += dt;
     };
-    const dt = 1 / 60;
+    const dt = 1 / 120;
     let slice = await pause();
     // Drying takes the last fifth of the bar.
     while (player.clock < player.duration) {
@@ -73,13 +78,14 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
       slice = await pause();
       if (cancelled?.()) return null;
     }
-    // Let every last drop settle and dry.
+    // Let every last drop settle and dry (at <= 8/240s per step so simulation never drops residual dt).
+    const dryDT = 1 / 30;
     let waited = 0;
     while (renderer.isWet && waited < 150) {
       const until = performance.now() + slice;
       while (renderer.isWet && waited < 150 && performance.now() < until) {
-        step(0.05);
-        waited += 0.05;
+        step(dryDT);
+        waited += dryDT;
       }
       progress?.(0.8 + 0.2 * Math.min(1, waited / 30));
       gl.finish();
@@ -110,7 +116,8 @@ export async function inkPicture(work: Artwork, ink: Uint16Array, fine: ArrayBuf
     renderer.fineBudget = 8_000_000;
     renderer.paper = findPaper(work.paperID);
     renderer.guide = { ...work.guide };
-    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS, maxTex);
     if (size.width !== work.inkWidth || size.height !== work.inkHeight) return null;
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
