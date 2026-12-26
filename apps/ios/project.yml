@@ -19,6 +19,7 @@ targets:
           - Samples/SampleWorks
           - Decor
           - Seals
+          - SealFonts
       # Kept as a folder, so each work keeps its own directory in the app.
       - path: Hanmo/Samples/SampleWorks
         type: folder
@@ -31,6 +32,12 @@ targets:
       - path: Hanmo/Seals
         type: folder
         buildPhase: resources
+      # The seal script, which the app does not carry: an on-demand resource, fetched from the
+      # store the first time a seal is to be cut.
+      - path: Hanmo/SealFonts
+        buildPhase: resources
+        resourceTags:
+          - seal-font-chongxi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: so.oooo.hanmo
@@ -51,6 +58,11 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         MTL_FAST_MATH: YES
+      configs:
+        # A build put on a device by hand has no store to fetch on-demand resources from:
+        # it carries them.
+        Debug:
+          EMBED_ASSET_PACKS_IN_PRODUCT_BUNDLE: YES
 schemes:
   Hanmo:
     build:

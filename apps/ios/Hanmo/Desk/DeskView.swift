@@ -24,6 +24,9 @@ struct DeskView: View {
     /// where the inkstone, the water bowl and the gauge were.
     @State private var sealing = false
     @StateObject private var sealHand = SealHand()
+    /// 制印: the sheet a seal of one's own is cut on.
+    @State private var makingSeal = false
+    @State private var wantsSealMaker = false
     @State private var shareAnchor = ShareAnchor.Box()
     @State private var dirty = false
     @State private var saveTask: Task<Void, Never>?
@@ -190,6 +193,9 @@ struct DeskView: View {
         .onChanged(of: scenePhase) { phase in
             if phase != .active { save() }
         }
+        .sheet(isPresented: $makingSeal) {
+            SealMakerView { sealHand.seal = $0 }
+        }
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
             if let replay {
                 PlaybackView(artwork: artwork, recording: replay) { self.replay = nil }
@@ -212,6 +218,8 @@ struct DeskView: View {
         // The desk runs on under the bar and over the home indicator, and under the column down
         // the side where there is one.
         .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
+        // A keyboard comes up only over a sheet (制印): the desk under it stays as it is.
+        .ignoresSafeArea(.keyboard)
     }
 
     /// The dock, floating over the canvas and over the navigation bar too: where it runs up
@@ -257,6 +265,8 @@ struct DeskView: View {
         // Beside the column down the right, the dock along the bottom runs on under it, to the
         // screen's edge.
         .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
+        // A keyboard comes up only over a sheet (制印): the desk under it stays as it is.
+        .ignoresSafeArea(.keyboard)
     }
 
     /// The Duo's upright dock: the bar's buttons along its top, then the inkstone and the water
@@ -939,7 +949,15 @@ struct DeskView: View {
         dock.leading = dockFrame.width > 1 ? dockFrame.minX + margin : nil
         dock.onSealFrame = { canvas.setSealRest($0) }
         dock.sealSolid = SealArt.solid
-        dock.sealChoices = AnyView(SealPanel(hand: sealHand) { panel = nil }.panelBackground())
+        dock.sealChoices = AnyView(SealPanel(hand: sealHand, onPick: { panel = nil }, onMake: {
+            wantsSealMaker = true
+            panel = nil
+        }).panelBackground().onDisappear {
+            // Only once the panel has gone: a sheet does not come up over one that is leaving.
+            guard wantsSealMaker else { return }
+            wantsSealMaker = false
+            makingSeal = true
+        })
         return dock
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
         // On a view of its own: two popovers on one view do not both present.

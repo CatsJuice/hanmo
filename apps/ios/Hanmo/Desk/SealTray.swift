@@ -44,6 +44,20 @@ struct SealFaceView: View {
                 if let art = SealArt.face(of: hand.seal) {
                     Image(uiImage: art.bare).resizable().interpolation(.high)
                         .frame(width: side, height: side)
+                    let letters = art.plain ? SealFaces.picture(hand.seal) : nil
+                    if let letters {
+                        // What is cut away lies in shadow.
+                        Color(red: 0.2, green: 0.23, blue: 0.2).opacity(0.62)
+                            .frame(width: side, height: side)
+                            .mask(alignment: .topLeading) {
+                                Image(uiImage: letters).resizable().interpolation(.high)
+                                    .colorInvert().luminanceToAlpha()
+                                    .frame(width: letters.size.width, height: letters.size.height)
+                                    .projectionEffect(Self.lay(width: letters.size.width, height: letters.size.height,
+                                                               on: art.corners.map { CGPoint(x: $0.x * side, y: $0.y * side) }))
+                                    .frame(width: side, height: side, alignment: .topLeading)
+                            }
+                    }
                     if let cover = hand.pasteMap {
                         let frame = CGRect(x: art.pastedFrame.minX * side, y: art.pastedFrame.minY * side,
                                            width: art.pastedFrame.width * side, height: art.pastedFrame.height * side)
@@ -57,6 +71,20 @@ struct SealFaceView: View {
                                         CGPoint(x: $0.x * side - frame.minX, y: $0.y * side - frame.minY)
                                     }))
                                     .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+                            }
+                            .mask(alignment: .topLeading) {
+                                // Paste takes only on what stands.
+                                if let letters {
+                                    Image(uiImage: letters).resizable().interpolation(.high)
+                                        .luminanceToAlpha()
+                                        .frame(width: letters.size.width, height: letters.size.height)
+                                        .projectionEffect(Self.lay(width: letters.size.width, height: letters.size.height, on: art.corners.map {
+                                            CGPoint(x: $0.x * side - frame.minX, y: $0.y * side - frame.minY)
+                                        }))
+                                        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+                                } else {
+                                    Color.black
+                                }
                             }
                             .offset(x: frame.minX, y: frame.minY)
                     }
@@ -179,13 +207,16 @@ struct SealSizeGauge: View {
 /// 印章样式: the seals to choose from.
 struct SealPanel: View {
     @ObservedObject var hand: SealHand
+    @ObservedObject private var shelf = SealShelf.shared
     var onPick: () -> Void = {}
+    /// The hand asks to have a seal of its own cut.
+    var onMake: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("印章").font(.system(size: 15, weight: .semibold))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 10)], spacing: 10) {
-                ForEach(Seal.builtIn) { seal in
+                ForEach(Seal.builtIn + shelf.made) { seal in
                     Button {
                         hand.seal = seal
                         onPick()
@@ -193,7 +224,26 @@ struct SealPanel: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(verbatim: seal.text))
                         .accessibilityAddTraits(seal == hand.seal ? .isSelected : [])
+                        .contextMenu {
+                            if seal.made {
+                                Button(role: .destructive) {
+                                    // The hand does not go on holding a seal that is gone.
+                                    if hand.seal == seal { hand.seal = Seal.builtIn[0] }
+                                    shelf.remove(seal)
+                                } label: { Label("删除这方印", systemImage: "trash") }
+                            }
+                        }
                 }
+                Button(action: onMake) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 58, height: 58)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("制印")
             }
         }
         .padding(18)
@@ -368,11 +418,12 @@ enum SealFaces {
 
     static func picture(_ seal: Seal) -> UIImage? {
         if let image = kept[seal.id] { return image }
-        guard let url = Bundle.main.url(forResource: seal.id, withExtension: "png", subdirectory: "Seals"),
-              let image = UIImage(contentsOfFile: url.path) else { return nil }
+        guard let url = seal.faceURL, let image = UIImage(contentsOfFile: url.path) else { return nil }
         kept[seal.id] = image
         return image
     }
+
+    static func forget(_ seal: Seal) { kept[seal.id] = nil }
 }
 
 /// 印泥盒: a blue-and-white porcelain box of cinnabar paste with its lid off, seen from above:

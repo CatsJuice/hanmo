@@ -554,7 +554,10 @@ def seal_face(name, w, d, mask, pasted):
 
 # The seals the app comes with: what is cut in each, and its shape.
 SEALS = (("hanmo", 1.0, 1.0), ("changle", 1.0, 1.0), ("xinhua", 0.5, 1.0), ("bingxin", 1.0, 1.0),
-         ("ningjing", 1.0, 1.0), ("jixiang", 0.5, 1.0), ("ruyi", 0.5, 1.0))
+         ("ningjing", 1.0, 1.0), ("jixiang", 0.5, 1.0), ("ruyi", 0.5, 1.0),
+         # A face with nothing cut in it, of either shape: under a seal the hand has made, whose
+         # letters the app lays over it.
+         ("blank", 1.0, 1.0), ("blank-tall", 0.5, 1.0))
 
 
 def seal_side(name):

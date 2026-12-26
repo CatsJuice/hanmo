@@ -75,6 +75,7 @@ def paint():
 
 
 SEALS = ("hanmo", "changle", "xinhua", "bingxin", "ningjing", "jixiang", "ruyi")
+BLANKS = {"blank": (384, 384), "blank-tall": (192, 384)}
 
 
 def face_art(full, name):
@@ -113,6 +114,9 @@ def main():
     paint().save(masks / "paint.png")
     for name in SEALS:
         shutil.copy(OUT / f"{name}.png", masks / f"{name}.png")
+    # The faces with nothing cut in them: all of the stone stands.
+    for name, size in BLANKS.items():
+        Image.new("L", size, 255).save(masks / f"{name}.png")
 
     subprocess.run([BLENDER, "-b", "--factory-startup", "-P", str(HERE / "render_art.py"), "--", str(masks), str(full)], check=True)
 
@@ -121,8 +125,12 @@ def main():
         img = img.resize((round(img.width * shrink), round(img.height * shrink)), Image.LANCZOS)
         img.save(OUT / name, optimize=True)
         print("wrote", OUT / name, img.size)
-    for name in SEALS:
+    for name in SEALS + tuple(BLANKS):
         face_art(full, name)
+    # The stone as a shape to turn goes as it is: a picture to wrap round it and its corners.
+    for name in ("stone-model", "stone-model-tall"):
+        for kind in ("png", "bin"):
+            shutil.copy(full / f"{name}.{kind}", OUT / f"{name}.{kind}")
     if not keep:
         shutil.rmtree(work)
 
