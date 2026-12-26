@@ -46,10 +46,6 @@ function showEphemeralNotice() {
   if (warnedEphemeral) return;
   warnedEphemeral = true;
   if (typeof document === 'undefined') return;
-  document.documentElement?.setAttribute('data-ephemeral-storage', 'true');
-  if (typeof dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    dispatchEvent(new CustomEvent('hanmo:ephemeral-storage'));
-  }
   const mount = () => {
     if (!document.body || document.getElementById('hanmo-ephemeral-banner')) return;
     const bar = document.createElement('div');
@@ -81,25 +77,6 @@ function showEphemeralNotice() {
     msg.textContent = '当前浏览器存储不可用（如无痕或受限环境），刷新或关闭页面后作品会丢失；写完请点「分享」导出图片保存。';
     msg.style.cssText = 'flex:1;min-width:0;';
 
-    const exportBtn = document.createElement('button');
-    exportBtn.type = 'button';
-    exportBtn.textContent = '导出图片';
-    exportBtn.style.cssText = [
-      'flex:none',
-      'border:0',
-      'border-radius:999px',
-      'padding:5px 11px',
-      'background:rgba(255,255,255,0.18)',
-      'color:#fff',
-      'font:600 12px/1.2 inherit',
-      'cursor:pointer',
-    ].join(';');
-    exportBtn.onclick = () => {
-      if (typeof dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-        dispatchEvent(new CustomEvent('hanmo:open-share'));
-      }
-    };
-
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', '关闭提示');
@@ -117,7 +94,6 @@ function showEphemeralNotice() {
     closeBtn.onclick = () => bar.remove();
 
     bar.appendChild(msg);
-    bar.appendChild(exportBtn);
     bar.appendChild(closeBtn);
     document.body.appendChild(bar);
   };

@@ -30,12 +30,16 @@ export class ArtworkStore {
   /** Works whose ink is still being written from their recording, with how far along (0…1).
    *  They cannot be opened until it is done. */
   preparing = new Map<string, number>();
+  /** Samples shown by their thumbnails only, on the home page: their recordings are fetched once
+   *  the visitor uses the app, and until then they cannot be opened (and show no progress). */
+  deferred = new Set<string>();
   private listeners = new Set<Listener>();
   private version = 0;
   private saveSeq = 0;
   private pendingInk = new Map<string, { seq: number; ink: Uint16Array; fine: ArrayBuffer | null; recording: InkRecording | null }>();
   private saveChain = new Map<string, Promise<void>>();
   private preparingRun: Promise<void> | null = null;
+  private prepareAgain = false;
 
   constructor() {
     this.ready = this.load();
@@ -205,7 +209,7 @@ export class ArtworkStore {
       // In embedded mode on the landing page, fetch only lightweight thumbnails upfront;
       // defer multi-MB `strokes.bin` downloads and IndexedDB writes until the visitor engages.
       // Separate thumbnail readiness (`incoming` cleared so `hanmo:ready` fires and the page enables
-      // pointer events) from edit readiness (`preparing` set so a card cannot open blank before rebuild).
+      // pointer events) from edit readiness (`deferred` set so a card cannot open blank before rebuild).
       const engagedList: { meta: Artwork; slug: string; thumb: Blob }[] = [];
       await Promise.all(
         samples.map(async ({ meta, slug }) => {
@@ -215,7 +219,7 @@ export class ArtworkStore {
             const old = this.thumbnails.get(meta.id);
             if (old) URL.revokeObjectURL(old);
             this.thumbnails.set(meta.id, URL.createObjectURL(thumb));
-            if (meta.replayable !== false) this.preparing.set(meta.id, 0);
+            this.deferred.add(meta.id);
             engagedList.push({ meta, slug, thumb });
           } catch (e) {
             console.warn('Sample thumbnail not loaded', meta.title, e);
@@ -270,11 +274,21 @@ export class ArtworkStore {
 
   /** Writes the ink of every work that has a playable recording but no ink yet, one at a time. */
   private prepareInk(): Promise<void> {
-    if (this.preparingRun) return this.preparingRun;
+    if (this.preparingRun) {
+      // The run under way may be past its look through the works: look again when it ends.
+      this.prepareAgain = true;
+      return this.preparingRun;
+    }
     this.preparingRun = (async () => {
       try {
         if (this.deferredEmbedSamples.length) {
           const batch = this.deferredEmbedSamples.splice(0);
+          // Now that they are being fetched, they show their progress.
+          for (const { meta } of batch) {
+            this.deferred.delete(meta.id);
+            if (meta.replayable !== false && this.works.some((w) => w.id === meta.id)) this.preparing.set(meta.id, 0);
+          }
+          this.emit();
           await this.commitSamples(batch);
         }
         const todo: Artwork[] = [];
@@ -304,6 +318,10 @@ export class ArtworkStore {
         }
       } finally {
         this.preparingRun = null;
+        if (this.prepareAgain) {
+          this.prepareAgain = false;
+          void this.prepareInk();
+        }
       }
     })();
     return this.preparingRun;
@@ -536,6 +554,7 @@ export class ArtworkStore {
       this.saveChain.delete(id);
       this.incoming.delete(id);
       this.preparing.delete(id);
+      this.deferred.delete(id);
       const url = this.thumbnails.get(id);
       if (url) URL.revokeObjectURL(url);
       this.thumbnails.delete(id);
