@@ -51,7 +51,11 @@ struct OnboardingTrial: View {
     var body: some View {
         GeometryReader { geo in
             // A phone on its side has no height to stack things in: they go down the right.
-            let beside = geo.size.height < 560 && geo.size.width > geo.size.height
+            // So they do on the inside of a Duo, wider than it is tall and not much taller:
+            // stacked there, the sheet is small between them with the screen empty either side.
+            let beside = geo.size.height < 700 && geo.size.width > geo.size.height
+            // The column they go down: wider where the screen has the width to spare.
+            let side: CGFloat = geo.size.width >= 800 ? 340 : 270
             ZStack {
                 Self.ground
                 PaperCanvas(controller: canvas, brush: brush, insets: insets)
@@ -62,11 +66,11 @@ struct OnboardingTrial: View {
                             sheetSlot
                             VStack(spacing: 14) {
                                 words
-                                papers(width: 270)
-                                dock(width: 270, stacked: true)
+                                papers(width: side)
+                                dock(width: side, stacked: true)
                                 proceed
                             }
-                            .frame(width: 270)
+                            .frame(width: side)
                             .padding(.trailing, max(safe.trailing, 16))
                             .padding(.vertical, 12)
                         }
@@ -188,8 +192,13 @@ struct OnboardingTrial: View {
     /// The inkstone and the water, or with the seal in the hand its paste and its face; and
     /// the brush and the seal themselves, whichever is touched being the one in the hand.
     private func dock(width: CGFloat, stacked: Bool) -> some View {
-        let bowl = stacked ? min(96, (width - 12 - 10) / 2) : min(124, (width - 24 - 12 - 124 - 20) / 2)
-        let high = stacked ? 48 : (bowl - 6) / 2
+        // Down the side of a screen with room to spare, the inside of a Duo, they are as large
+        // as the column lets them be; on a phone on its side, small enough to leave it height.
+        let roomy = stacked && width > 300
+        let bowl = stacked ? min(roomy ? 150 : 96, (width - 16 - 10) / 2) : min(124, (width - 24 - 12 - 124 - 20) / 2)
+        let high = stacked ? (roomy ? 66 : 48) : (bowl - 6) / 2
+        // Side by side under the bowls, each tool has half the dock; one over the other, its own width.
+        let wide = roomy ? (width - 16 - 6) / 2 : 124
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             HStack(spacing: 10) {
@@ -210,7 +219,7 @@ struct OnboardingTrial: View {
                 }
                 .frame(width: bowl, height: bowl)
             }
-            tools(high: high, stacked: stacked)
+            tools(high: high, wide: wide, stacked: stacked)
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.white))
@@ -238,19 +247,19 @@ struct OnboardingTrial: View {
         canvas.setSealRest(rest)
     }
 
-    private func tools(high: CGFloat, stacked: Bool) -> some View {
+    private func tools(high: CGFloat, wide: CGFloat, stacked: Bool) -> some View {
         let layout = stacked ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 6))
         return layout {
-            tool(on: !sealing, high: high, label: "毛笔 \(Self.kind.localizedName)") { sealing = false } picture: {
+            tool(on: !sealing, high: high, wide: wide, label: "毛笔 \(Self.kind.localizedName)") { sealing = false } picture: {
                 let scale = min(0.8, (high - 12) / BrushHead.metrics(Self.kind).diameter)
                 let m = BrushHead.metrics(Self.kind, scale: scale)
                 // Its handle runs on past the end of its place, as the desk's brushes do.
                 BrushHead(kind: Self.kind, ink: Self.ink.color.rgb.color, load: meter.value, scale: scale)
-                    .frame(width: 112, height: m.diameter + 8)
+                    .frame(width: wide - 12, height: m.diameter + 8)
                     .shadow(color: .black.opacity(0.35), radius: 3, x: 2, y: 4)
-                    .frame(width: 124, alignment: .trailing)
+                    .frame(width: wide, alignment: .trailing)
             }
-            tool(on: sealing, high: high, label: "印章") { sealing = true } picture: {
+            tool(on: sealing, high: high, wide: wide, label: "印章") { sealing = true } picture: {
                 let tall = min(SealStone.metrics(scale: 0.8).thickness * 1.24, high - 14)
                 let wide = tall * (SealArt.side.map { $0.size.width / max($0.size.height, 1) } ?? 2.27)
                 SealStone(scale: tall / 1.24 / SealStone.metrics().thickness)
@@ -262,11 +271,11 @@ struct OnboardingTrial: View {
         }
     }
 
-    private func tool<Picture: View>(on: Bool, high: CGFloat, label: LocalizedStringKey, action: @escaping () -> Void,
+    private func tool<Picture: View>(on: Bool, high: CGFloat, wide: CGFloat, label: LocalizedStringKey, action: @escaping () -> Void,
                                      @ViewBuilder picture: () -> Picture) -> some View {
         Button(action: action) {
             picture()
-                .frame(width: 124, height: high)
+                .frame(width: wide, height: high)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(on ? 0.07 : 0)))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .contentShape(Rectangle())

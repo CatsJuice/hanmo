@@ -93,8 +93,10 @@ struct OnboardingView: View {
 
                 if offering {
                     PaywallView(notNow: leave)
-                        .frame(maxWidth: 480)
-                        .padding(.top, safe.top)
+                        // Clear of the marks and the way past, which lie across the top: where
+                        // the screen is too short to keep the page in the middle, as on the
+                        // outside of a Duo, its heading would otherwise run under them.
+                        .padding(.top, max(safe.top, 20) + 34)
                         .padding(.bottom, safe.bottom)
                         .opacity(offered ? 1 : 0)
                         .scaleEffect(offered ? 1 : 0.97)
@@ -114,7 +116,7 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(.plain)
                     .position(x: size.width - max(safe.trailing, 8) - 40,
-                              y: max(safe.top, 20) + 26)
+                              y: max(safe.top, 20) + 30)
                     .opacity(offered ? 1 : 0)
                     .allowsHitTesting(offered)
                 }

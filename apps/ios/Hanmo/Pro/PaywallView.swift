@@ -34,19 +34,40 @@ struct PaywallView: View {
         ("seal", "刻自己的印章", "打上名号或闲章，朱文白文、方印长印"),
     ]
 
+    /// How wide the page is, as a step on the way in.
+    @State private var width: CGFloat = 0
+    /// The widest a single column of it is, and the least width that takes two.
+    private static let column: CGFloat = 424
+    private static let wide: CGFloat = 720
+
     var body: some View {
         Group {
             if notNow != nil {
                 // A step on the way in stands on a page of its own, with no sheet to fill:
                 // what Pro is and what it costs are kept together in the middle of it, and
                 // only scroll where the screen is too short to hold them.
-                ViewThatFits(in: .vertical) {
-                    VStack(spacing: 36) {
-                        what
-                        offer
+                // A screen wide and short, as the inside of a Duo is, has them side by side
+                // before it will scroll them.
+                Group {
+                    if width >= Self.wide {
+                        ViewThatFits(in: .vertical) {
+                            stacked
+                            HStack(alignment: .center, spacing: 48) {
+                                what
+                                offer
+                            }
+                            .frame(maxWidth: 860)
+                            filling.frame(maxWidth: Self.column)
+                        }
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            stacked
+                            filling.frame(maxWidth: Self.column)
+                        }
                     }
-                    filling
                 }
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             } else {
                 filling
             }
@@ -62,6 +83,16 @@ struct PaywallView: View {
         }
         // Bought: nothing left to ask.
         .onChanged(of: pro.isPro) { if $0 { close() } }
+    }
+
+    /// What Pro is, over what it costs: the page as a step on the way in has it, where there
+    /// is height for both.
+    private var stacked: some View {
+        VStack(spacing: 36) {
+            what
+            offer
+        }
+        .frame(maxWidth: Self.column)
     }
 
     /// The page as a sheet has it: the offer at the bottom, what Pro is scrolling above it.
@@ -85,13 +116,29 @@ struct PaywallView: View {
             }
 
             ScrollView {
-                what.padding(.top, 6)
+                what
+                    .padding(.top, 6)
+                    // As much room under it as the fade below is tall: scrolled to its end,
+                    // or short enough not to scroll, nothing of it is under the fade.
+                    .padding(.bottom, Self.fade)
             }
             .scrollBounceBehavior(.basedOnSize)
+            // Where there is more of it than the screen holds, it thins out towards the
+            // offer rather than being cut off square above it.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fade)
+                }
+            }
 
-            offer.padding(.top, 16)
+            offer
         }
     }
+
+    /// How far up from the offer the scrolling page above it fades.
+    private static let fade: CGFloat = 20
 
     private var what: some View {
         VStack(spacing: 0) {
