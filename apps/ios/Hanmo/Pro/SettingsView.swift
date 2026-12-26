@@ -15,11 +15,37 @@ struct SettingsView: View {
     @CurrentDesk private var desk
 
     var body: some View {
+        NavigationStack {
+            // The system's own bar, on both pages: it puts the title, and the ways out and
+            // back, where each device has them.
+            page
+                .navigationTitle("设置")
+                .navigationBarTitleDisplayMode(.large)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Label("关闭", systemImage: "xmark")
+                        }
+                    }
+                }
+        }
+        // Ink on a pale desk, pale lettering on a dark one, as in the gallery.
+        .environment(\.colorScheme, desk.isLight ? .light : .dark)
+        .tint(.primary)
+        .onAppear { pro.problem = nil }
+        .sheet(item: $paywall, onDismiss: { pro.problem = nil }) { reason in
+            PaywallView(reason: reason)
+                // Bought on the way to switching syncing on: switch it on.
+                .onDisappear { if reason == .cloud, pro.isPro { pro.cloudWanted = true } }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.bottom, 20)
-
                 proCard
                 if let problem = pro.problem, paywall == nil {
                     SettingsFootnote(text: Text(problem).foregroundStyle(.red))
@@ -76,6 +102,17 @@ struct SettingsView: View {
                         }
                     }
                     .buttonStyle(SettingsRowButtonStyle())
+                    SettingsDivider()
+                    NavigationLink {
+                        FontCreditsView()
+                    } label: {
+                        SettingsRow(symbol: "textformat", title: "字体信息") {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(SettingsRowButtonStyle())
                 }
                 .padding(.top, 28)
 
@@ -84,56 +121,20 @@ struct SettingsView: View {
                     (Text("版本") + Text(verbatim: " \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
-                    // The seal script is another's work, used under a licence that asks for this.
-                    Link(destination: SealScript.creditURL) {
-                        Text("篆书字体：崇羲篆體 © 中央研究院，CC BY-ND 3.0 TW")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .multilineTextAlignment(.center)
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 22)
+            .padding(.top, 12)
             .padding(.bottom, 28)
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
             .animation(.snappy(duration: 0.3), value: pro.cloudOn)
             .animation(.snappy(duration: 0.3), value: pro.isPro)
         }
-        // Ink on a pale desk, pale lettering on a dark one, as in the gallery.
-        .environment(\.colorScheme, desk.isLight ? .light : .dark)
         // The sheet lies on the same desk as the gallery behind it.
         .background { WoodSurface().ignoresSafeArea() }
-        .onAppear { pro.problem = nil }
-        .sheet(item: $paywall, onDismiss: { pro.problem = nil }) { reason in
-            PaywallView(reason: reason)
-                // Bought on the way to switching syncing on: switch it on.
-                .onDisappear { if reason == .cloud, pro.isPro { pro.cloudWanted = true } }
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text("设置")
-                .font(.system(size: 32, weight: .bold))
-            Spacer()
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(SettingsPressStyle(scale: 0.9))
-            .accessibilityLabel("关闭")
-        }
-        .padding(.horizontal, 4)
     }
 
     /// The dark card that opens the page: an invitation to Pro, or the receipt for it.
@@ -211,6 +212,55 @@ struct SettingsView: View {
     }
 }
 
+/// 字体：whose the fonts in the app are, and on what terms they are used.
+private struct FontCreditsView: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                SettingsCard {
+                    // The seal script is another's work, used under a licence that asks for this.
+                    Button {
+                        openURL(SealScript.creditURL)
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(verbatim: "崇羲篆體")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Text("篆书字体：崇羲篆體 © 中央研究院，CC BY-ND 3.0 TW")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 12)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .frame(minHeight: 60)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SettingsRowButtonStyle())
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+        }
+        .background { WoodSurface().ignoresSafeArea() }
+        .navigationTitle("字体信息")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbarBackground(.hidden, for: .navigationBar)
+    }
+}
+
 /// Ripples cross the Pro card from left to right, one after another, as on still ink touched
 /// just off its left edge: lettering and all are seen through the moving surface. Nothing
 /// moves where motion is turned down, or without shaders.
@@ -265,7 +315,6 @@ private struct SettingsRow<Trailing: View>: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 32, height: 32)
-                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: 17, weight: .medium))
