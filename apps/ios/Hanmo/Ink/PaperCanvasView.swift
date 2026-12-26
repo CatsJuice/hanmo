@@ -50,6 +50,15 @@ final class CanvasController: ObservableObject {
     func setEvaporation(_ value: Float) { view?.renderer?.evaporation = value }
     /// nil puts the brush back in the hand.
     func setRubber(_ rubber: Rubber?) { view?.setRubber(rubber) }
+    /// 印章: the seal in the hand, which the pen and the fingers then press on the sheet instead
+    /// of writing; nil puts it down. Call again when the hand takes up another seal.
+    func setSeal(_ hand: SealHand?) { view?.setSeal(hand) }
+    /// Where the seal lies among the brushes, in the window: where it flies from and back to.
+    func setSealRest(_ frame: CGRect) { view?.setSealRest(frame) }
+    /// The dock the rest is on, in the window, past which nothing lying on it shows.
+    func setSealDock(_ frame: CGRect) { view?.setSealDock(frame) }
+    /// Shows what the seal would print, at the size it now has, while that size is being set.
+    func previewSeal(_ on: Bool) { view?.previewSeal(on) }
     /// 特效：雪. Snow falls on the sheet and settles on the strokes; `size` 0…1 is how big the
     /// flakes are and how deep it can lie, nil stops it. It is never part of the work.
     /// `settled` 0…1 is how full the drifts start, where it starts to snow on a sheet that
@@ -203,6 +212,59 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// Outline of the rubber under the pen.
     private let cursor = CAShapeLayer()
 
+    /// 印章: the seal in the hand, nil while writing.
+    private var sealHand: SealHand?
+    /// Where the middle of its face is on the sheet, in sheet pixels: where it is coming down,
+    /// or where a hovering pen holds it over the paper.
+    private var sealAt: SIMD2<Float>?
+    /// A pen is hovering with the seal: only then is there anything to show before it comes down.
+    private var sealHovering = false
+    /// A touch on the sheet while the seal is in the hand: moving it about, or pressing it down.
+    private struct SealJob {
+        var touch: UITouch
+        var down: CGPoint
+        var at: CGPoint
+        var from: SIMD2<Float>
+        var began: TimeInterval
+        var press = SealPress()
+        var stamping = SealStamping()
+    }
+    private var sealJob: SealJob?
+    /// What the seal would leave, faint, where it is held; and the top of the stone as it comes down.
+    private let sealGhost = CALayer()
+    private let sealStone = CALayer()
+    /// The stone as a thing with sides, over its shadow; made when a seal is first taken up.
+    private var sealModel: SealStoneView?
+    /// How far the stone has come from the rest to the sheet, 0…1.
+    private var sealFly: Float = 0
+    /// How far it has been drawn out along the rest to clear the dock's edge, 0…1.
+    private var sealOut: Float = 0
+    /// Where the stone lies among the brushes, in the window.
+    private var sealRest = CGRect.zero
+    /// Where it is drawn lying, which follows `sealRest` as the row slides.
+    /// What has lately been said of where it lies. As the desk turns, the rest that is being
+    /// taken away goes on saying where it is after the new one has spoken, and it is nowhere
+    /// on the dock: the last word that is on the dock is the one believed.
+    private var sealRestsSaid: [CGRect] = []
+    private var sealLain = CGRect.zero
+    private var sealLainSpeed = CGPoint.zero
+    /// The shape of the seal last taken up: which stone lies there.
+    private var sealShape = 1.0
+    private var sealSolid = false
+    /// Its shadow on the rest, under it.
+    private var sealShade: UIImageView?
+    /// The dock the rest is on, in the window; the stone lying there runs off its edge.
+    private var sealDock = CGRect.null
+    /// What the stone and its shadow are in: as wide as the window while the stone is in the
+    /// air, and ending where the rest does while it lies there.
+    private let sealHolder = UIView()
+    /// What the shadow is in, which ends where the dock does.
+    private let sealShadeHold = UIView()
+    /// Where it last stood on the sheet, and how.
+    private var sealPressed: (at: CGPoint, height: CGFloat, down: Float, tilt: SIMD2<Float>) = (.zero, 1, 0, .zero)
+    private let sealTap = UIImpactFeedbackGenerator(style: .soft)
+    private let sealLift = UIImpactFeedbackGenerator(style: .rigid)
+
     /// What a touch on the sheet does to the copybook while it is being placed.
     private enum Grip { case move, size, turn }
     private var placing = false
@@ -287,6 +349,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         handleLayer.isHidden = true
         overlay.layer.addSublayer(frameLayer)
         overlay.layer.addSublayer(handleLayer)
+        sealGhost.isHidden = true
+        sealGhost.shadowOpacity = 0.22
+        sealGhost.shadowRadius = 8
+        sealGhost.shadowOffset = CGSize(width: 0, height: 8)
+        sealStone.isHidden = true
+        sealStone.shadowOpacity = 0.5
+        sealStone.shadowRadius = 5
+        sealStone.shadowOffset = CGSize(width: 2, height: 4)
+        overlay.layer.addSublayer(sealGhost)
+        overlay.layer.addSublayer(sealStone)
     }
 
     @available(*, unavailable)
@@ -309,6 +381,9 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         zoomBack = nil
         zoom = 1
         pan = .zero
+        // A seal in the hand starts over on the new sheet.
+        sealAt = nil
+        if sealHand != nil { setSeal(sealHand) }
         syncController()
         wake()
     }
@@ -523,6 +598,329 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         self.rubber = rubber
         cursor.isHidden = true
         renderer?.hover = .zero
+        wake(full: false)
+    }
+
+    // MARK: Seals
+
+    func setSeal(_ hand: SealHand?) {
+        sealHand = hand
+        sealJob = nil
+        cursor.isHidden = true
+        renderer?.hover = .zero
+        sealAt = nil
+        sealHovering = false
+        sealSizing = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sealGhost.contents = hand?.face?.ghost
+        if let face = hand?.face {
+            sealShape = face.aspect
+            readyStone()
+            // The picture of it from above stands in where there is no shape to turn.
+            sealStone.contents = sealSolid ? nil : SealArt.top(aspect: face.aspect)
+        } else {
+            sealStone.contents = nil
+        }
+        CATransaction.commit()
+        placeSeal()
+        flyStone(dt: 0)
+        wake(full: false)
+    }
+
+    /// While its size is being set the seal's print shows in the middle of what can be seen of
+    /// the sheet, so the hand can judge it against the writing.
+    func previewSeal(_ on: Bool) {
+        guard sealHand != nil, sealJob == nil else { return }
+        if on, let renderer, renderer.width > 0, let size = sealSize {
+            let middle = sheetRect.intersection(bounds)
+            let q = sheetPoint(CGPoint(x: middle.midX, y: middle.midY))
+            sealAt = sealCenter(q, size: size, in: renderer)
+        }
+        sealSizing = on
+        placeSeal()
+    }
+    private var sealSizing = false
+
+    /// The face's size on the sheet, in sheet pixels.
+    private var sealSize: SIMD2<Float>? {
+        guard let hand = sealHand, let face = hand.face else { return nil }
+        let long = Float(hand.sizeCM) * engine.pxPerCM
+        return face.aspect >= 1 ? SIMD2(long, long / Float(face.aspect)) : SIMD2(long * Float(face.aspect), long)
+    }
+
+    /// Puts the seal's layers where it is on the sheet, which may have been zoomed or slid.
+    /// `down` 0…1 is how far it is pressed in, `tilt` how it is rocked.
+    private func placeSeal(down: Float = 0, tilt: SIMD2<Float> = .zero) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard sealHand != nil, player == nil, let at = sealAt, let size = sealSize, let renderer, renderer.width > 0 else {
+            sealGhost.isHidden = true
+            sealStone.isHidden = true
+            return
+        }
+        let r = sheetRect
+        let k = r.width / CGFloat(renderer.width)
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(size.x) * k, height: CGFloat(size.y) * k)
+        let center = CGPoint(x: r.minX + CGFloat(at.x) * k, y: r.minY + CGFloat(at.y) * k)
+        let pressing = sealJob != nil
+        for layer in [sealGhost, sealStone] {
+            layer.bounds = bounds
+            layer.position = center
+        }
+        // A finger gives no warning of where it will land, so there is nothing to show until it
+        // does; a pen that hovers does, and under it goes what the seal would leave.
+        sealGhost.isHidden = pressing || !(sealHovering || sealSizing)
+        sealStone.isHidden = !pressing
+        var t = CATransform3DIdentity
+        t.m34 = -1 / 500
+        t = CATransform3DRotate(t, CGFloat(-tilt.y) * 0.12, 1, 0, 0)
+        t = CATransform3DRotate(t, CGFloat(tilt.x) * 0.12, 0, 1, 0)
+        let s = CGFloat(1 - 0.05 * down)
+        sealStone.transform = CATransform3DScale(t, s, s, 1)
+        sealStone.shadowPath = sealStone.contents == nil ? CGPath(rect: bounds, transform: nil) : nil
+        if pressing {
+            sealPressed = (center, bounds.height, down, tilt)
+        }
+    }
+
+    /// Makes the stone that lies among the brushes, once, and gives it the shape now in use.
+    private func readyStone() {
+        if sealModel == nil {
+            let model = SealStoneView()
+            model.isHidden = true
+            let shade = UIImageView(image: SealArt.sideShade)
+            shade.isHidden = true
+            shade.isUserInteractionEnabled = false
+            if let window {
+                window.addSubview(sealHolder)
+            }
+            sealModel = model
+            sealShade = shade
+            sealHolder.isUserInteractionEnabled = false
+            sealShadeHold.clipsToBounds = true
+            sealShadeHold.addSubview(shade)
+            sealHolder.addSubview(sealShadeHold)
+            sealHolder.addSubview(model)
+        }
+        sealSolid = sealModel?.take(aspect: sealShape) ?? false
+    }
+
+    /// The stone lies among the brushes whether or not it is in the hand; it flies to the sheet
+    /// when it is pressed there and back when it is lifted. This moves it on by `dt` and puts
+    /// it where it now is.
+    private func flyStone(dt: Double) {
+        guard let model = sealModel else { return }
+        if let window {
+            let dock = sealDock.isNull ? window.bounds : sealDock.intersection(window.bounds)
+            if let said = sealRestsSaid.last(where: { dock.contains(CGPoint(x: $0.minX + 1, y: $0.midY)) }) {
+                sealRest = said
+            }
+        }
+        guard player == nil, sealSolid, sealRest.width > 1, window != nil else {
+            model.isHidden = true
+            sealShade?.isHidden = true
+            sealFly = 0
+            sealOut = 0
+            sealLain = .zero
+            sealLainSpeed = .zero
+            return
+        }
+        let pressing = sealJob != nil && sealHand != nil
+        // A frame that was long in coming (the first after the view wakes, or the one in which
+        // the print was made) moves the stone no further than an ordinary one: it does not jump.
+        let dt = min(dt, 1.0 / 60)
+        // It is drawn out along the rest until all of it is on the dock before it leaves, and
+        // pushed back in only once it has come down: what is cut off at the dock's edge never
+        // comes or goes at a stroke.
+        if pressing {
+            if sealOut < 1 {
+                sealOut = min(1, sealOut + Float(dt / 0.1))
+            } else {
+                sealFly = min(1, sealFly + Float(dt / 0.28))
+            }
+        } else if sealFly > 0 {
+            sealFly = max(0, sealFly - Float(dt / 0.36))
+        } else {
+            sealOut = max(0, sealOut - Float(dt / 0.14))
+        }
+        // The row slides out when the seal is taken up and back when it is put down, and the
+        // stone goes with it rather than jumping.
+        var sliding = false
+        if sealLain.width < 1 {
+            sealLain = sealRest
+            sealLainSpeed = .zero
+        } else if sealLain != sealRest || sealLainSpeed != .zero {
+            // The same spring the row itself slides on, so the two keep together.
+            let w = 2 * Double.pi / 0.35, z = 0.75
+            var x = Double(sealLain.minX - sealRest.minX), y = Double(sealLain.minY - sealRest.minY)
+            var vx = Double(sealLainSpeed.x), vy = Double(sealLainSpeed.y)
+            let steps = max(1, Int((min(dt, 0.1) / 0.002).rounded(.up)))
+            let h = min(dt, 0.1) / Double(steps)
+            for _ in 0..<steps where h > 0 {
+                vx += (-w * w * x - 2 * z * w * vx) * h
+                vy += (-w * w * y - 2 * z * w * vy) * h
+                x += vx * h
+                y += vy * h
+            }
+            if abs(x) < 0.15, abs(y) < 0.15, abs(vx) < 3, abs(vy) < 3 {
+                x = 0; y = 0; vx = 0; vy = 0
+            }
+            sealLain = CGRect(x: sealRest.minX + CGFloat(x), y: sealRest.minY + CGFloat(y),
+                              width: sealRest.width, height: sealRest.height)
+            sealLainSpeed = CGPoint(x: vx, y: vy)
+            sliding = sealLain != sealRest
+        }
+        // Lying on the rest it runs off the end of it like the brushes, and is cut off there;
+        // on its way to the sheet and back it is whole.
+        let all = window?.bounds ?? .zero
+        let dock = sealDock.isNull ? all : sealDock.intersection(all)
+        if sealHolder.frame != all { sealHolder.frame = all }
+        if model.frame != all { model.frame = all }
+        if sealShadeHold.frame != dock {
+            sealShadeHold.frame = dock
+            // The holder ends with the dock and the shadow stays where it is in the window.
+            sealShadeHold.bounds.origin = dock.origin
+        }
+        // Nothing of the views changes as it leaves the rest or comes back to it: the stone
+        // itself is drawn only as far as the dock goes while it lies there.
+        model.cut(sealOut >= 1 ? nil : dock)
+        // How far it has to come out for its head to clear the dock's edge.
+        let over = max(0, sealLain.maxX + 3 - dock.maxX)
+        let o = CGFloat(sealOut * sealOut * (3 - 2 * sealOut))
+        let lain = sealLain.offsetBy(dx: -over * o, dy: 0)
+        let rest = model.convert(lain, from: nil)
+        let p = sealPressed
+        model.pose(rest: rest, at: convert(p.at, to: model), height: p.height,
+                   tilt: pressing ? p.tilt : .zero, down: pressing ? p.down : 0, fly: sealFly)
+        model.isHidden = false
+        // Its shadow on the rest: further off while it is in the hand, gone while it is away.
+        if let shade = sealShade {
+            let held = sealHand != nil
+            let pad = lain.height * SealArt.sideShadePad
+            shade.frame = lain.insetBy(dx: -pad, dy: -pad)
+                .offsetBy(dx: held ? 5 : 2, dy: held ? 9 : 3)
+            shade.alpha = CGFloat(max(0, 1 - sealFly * 4)) * (held ? 0.42 : 0.5)
+            shade.isHidden = false
+        }
+        // And on the sheet only once it is nearly there.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sealStone.opacity = max(0, (sealFly - 0.7) / 0.3)
+        CATransaction.commit()
+        // Still on its way: the view must not go to sleep under it.
+        if sliding || (sealOut > 0 && (sealFly < 1 || !pressing)) {
+            lastActivity = CACurrentMediaTime()
+            // And at its full rate: left to itself the view slows a third of a second after
+            // the last touch, which is while the stone is still coming home.
+            lastInput = lastActivity
+            if isPaused {
+                lastFrame = 0
+                isPaused = false
+            }
+        }
+    }
+
+    func setSealDock(_ frame: CGRect) {
+        sealDock = frame
+        flyStone(dt: 0)
+    }
+
+    func setSealRest(_ frame: CGRect) {
+        sealRestsSaid.append(frame)
+        if sealRestsSaid.count > 8 { sealRestsSaid.removeFirst() }
+        readyStone()
+        flyStone(dt: 0)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let model = sealModel else { return }
+        if let window {
+            window.addSubview(sealHolder)
+            flyStone(dt: 0)
+        } else {
+            sealHolder.removeFromSuperview()
+        }
+    }
+
+    /// The seal comes down where the hand does.
+    private func beginSeal(_ touch: UITouch) {
+        guard let renderer, let size = sealSize else { return }
+        let p = touch.location(in: self)
+        sealAt = sealCenter(sheetPoint(p), size: size, in: renderer)
+        var job = SealJob(touch: touch, down: p, at: p, from: sealAt ?? .zero, began: touch.timestamp)
+        job.press.begin(touch)
+        sealJob = job
+        sealTap.impactOccurred()
+        sealLift.prepare()
+        placeSeal()
+        wake(full: false)
+    }
+
+    /// The whole face stays on the sheet.
+    private func sealCenter(_ q: SIMD2<Float>, size: SIMD2<Float>, in renderer: PaperRenderer) -> SIMD2<Float> {
+        simd_clamp(q, size / 2, SIMD2(Float(renderer.width), Float(renderer.height)) - size / 2)
+    }
+
+    /// A pen hovering with the seal shows where it would print; nil when it has gone.
+    private func hoverSeal(at point: CGPoint?) {
+        guard sealJob == nil else { return }
+        if let point, let renderer, renderer.width > 0, let size = sealSize {
+            sealAt = sealCenter(sheetPoint(point), size: size, in: renderer)
+            sealHovering = true
+        } else {
+            sealHovering = false
+        }
+        placeSeal()
+    }
+
+    /// Moves the press on by a frame.
+    private func stepSeal(dt: Double) {
+        guard var job = sealJob else { return }
+        let p = job.press.step(dt: Float(dt), now: ProcessInfo.processInfo.systemUptime)
+        let offset = SIMD2(Float(job.at.x - job.down.x), Float(job.at.y - job.down.y))
+        job.stamping.press(p, dt: Float(dt), offset: offset)
+        sealJob = job
+        placeSeal(down: p, tilt: SealStamping.tilt(offset))
+    }
+
+    /// The seal lifts off: its print goes on the sheet, as one step of the history.
+    private func endSeal() {
+        guard let job = sealJob else { return }
+        sealJob = nil
+        // A touch that was gone before any weight came down was not a press.
+        guard job.stamping.sum > 0.01, let hand = sealHand, let renderer, let at = sealAt, let size = sealSize else {
+            placeSeal()
+            wake(full: false)
+            return
+        }
+        let k = Float(renderer.width) / Float(max(sheetRect.width, 1))
+        let prints = hand.lift(job.stamping)
+        let pigment = Seal.paste
+        let ops = prints.compactMap { print -> (SealPrint, InkRecording.Seal)? in
+            // A bare seal leaves nothing, and nothing is not a step to undo.
+            guard print.cover.contains(where: { $0 > 0 }), let png = print.png else { return nil }
+            let c = at + print.offset * k
+            return (print, InkRecording.Seal(x: c.x, y: c.y, width: size.x, height: size.y, rotation: 0, duration: job.stamping.time,
+                                             pigment: [pigment.x, pigment.y, pigment.z], print: png))
+        }
+        guard !ops.isEmpty else {
+            placeSeal()
+            return
+        }
+        renderer.beginUndoStep(tag: recorder.sealed(ops.map(\.1)))
+        for (print, op) in ops {
+            if let box = renderer.printSeal(cover: print.cover, width: print.width, height: print.height,
+                                            center: SIMD2(op.x, op.y), size: size, pigment: pigment) {
+                rubbedBoxes.append(box)
+            }
+        }
+        sealLift.impactOccurred()
+        snow?.inkChanged()
+        syncController()
+        controller?.onStrokeEnd?()
         wake(full: false)
     }
 
@@ -787,6 +1185,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
         guard let renderer, renderer.width > 0, !isPlacing else { return }
+        if sealHand != nil {
+            let hovering = g.state == .began || g.state == .changed
+            hoverSeal(at: hovering ? g.location(in: self) : nil)
+            return
+        }
         if rubber != nil {
             // The rubber shows its outline instead of the tip's shadow.
             let hovering = g.state == .began || g.state == .changed
@@ -822,6 +1225,16 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         // Another finger joined a finger stroke: that is a pinch starting, not a dry brush.
         if let drawingTouch, drawingTouch.type != .pencil { dropPendingDry() }
         guard player == nil, drawingTouch == nil, let renderer, renderer.width > 0 else { return }
+        if sealHand != nil {
+            // A second finger means a pinch or a slide: the seal is let go of, and nothing printed.
+            if (event?.allTouches?.count ?? 1) > 1 {
+                sealJob = nil
+                placeSeal()
+            } else if sealJob == nil, !isPlacing, let touch = touches.first {
+                beginSeal(touch)
+            }
+            return
+        }
         if isPlacing {
             // Alone on the sheet, a finger or the pen takes hold of the copybook; two fingers
             // are left to the pinch, the turn and the slide.
@@ -867,6 +1280,13 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             let p = touch.location(in: self)
             // Joined by a second finger: the gestures have it from here.
             if (event?.allTouches?.count ?? 1) > 1 { holdAt = p } else { drag(to: p) }
+            return
+        }
+        if var job = sealJob, touches.contains(job.touch) {
+            job.at = job.touch.location(in: self)
+            job.press.feed(job.touch)
+            sealJob = job
+            wake(full: false)
             return
         }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
@@ -932,6 +1352,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let touch = holdTouch, touches.contains(touch) { holdTouch = nil }
+        if let job = sealJob, touches.contains(job.touch) {
+            endSeal()
+            return
+        }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         if rubber != nil {
             rub(touch)
@@ -960,6 +1384,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let touch = holdTouch, touches.contains(touch) { holdTouch = nil }
+        if let job = sealJob, touches.contains(job.touch) {
+            sealJob = nil
+            placeSeal()
+            return
+        }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
         if rubber != nil {
             drawingTouch = nil
@@ -1019,6 +1448,14 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         stepZoomBack(now: now)
         // The copybook's frame follows it, and the sheet as it is zoomed and slid about.
         if placing { showCopybookFrame() }
+        if sealJob != nil {
+            stepSeal(dt: dt)
+            lastActivity = now
+            lastInput = now
+        } else if sealHand != nil {
+            placeSeal()
+        }
+        flyStone(dt: dt)
 
         let uptime = ProcessInfo.processInfo.systemUptime
         if let demo {

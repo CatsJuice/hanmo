@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>钤印手感原型</title>
+<style>
+/* IDEA    find out whether a finger's contact patch can stand in for pressure when stamping a seal
+   PICTURE a sheet on the desk, the seal waiting on it, the paste dish in the corner, the readings beside
+   COLOUR  walnut desk, rice paper, 朱砂 for the paste and for nothing else
+   LAYOUT  the sheet fills the screen; dish bottom right, readings top right, both out of the hand's way */
+:root{color-scheme:light dark;
+--ink:light-dark(#211c18,#ede5da);--mute:light-dark(#6f655b,#a3978a);--panel:light-dark(rgba(251,248,243,.92),rgba(30,27,24,.92));
+--line:light-dark(rgba(50,35,20,.16),rgba(255,240,220,.14));--chip:light-dark(rgba(50,35,20,.07),rgba(255,240,220,.08));
+--acc:#b82a1c;--wood1:light-dark(#8c5d38,#3a2719);--wood2:light-dark(#6c4326,#241810)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
+body{font:14px/1.45 -apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;color:var(--ink);
+  background:linear-gradient(160deg,var(--wood1),var(--wood2));
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+button,input{font:inherit;color:inherit}
+#paper{position:fixed;inset:0;width:100%;height:100%;display:block}
+.bar{position:fixed;left:max(12px,env(safe-area-inset-left));top:max(12px,env(safe-area-inset-top));display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:calc(100vw - 24px)}
+.group{display:flex;gap:2px;padding:3px;border-radius:12px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.group button{border:0;background:none;border-radius:9px;min-height:38px;padding:0 12px;cursor:pointer;white-space:nowrap}
+.group button[aria-pressed=true]{background:var(--acc);color:#fff7ee;font-weight:600}
+.group button:active{background:var(--chip)}
+#ghost{position:fixed;left:0;top:0;pointer-events:none;will-change:transform;transform-origin:50% 50%}
+#ghost canvas{display:block;width:100%;height:100%}
+#pad{position:fixed;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));display:flex;align-items:flex-end;gap:10px}
+#dish{width:148px;height:148px;border-radius:50%;cursor:pointer;touch-action:none;
+  background:radial-gradient(circle at 50% 50%,#c2321f 0 54%,#8f2014 57%,#e9e4da 60% 66%,#cfc8bb 69%,#f6f2ea 72% 100%);
+  box-shadow:0 10px 24px rgba(20,8,0,.45),inset 0 0 0 1px rgba(0,0,0,.12);position:relative;transition:transform .08s}
+#dish.down{transform:scale(.975)}
+#dish i{position:absolute;inset:23%;border-radius:50%;background:radial-gradient(circle at 40% 35%,rgba(255,170,140,.28),transparent 60%)}
+.facebox{padding:8px;border-radius:12px;background:var(--panel);border:1px solid var(--line);text-align:center;font-size:12px;color:var(--mute)}
+#face{display:block;width:72px;height:72px;margin:0 auto 4px;object-fit:contain}
+#hud{position:fixed;right:max(12px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));width:248px;padding:12px;border-radius:14px;
+  background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font-variant-numeric:tabular-nums}
+#hud[hidden]{display:none}
+#hud h2{margin:0 0 6px;font-size:13px}
+#hud dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0 0 8px}
+#hud dt{color:var(--mute)}#hud dd{margin:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#meter{height:10px;border-radius:5px;background:var(--chip);overflow:hidden;margin:2px 0 8px}
+#meter b{display:block;height:100%;width:0;background:var(--acc)}
+#plot{display:block;width:100%;height:70px;border-radius:8px;background:var(--chip);margin-bottom:8px}
+#hud label{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-bottom:6px}
+#hud input[type=range]{width:100%;accent-color:var(--acc)}
+#hud .seg{display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--chip);margin-bottom:8px}
+#hud .seg button{flex:1;border:0;background:none;border-radius:7px;min-height:32px;cursor:pointer}
+#hud .seg button[aria-pressed=true]{background:var(--acc);color:#fff7ee}
+#hud p{margin:0;color:var(--mute);font-size:12px}
+#tip{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);padding:8px 14px;border-radius:20px;
+  background:var(--panel);border:1px solid var(--line);pointer-events:none;max-width:calc(100vw - 340px);text-align:center;transition:opacity .3s}
+@media (max-width:700px){#hud{width:200px;font-size:12px}#dish{width:120px;height:120px}#tip{max-width:calc(100vw - 24px);bottom:auto;top:64px}}
+</style>
+</head>
+<body>
+<canvas id="paper"></canvas>
+<div id="ghost"><canvas></canvas></div>
+
+<div class="bar">
+  <div class="group" id="seals"></div>
+  <div class="group"><button id="undo">撤销</button><button id="clear">换纸</button><button id="toggle" aria-pressed="true">读数</button></div>
+</div>
+
+<aside id="pad">
+  <div class="facebox"><canvas id="face" width="144" height="144"></canvas>印面</div>
+  <div id="dish" aria-label="印泥"><i></i></div>
+</aside>
+
+<section id="hud">
+  <h2>压力来源</h2>
+  <div class="seg" id="mode">
+    <button data-m="auto" aria-pressed="true">自动</button><button data-m="area">面积</button><button data-m="time">时长</button>
+  </div>
+  <dl>
+    <dt>指针</dt><dd id="r-type">—</dd>
+    <dt>实际采用</dt><dd id="r-src">—</dd>
+    <dt>pressure</dt><dd id="r-raw">—</dd>
+    <dt>width × height</dt><dd id="r-wh">—</dd>
+    <dt>radiusX / Y</dt><dd id="r-rad">—</dd>
+    <dt>force</dt><dd id="r-force">—</dd>
+    <dt>面积 / 轻触基准</dt><dd id="r-ratio">—</dd>
+    <dt>面积取到的不同值</dt><dd id="r-steps">—</dd>
+  </dl>
+  <div id="meter"><b></b></div>
+  <canvas id="plot"></canvas>
+  <label>灵敏度<input id="span" type="range" min="0.2" max="2.5" step="0.05" value="0.9"><span id="span-v">0.90</span></label>
+  <div class="seg"><button id="recal">重设轻触基准</button></div>
+  <p id="last">还没有盖过印。</p>
+</section>
+
+<div id="tip">先在印泥上轻拍几下，再按住纸上的印</div>
+
+<script src="faces.js"></script>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const G = 24;                       // the seal face is tracked on a G×G grid: paste on it, pressure through it
+const SIZE = 92;                    // a square seal's side on the paper, CSS px
+const RED = [186, 40, 28];
+
+// MARK: Pressure
+
+/** Turns whatever the pointer gives (a pen's force, a finger's contact patch, or nothing) into 0…1. */
+const press = {
+  mode: 'auto', span: 0.9,
+  ref: null,                        // the smallest settled contact patch seen: what a light touch looks like
+  areas: new Set(),
+  on: false, t0: 0, type: '', raw: 0, w: 0, h: 0, area: 0, settled: null, value: 0, src: '—', touch: null,
+  begin(e) {
+    this.on = true; this.t0 = performance.now(); this.type = e.pointerType; this.settled = null; this.value = 0;
+    this.feed(e);
+  },
+  feed(e) {
+    this.raw = e.pressure; this.w = e.width; this.h = e.height;
+    this.area = e.width * e.height;
+    if (this.type === 'touch' && this.area > 1) this.areas.add(Math.round(this.area * 10) / 10);
+  },
+  end() { this.on = false; this.value = 0; },
+  /** A finger's patch has real data in it only when it takes more than a couple of values. */
+  get areaWorks() { return this.areas.size >= 4; },
+  source() {
+    if (this.mode === 'time') return 'time';
+    if (this.mode === 'area') return 'area';
+    if (this.type === 'pen' && this.raw > 0) return 'pen';
+    if (this.type === 'touch' && this.areaWorks) return 'area';
+    return 'time';
+  },
+  step(dt) {
+    if (!this.on) return 0;
+    const held = (performance.now() - this.t0) / 1000;
+    const src = this.source();
+    let target = 0;
+    if (src === 'pen') target = this.raw;
+    else if (src === 'area') {
+      // The patch is still spreading as the finger lands; read the light-touch size once it has.
+      if (held > 0.08 && this.area > 1) {
+        if (this.settled === null) this.settled = this.area;
+        this.ref = this.ref === null ? this.area : Math.min(this.ref, this.area);
+      }
+      const ref = this.ref ?? this.area;
+      target = ref > 0 ? clamp((this.area / ref - 1) / this.span) : 0;
+    } else target = clamp((held - 0.12) / 0.8);
+    this.src = { pen: '笔的压感', area: '接触面积', time: '按住时长' }[src];
+    this.value += (target - this.value) * (1 - Math.exp(-dt / 0.06));
+    return this.value;
+  },
+};
+
+// MARK: Seal
+
+let seal = null;                    // { face, mask (Float32, 0…1), soft (blurred mask), w, h, cw, ch (CSS px on paper) }
+const ink = new Float32Array(G * G);        // paste on the face: 1 is a full coat, past that it is too thick
+const cell = (g, u, v) => {         // bilinear read of a G×G grid at u, v in 0…1
+  const x = clamp(u * G - 0.5, 0, G - 1), y = clamp(v * G - 0.5, 0, G - 1);
+  const x0 = x | 0, y0 = y | 0, x1 = Math.min(G - 1, x0 + 1), y1 = Math.min(G - 1, y0 + 1), fx = x - x0, fy = y - y0;
+  return (g[y0 * G + x0] * (1 - fx) + g[y0 * G + x1] * fx) * (1 - fy) + (g[y1 * G + x0] * (1 - fx) + g[y1 * G + x1] * fx) * fy;
+};
+
+function readMask(img, w, h, blur) {
+  const c = new OffscreenCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true });
+  if (blur) x.filter = `blur(${blur}px)`;
+  x.drawImage(img, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, out = new Float32Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = d[i * 4] / 255;
+  return out;
+}
+
+async function pickSeal(face) {
+  const img = new Image(); img.src = face.src; await img.decode();
+  const k = SIZE / Math.max(face.w, face.h);
+  seal = { face, w: face.w, h: face.h, cw: face.w * k, ch: face.h * k, mask: readMask(img, face.w, face.h, 0), soft: readMask(img, face.w, face.h, 3) };
+  ink.fill(0);
+  document.querySelectorAll('#seals button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.id === face.id));
+  const g = $('#ghost'); g.style.width = seal.cw + 'px'; g.style.height = seal.ch + 'px';
+  if (!at) at = { x: innerWidth * 0.3, y: innerHeight * 0.62 };
+  drawFace(); drawGhost(false); placeGhost();
+}
+
+// MARK: Noise (the paper's tooth, the paste's blotches)
+
+const hash = (x, y, s) => { let n = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(s | 0, 1274126177); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+function noise(x, y, s) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  return (hash(x0, y0, s) * (1 - sx) + hash(x0 + 1, y0, s) * sx) * (1 - sy) + (hash(x0, y0 + 1, s) * (1 - sx) + hash(x0 + 1, y0 + 1, s) * sx) * sy;
+}
+
+// MARK: Paste
+
+/** One pat on the dish: `amount` of paste, more of it on the side the seal leaned to (bx, by in −1…1). */
+function dab(amount, bx, by) {
+  const seed = (Math.random() * 1e9) | 0;
+  for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+    const cx = (i + 0.5) / G * 2 - 1, cy = (j + 0.5) / G * 2 - 1;
+    const lean = Math.max(0, 1 + 0.3 * (bx * cx + by * cy));
+    const blotch = 0.82 + 0.3 * noise(i / 5, j / 5, seed);
+    // One pat coats the face, as it does on a real dish; where it lands only decides how even
+    // the coat is. Patting on and on piles the paste up too thick.
+    let v = ink[j * G + i];
+    if (v < 1) v += (1 - v) * clamp(amount * lean * blotch);
+    if (v > 0.9) v += 0.04 * lean * blotch;
+    ink[j * G + i] = Math.min(1.6, v);
+  }
+  drawFace();
+}
+const inkMean = () => ink.reduce((a, b) => a + b, 0) / ink.length;
+
+/** The face turned up to the eye: stone where it is bare, red where the paste has taken. */
+function drawFace() {
+  const c = $('#face'), x = c.getContext('2d'), W = c.width, H = c.height;
+  x.clearRect(0, 0, W, H);
+  if (!seal) return;
+  const k = Math.min(W / seal.w, H / seal.h), w = Math.round(seal.w * k), h = Math.round(seal.h * k);
+  const im = x.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+    const u = (xx + 0.5) / w, v = (y + 0.5) / h;
+    const m = seal.mask[Math.min(seal.h - 1, (v * seal.h) | 0) * seal.w + Math.min(seal.w - 1, ((1 - u) * seal.w) | 0)]; // mirrored: this is the stone itself
+    const a = cell(ink, 1 - u, v), o = (y * w + xx) * 4;
+    const stone = m > 0.5 ? [205, 196, 176] : [150, 141, 122];
+    const t = m > 0.5 ? clamp(a * 1.15) : 0, thick = m > 0.5 ? 1 - 0.3 * clamp((a - 1.05) / 0.4) : 1;
+    for (let k = 0; k < 3; k++) im.data[o + k] = (stone[k] + (RED[k] - stone[k]) * t) * thick;
+    im.data[o + 3] = 255;
+  }
+  x.putImageData(im, (W - w) >> 1, (H - h) >> 1);
+}
+
+// MARK: Stamping
+
+let at = null;                      // where the seal sits on the paper, CSS px (its centre)
+let job = null;                     // the press in progress
+const stamps = [];                  // { canvas, x, y, w, h } in CSS px
+
+function beginStamp(e) {
+  job = { downX: e.clientX, downY: e.clientY, x: e.clientX, y: e.clientY, startAt: { ...at }, dragging: false, pressing: false,
+    t0: performance.now(), T: new Float32Array(G * G), T2: new Float32Array(G * G), slip: [0, 0], peak: 0, sum: 0, time: 0, id: e.pointerId };
+}
+
+function stampStep(dt, p) {
+  const j = job, dx = j.x - j.downX, dy = j.y - j.downY, d = Math.hypot(dx, dy), held = (performance.now() - j.t0) / 1000;
+  if (!j.pressing && !j.dragging) {
+    // A hand that sets off at once is moving the seal; one that stays is pressing it.
+    if (d > 9 && held < 0.22) j.dragging = true;
+    else if (held >= 0.22 || p > 0.12) { j.pressing = true; drawGhost(true); }
+  }
+  if (j.dragging) { at = { x: j.startAt.x + dx, y: j.startAt.y + dy }; placeGhost(); return; }
+  if (!j.pressing) return;
+  // Leaning the hand rocks the seal: the weight goes to that side. Lean too far and it slides.
+  const LEAN = 20, SLIP = 30;
+  const tx = clamp(dx / LEAN, -1, 1), ty = clamp(dy / LEAN, -1, 1);
+  const over = Math.max(0, d - SLIP), grid = over > 0 ? j.T2 : j.T;
+  if (over > 0) j.slip = [dx / d * over, dy / d * over];
+  for (let b = 0; b < G; b++) for (let a = 0; a < G; a++) {
+    const cx = (a + 0.5) / G * 2 - 1, cy = (b + 0.5) / G * 2 - 1;
+    const f = Math.max(0, (1 - 0.24 * (cx * cx + cy * cy)) * (1 + 0.9 * (tx * cx + ty * cy)));
+    grid[b * G + a] += p * dt * 2.4 * f;
+  }
+  j.peak = Math.max(j.peak, p); j.sum += p * dt; j.time += dt;
+  placeGhost(1 - 0.05 * p, tx, ty);
+}
+
+/** What the seal left: the face, through the paste that was on it and the weight that came down, on to the paper's tooth. */
+function imprint(T, seed) {
+  const { w, h, mask, soft } = seal, c = new OffscreenCanvas(w, h), x = c.getContext('2d'), im = x.createImageData(w, h);
+  let laid = 0, face = 0;
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+    const i = y * w + xx, u = (xx + 0.5) / w, v = (y + 0.5) / h;
+    const paste = cell(ink, u, v), weight = cell(T, u, v), dep = Math.min(1, paste) * (1 - Math.exp(-1.7 * weight));
+    // Paste laid on too thick squeezes out past the cut edge once the weight comes down.
+    const flood = clamp((paste - 1.05) / 0.4) * clamp((weight - 0.5) / 1.5);
+    const m = clamp((mask[i] * (1 - flood) + soft[i] * 1.5 * flood - 0.5 + 0.35 * flood) * 6 + 0.5);
+    if (mask[i] > 0.5) face++;
+    if (m <= 0) continue;
+    const tooth = 0.6 * noise(xx / 2.2, y / 2.2, seed) + 0.4 * noise(xx / 9, y / 3.5, seed + 1);
+    const a = clamp((dep * 1.3 - tooth * 0.62) / 0.2) * m;
+    if (a <= 0) continue;
+    if (mask[i] > 0.5) laid += a;
+    const shade = 1 - 0.16 * dep + 0.1 * (noise(xx / 14, y / 14, seed + 2) - 0.5), o = i * 4;
+    im.data[o] = RED[0] * shade; im.data[o + 1] = RED[1] * shade; im.data[o + 2] = RED[2] * shade; im.data[o + 3] = a * 240;
+  }
+  x.putImageData(im, 0, 0);
+  return { canvas: c, cover: face ? laid / face : 0 };
+}
+
+function endStamp() {
+  const j = job; job = null;
+  drawGhost(false); placeGhost();
+  if (!j || !j.pressing || j.time < 0.03) return;
+  const seed = (Math.random() * 1e9) | 0, had = inkMean();
+  const first = imprint(j.T, seed);
+  const slid = Math.hypot(...j.slip) > 2;
+  stamps.push({ canvas: first.canvas, x: at.x - seal.cw / 2, y: at.y - seal.ch / 2, w: seal.cw, h: seal.ch, group: seed });
+  if (slid) {
+    const second = imprint(j.T2, seed + 9);
+    stamps.push({ canvas: second.canvas, x: at.x - seal.cw / 2 + j.slip[0], y: at.y - seal.ch / 2 + j.slip[1], w: seal.cw, h: seal.ch, group: seed });
+  }
+  // The paper took its share of the paste.
+  for (let i = 0; i < ink.length; i++) ink[i] *= 1 - 0.6 * (1 - Math.exp(-1.7 * (j.T[i] + j.T2[i])));
+  drawFace(); drawPaper();
+  try { navigator.vibrate?.(12); } catch {}
+  const pct = Math.round(first.cover * 100);
+  $('#last').textContent = `上一方：按了 ${j.time.toFixed(2)} 秒，压力峰值 ${j.peak.toFixed(2)}、平均 ${(j.sum / j.time).toFixed(2)}，印面着色 ${pct}%` + (slid ? '，走印了' : '') + (had < 0.15 ? '。印泥太少。' : '。');
+  tip(had < 0.15 ? '印面上几乎没有泥，先去拍印泥' : pct < 55 ? '印色偏淡：泥不够匀，或者按得太轻太短' : slid ? '手滑了，印走了位' : '');
+}
+
+// MARK: Drawing
+
+const paper = $('#paper'), pctx = paper.getContext('2d');
+let dpr = 1, sheet = null;
+function layout() {
+  dpr = Math.min(3, devicePixelRatio || 1);
+  paper.width = Math.round(innerWidth * dpr); paper.height = Math.round(innerHeight * dpr);
+  const m = Math.min(innerWidth, innerHeight) < 600 ? 10 : 28;
+  sheet = { x: m, y: m + 54, w: innerWidth - 2 * m, h: innerHeight - 2 * m - 54 };
+  drawPaper(); placeGhost();
+}
+function drawPaper() {
+  const x = pctx; x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, innerWidth, innerHeight);
+  x.shadowColor = 'rgba(20,8,0,.4)'; x.shadowBlur = 24; x.shadowOffsetY = 8;
+  x.fillStyle = '#f3efe4'; x.fillRect(sheet.x, sheet.y, sheet.w, sheet.h);
+  x.shadowColor = 'transparent';
+  // Something written, so there is a place a seal belongs.
+  const fs = clamp(sheet.h / 7.5, 34, 84), cx = sheet.x + sheet.w * 0.5;
+  x.fillStyle = '#1b1815'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `600 ${fs}px "Kaiti SC","STKaiti","KaiTi","Songti SC",serif`;
+  [...'寧靜致遠'].forEach((c, i) => x.fillText(c, cx, sheet.y + sheet.h * 0.12 + fs * 0.6 + i * fs * 1.12));
+  x.font = `${fs * 0.3}px "Kaiti SC","STKaiti","KaiTi","Songti SC",serif`;
+  [...'丙午冬月書'].forEach((c, i) => x.fillText(c, cx - fs * 1.15, sheet.y + sheet.h * 0.2 + fs * 0.6 + i * fs * 0.36));
+  x.imageSmoothingQuality = 'high';
+  for (const s of stamps) x.drawImage(s.canvas, s.x, s.y, s.w, s.h);
+}
+
+const ghost = $('#ghost'), gcv = ghost.querySelector('canvas');
+/** Lifted, the seal shows what it would leave; coming down, the hand sees only the top of the stone. */
+function drawGhost(down) {
+  if (!seal) return;
+  gcv.width = seal.w; gcv.height = seal.h;
+  const x = gcv.getContext('2d');
+  if (down) {
+    const g = x.createLinearGradient(0, 0, seal.w, seal.h); g.addColorStop(0, '#d9cfb6'); g.addColorStop(0.5, '#b9ad90'); g.addColorStop(1, '#8e8468');
+    x.fillStyle = g; x.beginPath(); x.roundRect(0, 0, seal.w, seal.h, 14); x.fill();
+    x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 3; x.beginPath(); x.roundRect(6, 6, seal.w - 12, seal.h - 12, 10); x.stroke();
+    ghost.style.filter = 'drop-shadow(0 3px 5px rgba(20,8,0,.45))';
+    return;
+  }
+  const im = x.createImageData(seal.w, seal.h);
+  for (let i = 0; i < seal.mask.length; i++) { im.data[i * 4] = RED[0]; im.data[i * 4 + 1] = RED[1]; im.data[i * 4 + 2] = RED[2]; im.data[i * 4 + 3] = seal.mask[i] * 80; }
+  x.putImageData(im, 0, 0);
+  ghost.style.filter = 'drop-shadow(0 10px 10px rgba(20,8,0,.22))';
+}
+function placeGhost(scale = 1, tx = 0, ty = 0) {
+  if (!seal || !at) return;
+  ghost.style.transform = `translate(${at.x - seal.cw / 2}px,${at.y - seal.ch / 2}px) perspective(400px) rotateX(${-ty * 7}deg) rotateY(${tx * 7}deg) scale(${scale})`;
+}
+
+let tipTimer = 0;
+function tip(text) {
+  const t = $('#tip'); clearTimeout(tipTimer);
+  if (!text) { t.style.opacity = 0; return; }
+  t.textContent = text; t.style.opacity = 1; tipTimer = setTimeout(() => (t.style.opacity = 0), 4000);
+}
+
+// MARK: Readings
+
+const trace = [];                   // { p, ratio } for the last few seconds of pressing
+function drawPlot() {
+  const c = $('#plot'), r = c.getBoundingClientRect();
+  if (!r.width) return;
+  if (c.width !== Math.round(r.width * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  const x = c.getContext('2d'), W = c.width, H = c.height, N = 240;
+  x.clearRect(0, 0, W, H);
+  const line = (key, max, colour) => {
+    x.beginPath(); x.strokeStyle = colour; x.lineWidth = 1.5 * dpr;
+    trace.forEach((s, i) => { const px = (i + N - trace.length) / N * W, py = H - 3 - clamp(s[key] / max) * (H - 6); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+    x.stroke();
+  };
+  line('ratio', 3, 'rgba(110,110,110,.9)');   // grey: contact patch over the light-touch size, 0…3
+  line('p', 1, '#b82a1c');                    // red: the pressure that comes out of it
+}
+function readings() {
+  const f = (v, n = 2) => (Number.isFinite(v) ? v.toFixed(n) : '—');
+  $('#r-type').textContent = press.type || '—';
+  $('#r-src').textContent = press.src;
+  $('#r-raw').textContent = f(press.raw, 3);
+  $('#r-wh').textContent = `${f(press.w, 1)} × ${f(press.h, 1)}`;
+  const t = press.touch;
+  $('#r-rad').textContent = t ? `${f(t.radiusX, 1)} / ${f(t.radiusY, 1)}` : '—';
+  $('#r-force').textContent = t ? f(t.force, 3) : '—';
+  $('#r-ratio').textContent = press.ref ? `${f(press.area, 0)} / ${f(press.ref, 0)} = ${f(press.area / press.ref)}` : '—';
+  $('#r-steps').textContent = press.areas.size ? `${press.areas.size} 个${press.areaWorks ? '' : '（太少，不可用）'}` : '—';
+  $('#meter b').style.width = press.value * 100 + '%';
+}
+
+// MARK: Input
+
+let padJob = null;
+const dish = $('#dish');
+dish.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); try { dish.setPointerCapture(e.pointerId); } catch {} dish.classList.add('down');
+  const r = dish.getBoundingClientRect();
+  padJob = { bx: clamp((e.clientX - r.left) / r.width * 2 - 1, -1, 1) * 1.6, by: clamp((e.clientY - r.top) / r.height * 2 - 1, -1, 1) * 1.6, peak: 0 };
+  press.begin(e);
+});
+dish.addEventListener('pointermove', (e) => press.on && padJob && press.feed(e));
+const padEnd = () => {
+  if (!padJob) return;
+  dish.classList.remove('down');
+  dab(0.85 + 0.15 * padJob.peak, clamp(padJob.bx, -1, 1), clamp(padJob.by, -1, 1));
+  padJob = null; press.end();
+  const m = inkMean(); tip(m < 0.75 ? '有一边没沾上，换个位置再拍一下' : m > 1.1 ? '泥太厚了，盖出来会糊' : '泥上匀了，去纸上按住印');
+};
+dish.addEventListener('pointerup', padEnd); dish.addEventListener('pointercancel', padEnd);
+
+paper.addEventListener('pointerdown', (e) => {
+  if (!seal || job) return;
+  e.preventDefault(); try { paper.setPointerCapture(e.pointerId); } catch {}
+  // Touching the seal takes hold of it; touching elsewhere brings it over first.
+  if (Math.abs(e.clientX - at.x) > seal.cw * 0.8 || Math.abs(e.clientY - at.y) > seal.ch * 0.8) { at = { x: e.clientX, y: e.clientY }; placeGhost(); }
+  beginStamp(e); press.begin(e);
+});
+paper.addEventListener('pointermove', (e) => { if (job && e.pointerId === job.id) { job.x = e.clientX; job.y = e.clientY; press.feed(e); } });
+const paperEnd = (e) => { if (job && e.pointerId === job.id) { press.end(); endStamp(); } };
+paper.addEventListener('pointerup', paperEnd); paper.addEventListener('pointercancel', paperEnd);
+
+// Safari reports the patch on touch events too; read it only to show what it says.
+for (const type of ['touchstart', 'touchmove']) addEventListener(type, (e) => { const t = e.touches[0]; if (t) press.touch = { radiusX: t.radiusX, radiusY: t.radiusY, force: t.force }; }, { passive: true });
+addEventListener('contextmenu', (e) => e.preventDefault());
+
+$('#undo').onclick = () => { const s = stamps.pop(); if (s) while (stamps.length && stamps[stamps.length - 1].group === s.group) stamps.pop(); drawPaper(); };
+$('#clear').onclick = () => { stamps.length = 0; drawPaper(); };
+$('#toggle').onclick = (e) => { const h = $('#hud'); h.hidden = !h.hidden; e.currentTarget.setAttribute('aria-pressed', !h.hidden); };
+$('#recal').onclick = () => { press.ref = null; press.areas.clear(); };
+$('#span').oninput = (e) => { press.span = +e.target.value; $('#span-v').textContent = press.span.toFixed(2); };
+document.querySelectorAll('#mode button').forEach((b) => (b.onclick = () => {
+  press.mode = b.dataset.m; document.querySelectorAll('#mode button').forEach((o) => o.setAttribute('aria-pressed', o === b));
+}));
+
+let prev = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  const p = press.step(dt);
+  if (padJob) padJob.peak = Math.max(padJob.peak, p);
+  if (job) stampStep(dt, p);
+  if (press.on) { trace.push({ p, ratio: press.ref ? press.area / press.ref : 0 }); if (trace.length > 240) trace.shift(); }
+  if (!$('#hud').hidden) { readings(); drawPlot(); }
+  requestAnimationFrame(frame);
+}
+
+for (const f of window.SEAL_FACES) {
+  const b = document.createElement('button'); b.textContent = `${f.text}·${f.kind}`; b.dataset.id = f.id; b.onclick = () => pickSeal(f);
+  $('#seals').append(b);
+}
+addEventListener('resize', layout);
+layout();
+pickSeal(window.SEAL_FACES[0]).then(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>

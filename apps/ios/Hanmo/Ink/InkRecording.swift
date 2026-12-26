@@ -14,9 +14,11 @@ private func loadFloat(_ raw: UnsafeRawBufferPointer, index: Int) -> Float {
 /// was when it touched the paper (kind, ink load, ink colour, the bristle seed), so playback
 /// needs nothing of the dipping and scraping that happened between strokes.
 struct InkRecording: Codable {
-    static let currentVersion = 1
+    /// 2 added seals. A recording without one is still written as 1, so that an app from before
+    /// seals can go on playing it.
+    static let currentVersion = 2
 
-    var version = InkRecording.currentVersion
+    var version = 1
     /// Simulation size of the sheet the strokes were written on, in pixels.
     var width: Int
     var height: Int
@@ -25,7 +27,7 @@ struct InkRecording: Codable {
     var fromBlank: Bool
     var ops: [Op] = []
 
-    enum Kind: String, Codable { case stroke, erase, clear }
+    enum Kind: String, Codable { case stroke, erase, clear, seal }
 
     struct Op: Codable {
         var kind: Kind
@@ -33,6 +35,7 @@ struct InkRecording: Codable {
         var at: Double
         var stroke: Stroke?
         var erase: Erase?
+        var seal: Seal? = nil
 
         /// Seconds from the first touch to the last.
         var duration: Double {
@@ -40,8 +43,26 @@ struct InkRecording: Codable {
             case .stroke: Double(stroke?.lastTime ?? 0)
             case .erase: Double(erase?.lastTime ?? 0)
             case .clear: 0
+            case .seal: Double(seal?.duration ?? 0)
             }
         }
+    }
+
+    /// 印章: one print of a seal. It carries the print itself, not the seal, so the work plays
+    /// back the same whatever becomes of the seal.
+    struct Seal: Codable {
+        /// Where the middle of the face came down, and the face's size, in sheet pixels.
+        var x: Float
+        var y: Float
+        var width: Float
+        var height: Float
+        var rotation: Float
+        /// How long the seal was held down.
+        var duration: Float
+        /// What a full coat of the paste takes out of the light.
+        var pigment: [Float]
+        /// How thick the paste lies over the face: a grey PNG.
+        var print: Data
     }
 
     struct Stroke: Codable {
@@ -293,7 +314,7 @@ final class InkRecorder {
         switch current.op.kind {
         case .stroke: current.op.stroke?.samples = data
         case .erase: current.op.erase?.points = data
-        case .clear: break
+        case .clear, .seal: break
         }
         ops.append((current.tag, current.op))
         self.current = nil
@@ -313,6 +334,15 @@ final class InkRecorder {
         return tag
     }
 
+    /// A seal was pressed on the sheet, leaving these prints (two when it slid). Returns the tag
+    /// for the undo step they share.
+    func sealed(_ prints: [InkRecording.Seal]) -> Int {
+        let tag = startStep()
+        let at = Date().timeIntervalSinceReferenceDate
+        for print in prints { ops.append((tag, InkRecording.Op(kind: .seal, at: at, seal: print))) }
+        return tag
+    }
+
     func undid(_ tag: Int) { undone.insert(tag) }
     func redid(_ tag: Int) { undone.remove(tag) }
 
@@ -324,7 +354,9 @@ final class InkRecorder {
             kept.removeFirst(i + 1)
             blank = true
         }
-        return InkRecording(width: width, height: height, fromBlank: blank, ops: kept)
+        var recording = InkRecording(width: width, height: height, fromBlank: blank, ops: kept)
+        if kept.contains(where: { $0.kind == .seal }) { recording.version = InkRecording.currentVersion }
+        return recording
     }
 
     var isReplayable: Bool {
@@ -337,7 +369,7 @@ final class InkRecorder {
                 if fromBlank { return true }
                 hasStroke = true
             case .clear: return hasStroke
-            case .erase: continue
+            case .erase, .seal: continue
             }
         }
         return false
@@ -482,6 +514,24 @@ final class InkPlayer {
                 flush()
                 renderer.clear()
                 cleared = true
+                done = true
+            case .seal:
+                guard let seal = op.seal, let print = SealPrint(png: seal.print), seal.pigment.count == 3 else {
+                    done = true
+                    break
+                }
+                // Fold the last stroke's detail into the sheet first, as for the rubber. The
+                // print shows when the seal lifts, after it has been held down as long as it was.
+                if used == 0 {
+                    renderer.beginStroke()
+                    used = 1
+                }
+                guard local >= seal.duration else { break }
+                if let box = renderer.printSeal(cover: print.cover, width: print.width, height: print.height,
+                                                center: SIMD2(seal.x, seal.y), size: SIMD2(seal.width, seal.height),
+                                                rotation: seal.rotation, pigment: SIMD3(seal.pigment[0], seal.pigment[1], seal.pigment[2])) {
+                    rubbed.append(box)
+                }
                 done = true
             }
             guard done else { break }

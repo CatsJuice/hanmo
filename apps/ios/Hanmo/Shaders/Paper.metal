@@ -307,6 +307,37 @@ fragment float4 erase_fine_frag(FSOut in [[stage_in]], constant EraseU &u [[buff
     return float4(0.0, 0.0, 0.0, eraseMask(in.pos.xy, u));
 }
 
+// 印章: a seal's print. The paste is thick and opaque, so it takes what it covers off the sheet
+// (as gold does) and lies in the detail layer as colour of its own.
+struct SealU {
+    float4 rect;    // centre.xy, half size.xy, in target pixels
+    float4 turn;    // cos, sin of its turn
+    float4 pigment; // what a full coat takes out of the light, rgb
+};
+
+static float sealCover(float2 p, SealU u, texture2d<float> print, sampler smp) {
+    float2 d = p - u.rect.xy;
+    float2 q = float2(d.x * u.turn.x + d.y * u.turn.y, d.y * u.turn.x - d.x * u.turn.y) / u.rect.zw;
+    if (any(abs(q) > 1.0)) return 0.0;
+    return print.sample(smp, q * 0.5 + 0.5).r;
+}
+
+// Blended as `dst * (1 - alpha)`: the ink and the water under the paste go.
+fragment StampOut seal_cover_frag(FSOut in [[stage_in]], constant SealU &u [[buffer(0)]],
+                                  texture2d<float> print [[texture(0)]], sampler smp [[sampler(0)]]) {
+    StampOut o;
+    o.wet = float4(0.0, 0.0, 0.0, sealCover(in.pos.xy, u, print, smp));
+    o.dry = o.wet;
+    return o;
+}
+
+// Blended as `src + dst * (1 - alpha)`, gold under it included.
+fragment float4 seal_fine_frag(FSOut in [[stage_in]], constant SealU &u [[buffer(0)]],
+                               texture2d<float> print [[texture(0)]], sampler smp [[sampler(0)]]) {
+    float a = sealCover(in.pos.xy, u, print, smp);
+    return float4(u.pigment.rgb * a, a);
+}
+
 // Ink seeping out of a resting brush: adds up over time.
 fragment StampOut stamp_frag(StampV in [[stage_in]],
                              const device Stamp *stamps [[buffer(0)]],
