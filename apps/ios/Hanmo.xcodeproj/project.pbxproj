@@ -132,6 +132,7 @@
 		BDEF695C7C1FDD84ECB1B270 /* Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Device.swift; sourceTree = "<group>"; };
 		CAE6EDECF2FA7D6AF9FBF50A /* DeskSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSession.swift; sourceTree = "<group>"; };
 		CB260D0EBB6EF8656E199ACA /* OnboardingGlyphs-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OnboardingGlyphs-NOTICE.txt"; sourceTree = "<group>"; };
+		CC5C8051ED335D378449307C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		CF54BAC4DE32A8671AA04F14 /* PaperRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaperRenderer.swift; sourceTree = "<group>"; };
 		DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkStore.swift; sourceTree = "<group>"; };
 		DC162F741C912C4FC1DFC767 /* OnboardingTrial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingTrial.swift; sourceTree = "<group>"; };
@@ -224,6 +225,7 @@
 				AE5D2CA0725DEC14A46FD796 /* Assets.xcassets */,
 				33E568EDEC1479AC546B9988 /* Decor */,
 				06E32E379B610C9C13B6EF3C /* Hanmo.entitlements */,
+				CC5C8051ED335D378449307C /* Info.plist */,
 				9A525DF8BBF5BA80BFB9AC91 /* InfoPlist.xcstrings */,
 				EA4B5D875DA5525EE6433CE6 /* Localizable.xcstrings */,
 				F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */,
@@ -608,6 +610,7 @@
 				DEVELOPMENT_TEAM = 4J5MYA2B5V;
 				EMBED_ASSET_PACKS_IN_PRODUCT_BUNDLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Hanmo/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
@@ -638,6 +641,7 @@
 				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = 4J5MYA2B5V;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Hanmo/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "翰墨";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把写好的字保存到相册";
