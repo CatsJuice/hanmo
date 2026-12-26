@@ -221,7 +221,9 @@ struct VideoExportPanel: View {
             switch result {
             case true?: onReady(url)
             case false?: break
-            case nil: failed = true
+            case nil:
+                failed = true
+                ReviewPrompt.trouble()
             }
         }
     }

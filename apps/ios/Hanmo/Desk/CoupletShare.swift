@@ -172,7 +172,12 @@ struct CoupletSharePanel: View {
                 }
             }.value
             working = false
-            if urls.isEmpty || urls.count < files.count || files.isEmpty { failed = true } else { onReady(urls) }
+            if urls.isEmpty || urls.count < files.count || files.isEmpty {
+                failed = true
+                ReviewPrompt.trouble()
+            } else {
+                onReady(urls)
+            }
         }
     }
 }
