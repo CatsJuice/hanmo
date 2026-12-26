@@ -104,15 +104,24 @@ struct SharePanel: View {
         Task {
             // Let the button show that it is working before the sheet is drawn.
             try? await Task.sleep(for: .milliseconds(30))
+            guard canvas.canUseGPU else {
+                working = false
+                failed = true
+                return
+            }
             // Drawing the sheet is quick; packing it into a PNG is the slow part and is kept
             // off the main thread.
             let image = canvas.picture(guides: guides, paper: paper, copybook: copybook, effects: effects)
             let url = await Task.detached(priority: .userInitiated) { () -> URL? in
                 guard let data = image?.pngData() else { return nil }
-                let name = title.replacingOccurrences(of: "/", with: "-")
+                let cleaned = title
+                    .replacingOccurrences(of: "/", with: "-")
+                    .replacingOccurrences(of: ":", with: "-")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(80))
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + ".png")
+                let url = dir.appendingPathComponent(stem + ".png")
                 do {
                     try data.write(to: url, options: .atomic)
                     return url
@@ -182,7 +191,7 @@ struct ShareAnchor: UIViewRepresentable {
 
             var top = base
             while let next = top.presentedViewController { top = next }
-            if top !== base {
+            if top !== base, top.isBeingDismissed {
                 // The panel the button opened is still going away. It knows where the button
                 // is, which the anchor may not.
                 if source == nil, let popover = top.presentationController as? UIPopoverPresentationController {

@@ -9,6 +9,7 @@ struct HanmoApp: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
+        GPULifecycle.shared.start()
         #if DEBUG
         SampleBaker.runIfAsked()
         #endif
@@ -16,6 +17,8 @@ struct HanmoApp: App {
         _ = OnboardingView.wanted
         // AirPayment: report purchases that finish outside the buy flow.
         PurchaseReporter.start()
+        let exportTmp = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
+        try? FileManager.default.removeItem(at: exportTmp)
     }
 
     var body: some Scene {

@@ -16,9 +16,19 @@ final class SheetPictures {
     private var made: (w: Int, h: Int, detail: Float)?
     private let cached: Bool
     private var cache: [SheetSpec: UIImage] = [:]
+    private var memoryObserver: NSObjectProtocol?
 
     private init(cached: Bool = false) {
         self.cached = cached
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.renderer = nil
+                self?.made = nil
+                self?.cache.removeAll()
+            }
+        }
     }
 
     /// The sheet with its guides, `longSide` pixels along its longer side.
@@ -63,12 +73,14 @@ final class SheetPictures {
 struct SheetEditor: View {
     @Binding var spec: SheetSpec
     @EnvironmentObject private var store: ArtworkStore
+    @EnvironmentObject private var pro: ProStore
     /// Width over height while 锁定比例 is on.
     @State private var ratio: Double?
     @State private var naming = false
     @State private var newName = ""
     @State private var renaming: SheetPreset?
     @State private var renamed = ""
+    @State private var paywall = false
 
     var body: some View {
         GeometryReader { geo in
@@ -103,6 +115,15 @@ struct SheetEditor: View {
             Button("好") {
                 let name = renamed.trimmingCharacters(in: .whitespaces)
                 if let renaming, !name.isEmpty { store.renamePreset(renaming.id, to: name) }
+            }
+        }
+        .sheet(isPresented: $paywall) { PaywallView(reason: .decor) }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
             }
         }
     }
@@ -149,8 +170,12 @@ struct SheetEditor: View {
                             }
                     }
                     Button {
-                        newName = ""
-                        naming = true
+                        if spec.decor?.needsPro == true, !pro.isPro {
+                            paywall = true
+                        } else {
+                            newName = ""
+                            naming = true
+                        }
                     } label: {
                         VStack(spacing: 6) {
                             Image(systemName: "plus").font(.system(size: 18, weight: .medium))
@@ -586,8 +611,14 @@ private struct ScrubField: View {
                 .onEnded { _ in start = nil }
         )
         .onAppear { text = show(value) }
+        .onChange(of: text) { _, new in
+            guard focused, let v = Double(new.replacingOccurrences(of: ",", with: ".")) else { return }
+            let snapped = (v / step).rounded() * step
+            if range.contains(snapped), snapped != value { value = snapped }
+        }
         .onChange(of: value) { _, new in if !focused { text = show(new) } }
         .onChange(of: focused) { _, now in if !now { commit() } }
+        .onDisappear { if focused { commit() } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label))
         .accessibilityValue("\(show(value)) \(unit)")
@@ -795,9 +826,11 @@ struct ChangeSheetView: View {
     let current: SheetSpec
     /// The sheet as chosen; `resized` says a new blank sheet is to be laid.
     let onDone: (_ spec: SheetSpec, _ resized: Bool) -> Void
+    @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
     @State private var spec: SheetSpec
     @State private var confirming = false
+    @State private var paywall = false
 
     init(current: SheetSpec, onDone: @escaping (SheetSpec, Bool) -> Void) {
         self.current = current
@@ -827,7 +860,14 @@ struct ChangeSheetView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(resized ? "换新纸" : "完成") {
-                            if resized { confirming = true } else { onDone(spec, false) }
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            if spec.decor != current.decor, spec.decor?.needsPro == true, !pro.isPro {
+                                paywall = true
+                            } else if resized {
+                                confirming = true
+                            } else {
+                                onDone(spec, false)
+                            }
                         }
                         .fontWeight(.semibold)
                     }
@@ -836,6 +876,7 @@ struct ChangeSheetView: View {
                     Button("换新纸", role: .destructive) { onDone(spec, true) }
                     Button("取消", role: .cancel) {}
                 }
+                .sheet(isPresented: $paywall) { PaywallView(reason: .decor) }
         }
     }
 }
@@ -875,6 +916,14 @@ struct CoupletEditor: View {
                         .frame(height: min(380, max(240, geo.size.height * 0.42)))
                     Divider()
                     inspector
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 }
             }
         }
@@ -957,6 +1006,7 @@ struct CoupletEditor: View {
 
 /// 换纸 for a couplet, from the desk: paper and guides, for all three sheets at once.
 struct ChangeCoupletView: View {
+    let current: CoupletSpec
     let onDone: (CoupletSpec) -> Void
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
@@ -964,6 +1014,7 @@ struct ChangeCoupletView: View {
     @State private var paywall = false
 
     init(current: CoupletSpec, onDone: @escaping (CoupletSpec) -> Void) {
+        self.current = current
         self.onDone = onDone
         _spec = State(initialValue: current)
     }
@@ -979,7 +1030,12 @@ struct ChangeCoupletView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") {
-                            if spec.decor?.needsPro == true, !pro.isPro { paywall = true } else { onDone(spec) }
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            if spec.decor != current.decor, spec.decor?.needsPro == true, !pro.isPro {
+                                paywall = true
+                            } else {
+                                onDone(spec)
+                            }
                         }
                         .fontWeight(.semibold)
                     }

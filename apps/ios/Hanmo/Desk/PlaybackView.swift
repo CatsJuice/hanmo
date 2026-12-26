@@ -116,6 +116,8 @@ struct PlaybackView: View {
         canvas.setPaper(artwork.paper)
         canvas.setGuide(artwork.guide)
         canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: nil)
+        canvas.setDecor(artwork.printedDecor, widthCM: artwork.widthCM, heightCM: artwork.heightCM,
+                        diamond: artwork.couplet?.spec.single == true)
         canvas.setSpeed(speed)
         canvas.play(recording)
     }
@@ -202,14 +204,21 @@ struct VideoExportPanel: View {
     }
 
     private func start() {
+        guard GPULifecycle.isAllowed else { return }
         failed = false
         progress = 0
         let video = PlaybackVideo(recording: recording, artwork: artwork, speed: speed, quality: quality)
         job = video
-        let name = artwork.title.replacingOccurrences(of: "/", with: "-")
+        let cleaned = artwork.title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = " " + String(localized: "书写") + ".mp4"
+        let maxBase = max(1, 80 - suffix.count)
+        let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(maxBase))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent((name.isEmpty ? "翰墨" : name) + " " + String(localized: "书写") + ".mp4")
+        let url = dir.appendingPathComponent(stem + suffix)
         Task {
             let result: Bool? = await Task.detached(priority: .userInitiated) {
                 try? video.render(to: url) { value in
