@@ -47,8 +47,6 @@ struct DeskView: View {
     /// The dock's corners, each concentric with the screen corner nearest to it.
     private var dockRadii: RectangleCornerRadii? { screenCorners?.radii(for: dockFrame) }
     @State private var canvasFrame: CGRect = .zero
-    /// How tall the brushes stand, which can set the height of the dock along the bottom.
-    @State private var brushHeight: CGFloat = 0
     /// Where the sheet lies at rest, on screen: the canvas less what covers it.
     private var restFrame: CGRect {
         let i = sheetInsets
@@ -273,6 +271,12 @@ struct DeskView: View {
         let brushWidth: CGFloat = height == nil ? 230 : 200
         let left = width - 24 - 2 * padding - brushWidth - 16
         let bowl = min(height == nil ? 210 : 240, (left - 18) / 2)
+        // The brushes stand about as tall as the bowls, the gauge and the paper beside them do,
+        // or as the half below the crease leaves them: fewer of them rather than a taller dock.
+        let paper = min(130, left * 0.36) / 2.0.squareRoot() + 20
+        let beside = bowl + 16 + paper
+        let room = max(beside * Self.brushOverhang, height.map { $0 - 12 - 2 * padding - 40 - 2 * 18 } ?? 0)
+        let brushes = BrushDock.count(fitting: room, scale: dockScale)
         return VStack(spacing: 18) {
             tallButtons
             if height != nil { Spacer(minLength: 0) }
@@ -288,7 +292,7 @@ struct DeskView: View {
                     }
                 }
                 .frame(width: left)
-                brushDock
+                brushDock(count: brushes)
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -padding)
                     .touchesInside()
@@ -412,7 +416,7 @@ struct DeskView: View {
         let side = sideBowl + 52 + 12
         let across = size.width - 24 - 28 - 250 - 24 - 6 * 12 - 10
         let bottomBowl = max(72, min(170, across / 2.7))
-        let bottom = max(bottomBowl + 64, bottomBowl + 30 + 28, brushHeight + 28) + 12
+        let bottom = max(bottomBowl + 64, bottomBowl + 30 + 28, BrushDock.height(scale: dockScale, count: bottomBrushes(bowl: bottomBowl)) + 28) + 12
         /// The sheet's area fitted into a free space, 16 clear of its edges as the canvas does.
         func shown(_ w: CGFloat, _ h: CGFloat) -> CGFloat {
             let fw = max(0, min(w - 32, (h - 32) * aspect))
@@ -427,8 +431,35 @@ struct DeskView: View {
     /// two bowls, the gauge, the brushes, the paper (about 0.7 of a bowl, and its label) and the
     /// gaps, padding and margins would not fit otherwise.
     private func sideBowl(height: CGFloat) -> CGFloat {
+        min(176, height * 0.165, sideBowl(height: height, brushes: sideBrushes(height: height)))
+    }
+
+    /// The bowls' size down the side with so many brushes on the rest, were the height all that
+    /// held them back.
+    private func sideBowl(height: CGFloat, brushes: Int) -> CGFloat {
         let fixed: CGFloat = 24 + 28 + 22 + 6 * 10 + 20
-        return min(176, height * 0.165, (height - fixed - brushHeight) / 2.71)
+        return (height - fixed - BrushDock.height(scale: dockScale, count: brushes)) / 2.71
+    }
+
+    /// How many brushes lie on the rest down the side: as many as leave the bowls near enough
+    /// the size they would have with the room to spare.
+    private func sideBrushes(height: CGFloat) -> Int {
+        let wanted = min(176, height * 0.165) * 0.85
+        return (1...BrushKind.presets.count).last { sideBowl(height: height, brushes: $0) >= wanted } ?? 1
+    }
+
+    /// How many brushes lie on the rest along the bottom: as many as stand about as tall as
+    /// the bowls make the dock, so that the sheet above keeps the room.
+    private func bottomBrushes(bowl: CGFloat) -> Int {
+        BrushDock.count(fitting: (bowl + 64 - 28) * Self.brushOverhang, scale: dockScale)
+    }
+
+    /// How much taller than what lies beside them the brushes may stand before one is put away.
+    private static let brushOverhang: CGFloat = 1.08
+
+    /// Bigger brushes where the screen has the room.
+    private var dockScale: CGFloat {
+        compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
     }
 
     /// What covers the canvas's edges, in screen terms (leading is the left edge): the bar
@@ -797,7 +828,7 @@ struct DeskView: View {
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
             if landscape {
-                brushDock
+                brushDock(count: sideBrushes(height: size.height))
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, -14)
                     .touchesInside()
@@ -808,7 +839,7 @@ struct DeskView: View {
                 // landscape: only the heads, the handles running off the dock's edge.
                 paperCorner(landscape: false).frame(height: bowl + 30)
                 Spacer(minLength: 0)
-                brushDock
+                brushDock(count: bottomBrushes(bowl: bowl))
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -14)
                     .touchesInside()
@@ -836,6 +867,10 @@ struct DeskView: View {
         let brushWidth: CGFloat = 178
         let left = max(120, size.width - 24 - 24 - brushWidth - 10)
         let bowl = (left - 10) / 2
+        // The brushes stand about as tall as the bowls, the gauge and the paper beside them:
+        // fewer of them on a narrow screen, rather than a dock taller than the rest needs.
+        let beside = bowl + 10 + 14 + 10 + left * 0.66 / 2.0.squareRoot() + 20
+        let brushes = BrushDock.count(fitting: beside * Self.brushOverhang, scale: dockScale)
         return HStack(alignment: .center, spacing: 10) {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
@@ -846,7 +881,7 @@ struct DeskView: View {
                 paperCorner(landscape: true).frame(width: left * 0.66)
             }
             .frame(width: left)
-            brushDock
+            brushDock(count: brushes)
                 .frame(width: brushWidth, alignment: .leading)
                 .padding(.trailing, -12)
                 .touchesInside()
@@ -860,10 +895,8 @@ struct DeskView: View {
         .padding([.horizontal, .bottom], 12)
     }
 
-    private var brushDock: some View {
-        // Bigger brushes where the screen has the room.
-        let dockScale: CGFloat = compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
-        var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, sealing: sealing) { kind in
+    private func brushDock(count: Int) -> some View {
+        var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, count: count, sealing: sealing) { kind in
             if sealing {
                 // Taking a brush puts the seal down.
                 sealing = false
@@ -900,7 +933,6 @@ struct DeskView: View {
         dock.sealSolid = SealArt.solid
         dock.sealChoices = AnyView(SealPanel(hand: sealHand) { panel = nil }.panelBackground())
         return dock
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !compact { brushHeight = $0 } }
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
         // On a view of its own: two popovers on one view do not both present.
         .background {

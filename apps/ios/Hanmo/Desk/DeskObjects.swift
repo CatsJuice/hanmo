@@ -364,6 +364,9 @@ struct BrushDock: View {
     @ObservedObject var session: DeskSession
     @ObservedObject var meter: LoadMeter
     var scale: CGFloat = 1.4
+    /// How many of the brushes lie on the rest, where there is not the room for them all: the one
+    /// in use is always among them, and the others are a touch away, in its panel.
+    var count = BrushKind.presets.count
     /// 印章: the seal is in the hand, and everything else back on the rest.
     var sealing = false
     let onPick: (BrushKind) -> Void
@@ -379,9 +382,64 @@ struct BrushDock: View {
 
     private var slide: CGFloat { 46 * scale }
 
+    /// The first of the brushes shown, of those there are: it moves only when the brush in use
+    /// would otherwise be left out.
+    @State private var first: Int?
+
+    /// How tall the rest stands with `count` brushes on it, the rubber and the seal after them:
+    /// with its thickest brushes, so that it is no taller whichever are shown.
+    static func height(scale: CGFloat, count: Int) -> CGFloat {
+        let brushes = BrushKind.presets.suffix(max(1, count)).map { max(30, BrushHead.metrics($0, scale: scale).diameter + 10) }
+        let rows = brushes + [max(30, RubberBlock.metrics(scale: scale).thickness + 10), max(30, SealStone.metrics(scale: scale).thickness + 10)]
+        return rows.reduce(0, +) + CGFloat(rows.count - 1) * 6 * scale
+    }
+
+    /// How many brushes a rest no taller than `room` holds: all of them where they fit, and one
+    /// at the least.
+    static func count(fitting room: CGFloat, scale: CGFloat) -> Int {
+        (1...BrushKind.presets.count).last { height(scale: scale, count: $0) <= room } ?? 1
+    }
+
+    /// Where the brushes shown start, for the one in use to be among them.
+    private var start: Int {
+        let all = BrushKind.presets
+        let shown = min(max(1, count), all.count)
+        let current = all.firstIndex { $0.id == session.brush.id } ?? 0
+        // Until one is picked: the brush in use and those around it.
+        let from = min(max(0, first ?? current - shown / 2), all.count - shown)
+        return min(max(from, current - shown + 1), current)
+    }
+
+    private var shown: ArraySlice<BrushKind> {
+        let all = BrushKind.presets
+        return all[start..<start + min(max(1, count), all.count)]
+    }
+
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6 * scale) {
+        ZStack(alignment: .trailing) {
+            // As wide as with every brush on it, so that the ones shown lie where they would
+            // among the rest, whichever they are.
             ForEach(BrushKind.presets) { kind in
+                let m = BrushHead.metrics(kind, scale: scale)
+                HStack(spacing: 9) {
+                    Text(kind.localizedName)
+                        .font(.system(size: 11, weight: .bold, design: .serif))
+                        .tracking(1)
+                        .fixedSize()
+                    Color.clear.frame(width: m.length + m.ferrule + 26 * scale + slide)
+                }
+                .padding(.leading, 10)
+                .frame(height: 0)
+                .hidden()
+                .accessibilityHidden(true)
+            }
+            rest
+        }
+    }
+
+    private var rest: some View {
+        VStack(alignment: .trailing, spacing: 6 * scale) {
+            ForEach(shown) { kind in
                 // With the rubber in the hand, every brush is back on the rest.
                 let selected = kind.id == session.brush.id && !session.erasing && !sealing
                 let m = BrushHead.metrics(kind, scale: scale)
@@ -396,6 +454,16 @@ struct BrushDock: View {
                             .foregroundStyle(desk.textColor.opacity(selected ? 0.95 : 0.55))
                             .shadow(color: desk.textShadow, radius: 1, y: 1)
                             .fixedSize()
+                            // The brush in use stands for the ones put away: a touch brings them up.
+                            .overlay(alignment: .leading) {
+                                if selected, count < BrushKind.presets.count {
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(desk.textColor.opacity(0.6))
+                                        .offset(x: -13)
+                                        .transition(.opacity)
+                                }
+                            }
                         BrushHead(kind: kind,
                                   ink: Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z)),
                                   load: selected ? meter.value : 0, scale: scale)
@@ -410,10 +478,15 @@ struct BrushDock: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("毛笔 \(kind.localizedName)")
+                .transition(.opacity)
             }
             rubber
             seal
         }
+        .onAppear { first = start }
+        .onChanged(of: session.brush.id) { _ in first = start }
+        .onChanged(of: count) { _ in first = start }
+        .animation(.spring(duration: 0.35, bounce: 0.25), value: count)
         .animation(.spring(duration: 0.35, bounce: 0.25), value: session.brush.id)
         .animation(.spring(duration: 0.35, bounce: 0.25), value: session.erasing)
         .animation(.spring(duration: 0.35, bounce: 0.25), value: sealing)
