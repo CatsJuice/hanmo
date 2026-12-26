@@ -1,13 +1,26 @@
 // WebGL2 port of apps/ios/Hanmo/Ink/PaperRenderer.swift: owns the ink/water textures of one
 // sheet and runs the simulation on them.
-import { guideCellAt, guideIndex, guideLayout, PAPERS, type GuideLayout, type Copybook, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
-import { copyRect, drawFullscreen, floatsToHalves, formats, FULLSCREEN_VS, Pair, Program, Target, type GL } from './gl';
+import { guideCellAt, guideIndex, guideLayout, PAPERS, STAMP_FLOATS, type GuideLayout, type Copybook, type GuideConfig, type PaperKind, type StampList } from '@hanmo/core';
+import { copyRect, drawFullscreen, floatsToHalves, formats, FULLSCREEN_VS, maxTextureSize, Pair, Program, Target, type GL } from './gl';
 import * as S from './shaders/paper';
 
 export type Box = { x0: number; y0: number; x1: number; y1: number };
 
 const union = (a: Box | null, b: Box): Box =>
   a ? { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) } : b;
+
+const intersectBox = (a: Box, b: Box): Box | null => {
+  const x0 = Math.max(a.x0, b.x0), y0 = Math.max(a.y0, b.y0);
+  const x1 = Math.min(a.x1, b.x1), y1 = Math.min(a.y1, b.y1);
+  return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
+};
+
+const FINE_TILE = 128;
+
+interface FinePatch {
+  box: Box;
+  tex: Target;
+}
 
 interface UndoEntry {
   x: number;
@@ -16,17 +29,21 @@ interface UndoEntry {
   h: number;
   wet: Target;
   dry: Target;
-  fineBox: Box | null;
-  fine: Target | null;
+  finePatches: FinePatch[];
+  hasGold: boolean;
   /** The caller's name for the step, handed back when it is undone or redone. */
   tag: number;
 }
 
-const entryBytes = (e: UndoEntry) => e.wet.bytes + e.dry.bytes + (e.fine?.bytes ?? 0);
+const entryBytes = (e: UndoEntry) => {
+  let n = e.wet.bytes + e.dry.bytes;
+  for (const p of e.finePatches) n += p.tex.bytes;
+  return n;
+};
 const disposeEntry = (e: UndoEntry) => {
   e.wet.dispose();
   e.dry.dispose();
-  e.fine?.dispose();
+  for (const p of e.finePatches) p.tex.dispose();
 };
 
 /** Every program a sheet uses, for building them ahead of the first sheet. */
@@ -58,6 +75,7 @@ export class PaperRenderer {
   private blitP: Program;
   private stampVAO: WebGLVertexArrayObject;
   private stampBuffer: WebGLBuffer;
+  private cornerBuffer: WebGLBuffer;
   private emptyVAO: WebGLVertexArrayObject;
   private fmt;
 
@@ -81,7 +99,8 @@ export class PaperRenderer {
   private readonly fixedShare = 0.72;
   private fineBox: Box | null = null;
   private fineContent: Box | null = null;
-  private pendingFine: { box: Box; tex: Target } | null = null;
+  private pendingFine: FinePatch[] = [];
+  private pendingFineTiles = new Set<number>();
   /** 泥金: there may be gold on the sheet, and the stroke not yet folded in has some. */
   private hasGold = false;
   private strokeGold = false;
@@ -92,9 +111,11 @@ export class PaperRenderer {
   private readonly maxUndoSteps = 200;
   private readonly undoBudget = 256 << 20;
   private base: { wet: Target; dry: Target } | null = null;
+  private baseDirtyTiles: boolean[] = [];
   private stepOpen = false;
   private stepBox: Box | null = null;
   private stepTag = 0;
+  private stepHadGold = false;
 
   private readonly tileSize = 96;
   private tilesX = 0;
@@ -102,6 +123,13 @@ export class PaperRenderer {
   private tileUntil: number[] = [];
   private liveCount = 0;
   private simClock = 0;
+  private simAge = 0;
+  // Water laid by one stroke does not pile up on itself (its footprints are merged), but it does
+  // on what earlier strokes left: each tile remembers how long it still had to dry when the
+  // stroke now being written first reached it.
+  private tileCarry: number[] = [];
+  private tileStroke: number[] = [];
+  private strokeID = 0;
   private readonly stepDT = 1 / 240;
 
   paper: PaperKind = PAPERS[0];
@@ -151,8 +179,8 @@ export class PaperRenderer {
       gl.vertexAttribDivisor(i, 1);
     }
     // Some implementations refuse to draw when every attribute is per instance.
-    const corners = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    this.cornerBuffer = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(5);
     gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 0, 0);
@@ -176,25 +204,32 @@ export class PaperRenderer {
   }
 
   private disposeSheet() {
-    for (const t of [...this.wet, ...this.dry, this.paperTex, this.layer, this.layerDone, this.fine, this.fineStroke, this.base?.wet, this.base?.dry, this.pendingFine?.tex]) {
+    for (const t of [...this.wet, ...this.dry, this.paperTex, this.layer, this.layerDone, this.fine, this.fineStroke, this.base?.wet, this.base?.dry]) {
       t?.dispose();
     }
+    for (const p of this.pendingFine) p.tex.dispose();
     for (const p of this.pairs) p.dispose();
     for (const e of [...this.undoStack, ...this.redoStack]) disposeEntry(e);
     this.base = null;
-    this.pendingFine = null;
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
   }
 
   /** Lays out a fresh, blank sheet. `detail` is how many times finer the crisp layer should be. */
   resize(w: number, h: number, detail = 1) {
     this.disposeSheet();
+    const max = maxTextureSize(this.gl);
+    const rawW = Math.max(1, Math.round(w));
+    const rawH = Math.max(1, Math.round(h));
+    const fit = Math.min(1, max / Math.max(rawW, rawH));
+    w = Math.max(1, Math.min(max, Math.round(rawW * fit)));
+    h = Math.max(1, Math.min(max, Math.round(rawH * fit)));
     this.width = w;
     this.height = h;
-    const max = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
     const cap = Math.min(Math.sqrt(this.fineBudget / Math.max(1, w * h)), max / Math.max(w, h));
-    this.fineScale = Math.max(1, Math.min(detail, cap));
-    this.fineWidth = Math.round(w * this.fineScale);
-    this.fineHeight = Math.round(h * this.fineScale);
+    this.fineScale = Math.min(Math.max(1, detail), cap);
+    this.fineWidth = Math.max(1, Math.min(max, Math.round(w * this.fineScale)));
+    this.fineHeight = Math.max(1, Math.min(max, Math.round(h * this.fineScale)));
     this.fine = this.makeTarget(this.fineWidth, this.fineHeight);
     this.fineStroke = this.makeTarget(this.fineWidth, this.fineHeight);
     this.fineBox = null;
@@ -210,11 +245,17 @@ export class PaperRenderer {
     this.undoBytes = 0;
     this.stepOpen = false;
     this.stepBox = null;
+    this.stepHadGold = false;
     this.cur = 0;
     this.tilesX = Math.ceil(w / this.tileSize);
     this.tilesY = Math.ceil(h / this.tileSize);
     this.tileUntil = new Array(this.tilesX * this.tilesY).fill(0);
+    this.tileCarry = new Array(this.tileUntil.length).fill(0);
+    this.tileStroke = new Array(this.tileUntil.length).fill(-1);
+    this.baseDirtyTiles = new Array(this.tileUntil.length).fill(true);
     this.liveCount = 0;
+    this.simClock = 0;
+    this.simAge = 0;
     this.clear();
     this.regeneratePaper();
   }
@@ -226,14 +267,52 @@ export class PaperRenderer {
     this.hasGold = false;
     this.strokeGold = false;
     this.tileUntil.fill(0);
+    this.baseDirtyTiles.fill(true);
     this.liveCount = 0;
+    this.simClock = 0;
+    this.strokeID++;
   }
 
   private tileRect(tx0: number, ty: number, tx1: number): Box {
     return { x0: tx0 * this.tileSize, y0: ty * this.tileSize, x1: Math.min(this.width, tx1 * this.tileSize), y1: Math.min(this.height, (ty + 1) * this.tileSize) };
   }
 
-  private markLive(box: Box, until: number) {
+  private markDirtyBoxes(box: Box) {
+    if (this.tilesX === 0 || box.x1 <= box.x0 || box.y1 <= box.y0) return;
+    const tx0 = Math.max(0, Math.floor(box.x0 / this.tileSize)), ty0 = Math.max(0, Math.floor(box.y0 / this.tileSize));
+    const tx1 = Math.min(this.tilesX - 1, Math.floor((box.x1 - 1) / this.tileSize));
+    const ty1 = Math.min(this.tilesY - 1, Math.floor((box.y1 - 1) / this.tileSize));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        this.baseDirtyTiles[ty * this.tilesX + tx] = true;
+      }
+    }
+  }
+
+  /** Keeps the tiles under `box` simulating for the `drying` seconds this stroke's water needs, on
+   *  top of whatever earlier strokes left there still wet: water from crossing strokes adds up. */
+  private markWet(box: Box, drying: number) {
+    if (this.tilesX === 0 || box.x1 <= box.x0 || box.y1 <= box.y0) return;
+    if (this.liveCount === 0) this.simClock = 0;
+    const tx0 = Math.max(0, Math.floor(box.x0 / this.tileSize)), ty0 = Math.max(0, Math.floor(box.y0 / this.tileSize));
+    const tx1 = Math.min(this.tilesX - 1, Math.floor((box.x1 - 1) / this.tileSize));
+    const ty1 = Math.min(this.tilesY - 1, Math.floor((box.y1 - 1) / this.tileSize));
+    const longest = this.dryingTime;
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const i = ty * this.tilesX + tx;
+        this.baseDirtyTiles[i] = true;
+        if (this.tileStroke[i] !== this.strokeID) {
+          this.tileStroke[i] = this.strokeID;
+          this.tileCarry[i] = Math.max(0, this.tileUntil[i] - this.simAge);
+        }
+        if (this.tileUntil[i] === 0) this.liveCount++;
+        this.tileUntil[i] = Math.max(this.tileUntil[i], this.simAge + Math.min(longest, this.tileCarry[i] + drying));
+      }
+    }
+  }
+
+  private markLive(box: Box, untilAge: number) {
     if (this.tilesX === 0 || box.x1 <= box.x0 || box.y1 <= box.y0) return;
     if (this.liveCount === 0) this.simClock = 0;
     const tx0 = Math.max(0, Math.floor(box.x0 / this.tileSize)), ty0 = Math.max(0, Math.floor(box.y0 / this.tileSize));
@@ -242,8 +321,9 @@ export class PaperRenderer {
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
         const i = ty * this.tilesX + tx;
+        this.baseDirtyTiles[i] = true;
         if (this.tileUntil[i] === 0) this.liveCount++;
-        this.tileUntil[i] = Math.max(this.tileUntil[i], until);
+        this.tileUntil[i] = Math.max(this.tileUntil[i], untilAge);
       }
     }
   }
@@ -329,6 +409,48 @@ export class PaperRenderer {
     return t;
   }
 
+  private backupFineRegion(box: Box) {
+    if (!this.fine || !this.fineContent) return;
+    const hit = intersectBox(box, this.fineContent);
+    if (!hit) return;
+    const cols = Math.max(1, Math.ceil(this.fineWidth / FINE_TILE));
+    const rows = Math.max(1, Math.ceil(this.fineHeight / FINE_TILE));
+    const tx0 = Math.max(0, Math.floor(hit.x0 / FINE_TILE)), ty0 = Math.max(0, Math.floor(hit.y0 / FINE_TILE));
+    const tx1 = Math.min(cols - 1, Math.floor((hit.x1 - 1) / FINE_TILE)), ty1 = Math.min(rows - 1, Math.floor((hit.y1 - 1) / FINE_TILE));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        if (this.pendingFineTiles.has(ty * cols + tx)) continue;
+        let xEnd = tx + 1;
+        while (xEnd <= tx1 && !this.pendingFineTiles.has(ty * cols + xEnd)) xEnd++;
+        let yEnd = ty + 1;
+        while (yEnd <= ty1) {
+          let rowFree = true;
+          for (let c = tx; c < xEnd; c++) {
+            if (this.pendingFineTiles.has(yEnd * cols + c)) {
+              rowFree = false;
+              break;
+            }
+          }
+          if (!rowFree) break;
+          yEnd++;
+        }
+        for (let r = ty; r < yEnd; r++) {
+          for (let c = tx; c < xEnd; c++) this.pendingFineTiles.add(r * cols + c);
+        }
+        const tb = intersectBox(
+          {
+            x0: tx * FINE_TILE,
+            y0: ty * FINE_TILE,
+            x1: Math.min(this.fineWidth, xEnd * FINE_TILE),
+            y1: Math.min(this.fineHeight, yEnd * FINE_TILE),
+          },
+          this.fineContent,
+        );
+        if (tb) this.pendingFine.push({ box: tb, tex: this.snapshot(this.fine, tb) });
+      }
+    }
+  }
+
   /** Files the step in progress as a history entry and folds the finished stroke's detail in. */
   private closeStep() {
     let entry: UndoEntry | null = null;
@@ -341,21 +463,20 @@ export class PaperRenderer {
         h: box.y1 - box.y0,
         wet: this.snapshot(this.base.wet, box),
         dry: this.snapshot(this.base.dry, box),
-        fineBox: null,
-        fine: null,
+        finePatches: [],
+        hasGold: this.stepHadGold,
         tag: this.stepTag,
       };
-      if (this.pendingFine) {
-        entry.fineBox = this.pendingFine.box;
-        entry.fine = this.pendingFine.tex;
-        this.pendingFine = null;
+      if (this.pendingFine.length > 0) {
+        entry.finePatches = this.pendingFine;
+        this.pendingFine = [];
       } else if (this.fineBox && this.fine) {
-        entry.fineBox = this.fineBox;
-        entry.fine = this.snapshot(this.fine, this.fineBox);
+        entry.finePatches = [{ box: this.fineBox, tex: this.snapshot(this.fine, this.fineBox) }];
       }
     }
-    this.pendingFine?.tex.dispose();
-    this.pendingFine = null;
+    for (const p of this.pendingFine) p.tex.dispose();
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
     const fb = this.fineBox;
     if (fb && this.fine && this.fineStroke) {
       const gl = this.gl;
@@ -378,9 +499,9 @@ export class PaperRenderer {
       this.fineBox = null;
     }
     if (entry) {
+      this.clearRedo();
       this.undoStack.push(entry);
       this.undoBytes += entryBytes(entry);
-      this.clearRedo();
       while (this.undoStack.length > this.maxUndoSteps || (this.undoBytes > this.undoBudget && this.undoStack.length > 1)) {
         const old = this.undoStack.shift()!;
         this.undoBytes -= entryBytes(old);
@@ -401,12 +522,16 @@ export class PaperRenderer {
     gl.blendEquation(gl.FUNC_ADD);
     // The water and the gold already there, both in alpha, are left alone.
     gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-    const x0 = Math.floor(fb.x0 / s), y0 = Math.floor(fb.y0 / s);
-    gl.scissor(x0, y0, Math.min(this.width, Math.ceil(fb.x1 / s)) - x0, Math.min(this.height, Math.ceil(fb.y1 / s)) - y0);
-    this.cover.use().tex('uSrc', 0, this.fineStroke.tex);
-    for (const pair of this.pairs) {
-      pair.bind();
-      drawFullscreen(gl);
+    const x0 = Math.max(0, Math.floor(fb.x0 / s)), y0 = Math.max(0, Math.floor(fb.y0 / s));
+    const x1 = Math.min(this.width, Math.ceil(fb.x1 / s)), y1 = Math.min(this.height, Math.ceil(fb.y1 / s));
+    if (x1 > x0 && y1 > y0) {
+      gl.scissor(x0, y0, x1 - x0, y1 - y0);
+      this.cover.use().tex('uSrc', 0, this.fineStroke.tex);
+      for (const pair of this.pairs) {
+        pair.bind();
+        drawFullscreen(gl);
+      }
+      this.markDirtyBoxes({ x0, y0, x1, y1 });
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fine.fbo);
     gl.viewport(0, 0, this.fineWidth, this.fineHeight);
@@ -419,8 +544,49 @@ export class PaperRenderer {
   }
 
   private clearRedo() {
-    for (const e of this.redoStack) disposeEntry(e);
+    for (const e of this.redoStack) {
+      this.undoBytes -= entryBytes(e);
+      disposeEntry(e);
+    }
     this.redoStack = [];
+  }
+
+  private refreshUndoBase() {
+    if (!this.base) return;
+    const gl = this.gl;
+    let dirtyCount = 0;
+    for (const d of this.baseDirtyTiles) if (d) dirtyCount++;
+    if (dirtyCount * 2 >= this.baseDirtyTiles.length) {
+      copyRect(gl, this.wet[this.cur], 0, 0, this.width, this.height, this.base.wet, 0, 0);
+      copyRect(gl, this.dry[this.cur], 0, 0, this.width, this.height, this.base.dry, 0, 0);
+    } else if (dirtyCount > 0) {
+      for (let i = 0; i < this.baseDirtyTiles.length; i++) {
+        if (!this.baseDirtyTiles[i]) continue;
+        const x = i % this.tilesX, y = Math.floor(i / this.tilesX);
+        let xEnd = x + 1, yEnd = y + 1;
+        while (xEnd < this.tilesX && this.baseDirtyTiles[y * this.tilesX + xEnd]) xEnd++;
+        while (yEnd < this.tilesY) {
+          let rowAll = true;
+          for (let col = x; col < xEnd; col++) {
+            if (!this.baseDirtyTiles[yEnd * this.tilesX + col]) {
+              rowAll = false;
+              break;
+            }
+          }
+          if (!rowAll) break;
+          yEnd++;
+        }
+        for (let row = y; row < yEnd; row++) {
+          for (let col = x; col < xEnd; col++) this.baseDirtyTiles[row * this.tilesX + col] = false;
+        }
+        const ox = x * this.tileSize, oy = y * this.tileSize;
+        const sw = Math.min(this.width, xEnd * this.tileSize) - ox;
+        const sh = Math.min(this.height, yEnd * this.tileSize) - oy;
+        copyRect(gl, this.wet[this.cur], ox, oy, sw, sh, this.base.wet, ox, oy);
+        copyRect(gl, this.dry[this.cur], ox, oy, sw, sh, this.base.dry, ox, oy);
+      }
+    }
+    for (let i = 0; i < this.tileUntil.length; i++) this.baseDirtyTiles[i] = this.tileUntil[i] > 0;
   }
 
   /** Call before anything that should be undoable as one step (a stroke, clearing the sheet).
@@ -430,72 +596,107 @@ export class PaperRenderer {
     this.closeStep();
     this.clearRedo();
     if (!this.base) this.base = { wet: this.makeTarget(this.width, this.height), dry: this.makeTarget(this.width, this.height) };
-    copyRect(this.gl, this.wet[this.cur], 0, 0, this.width, this.height, this.base.wet, 0, 0);
-    copyRect(this.gl, this.dry[this.cur], 0, 0, this.width, this.height, this.base.dry, 0, 0);
+    this.refreshUndoBase();
     if (wholeSheet && this.fine && this.fineContent) {
-      this.pendingFine = { box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) };
+      this.pendingFine = [{ box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) }];
+      const cols = Math.max(1, Math.ceil(this.fineWidth / FINE_TILE));
+      const rows = Math.max(1, Math.ceil(this.fineHeight / FINE_TILE));
+      for (let i = 0; i < cols * rows; i++) this.pendingFineTiles.add(i);
     }
     this.stepOpen = true;
     this.stepTag = tag;
+    this.stepHadGold = this.hasGold;
     this.stepBox = wholeSheet ? { x0: 0, y0: 0, x1: this.width, y1: this.height } : null;
   }
 
   /** Takes back the step in progress (a cancelled stroke) without touching older ones. */
-  abandonStep(now: number) {
+  abandonStep(_now: number) {
     if (!this.stepOpen) return;
-    const marked = this.stepBox !== null;
-    this.closeStep();
-    if (marked) {
-      this.undo(now);
-      const e = this.redoStack.pop();
-      if (e) disposeEntry(e);
+    const gl = this.gl;
+    if (this.stepBox && this.base && this.stepBox.x1 > this.stepBox.x0 && this.stepBox.y1 > this.stepBox.y0) {
+      const b = this.stepBox, w = b.x1 - b.x0, h = b.y1 - b.y0;
+      for (let i = 0; i < 2; i++) {
+        copyRect(gl, this.base.wet, b.x0, b.y0, w, h, this.wet[i], b.x0, b.y0);
+        copyRect(gl, this.base.dry, b.x0, b.y0, w, h, this.dry[i], b.x0, b.y0);
+      }
+      this.markLive(b, this.simAge + this.dryingTime);
     }
+    if (this.pendingFine.length > 0 && this.fine) {
+      for (const p of this.pendingFine) {
+        const fb = p.box;
+        copyRect(gl, p.tex, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
+        this.fineContent = union(this.fineContent, fb);
+        p.tex.dispose();
+      }
+    } else {
+      for (const p of this.pendingFine) p.tex.dispose();
+    }
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
+    if (this.fineBox) this.fineStroke?.clear();
+    this.layer?.clear();
+    this.layerDone?.clear();
+    this.fineBox = null;
+    this.strokeGold = false;
+    this.hasGold = this.stepHadGold;
+    this.stepOpen = false;
+    this.stepBox = null;
   }
 
   /** Puts an entry's contents on the sheet and returns the entry that would put back what was there. */
-  private exchange(entry: UndoEntry, now: number): UndoEntry {
+  private exchange(entry: UndoEntry): UndoEntry {
     const box: Box = { x0: entry.x, y0: entry.y, x1: entry.x + entry.w, y1: entry.y + entry.h };
+    const invPatches: FinePatch[] = [];
+    if (this.fine) {
+      for (const p of entry.finePatches) {
+        invPatches.push({ box: p.box, tex: this.snapshot(this.fine, p.box) });
+      }
+    }
     const inverse: UndoEntry = {
       ...entry,
       wet: this.snapshot(this.wet[this.cur], box),
       dry: this.snapshot(this.dry[this.cur], box),
-      fineBox: null,
-      fine: null,
+      finePatches: invPatches,
+      hasGold: this.hasGold,
     };
+    this.hasGold = entry.hasGold;
     for (let i = 0; i < 2; i++) {
       copyRect(this.gl, entry.wet, 0, 0, entry.w, entry.h, this.wet[i], entry.x, entry.y);
       copyRect(this.gl, entry.dry, 0, 0, entry.w, entry.h, this.dry[i], entry.x, entry.y);
     }
-    if (entry.fineBox && entry.fine && this.fine) {
-      const fb = entry.fineBox;
-      inverse.fineBox = fb;
-      inverse.fine = this.snapshot(this.fine, fb);
-      copyRect(this.gl, entry.fine, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
-      this.fineContent = union(this.fineContent, fb);
+    if (this.fine) {
+      for (const p of entry.finePatches) {
+        const fb = p.box;
+        copyRect(this.gl, p.tex, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
+        this.fineContent = union(this.fineContent, fb);
+      }
     }
     disposeEntry(entry);
     // The restored area may still have been wet.
-    this.markLive(box, now + this.dryingTime);
+    this.markLive(box, this.simAge + this.dryingTime);
     return inverse;
   }
 
   /** Returns the tag of the step taken back. */
-  undo(now: number): number | null {
+  undo(_now: number): number | null {
     this.closeStep();
     const entry = this.undoStack.pop();
     if (!entry) return null;
-    this.undoBytes -= entryBytes(entry);
-    this.redoStack.push(this.exchange(entry, now));
+    const oldBytes = entryBytes(entry);
+    const inverse = this.exchange(entry);
+    this.undoBytes += entryBytes(inverse) - oldBytes;
+    this.redoStack.push(inverse);
     return entry.tag;
   }
 
   /** Returns the tag of the step brought back. */
-  redo(now: number): number | null {
+  redo(_now: number): number | null {
     const entry = this.redoStack.pop();
     if (!entry) return null;
-    const inverse = this.exchange(entry, now);
+    const oldBytes = entryBytes(entry);
+    const inverse = this.exchange(entry);
+    this.undoBytes += entryBytes(inverse) - oldBytes;
     this.undoStack.push(inverse);
-    this.undoBytes += entryBytes(inverse);
     return entry.tag;
   }
 
@@ -554,20 +755,8 @@ export class PaperRenderer {
       y1: Math.min(this.fineHeight, Math.ceil(box.y1 * s)),
     };
     const fineHit = !!this.fine && fb.x1 > fb.x0 && fb.y1 > fb.y0;
-    // The detail layer changes under the rubber, so what it held is kept first; the kept area
-    // grows with the rubbed one.
-    if (this.stepOpen && this.fine && fineHit) {
-      const kept = this.pendingFine;
-      const all = union(kept?.box ?? null, fb);
-      if (!kept || all.x0 !== kept.box.x0 || all.y0 !== kept.box.y0 || all.x1 !== kept.box.x1 || all.y1 !== kept.box.y1) {
-        const tex = this.snapshot(this.fine, all);
-        if (kept) {
-          copyRect(gl, kept.tex, 0, 0, kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0, tex, kept.box.x0 - all.x0, kept.box.y0 - all.y0);
-          kept.tex.dispose();
-        }
-        this.pendingFine = { box: all, tex };
-      }
-    }
+    // Back up touched 128×128 detail tiles on first contact within the step: O(1) per tile for long drags, tiny for spot erases.
+    if (this.stepOpen && fineHit) this.backupFineRegion(fb);
     gl.bindVertexArray(this.emptyVAO);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
@@ -592,6 +781,7 @@ export class PaperRenderer {
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
+    this.markDirtyBoxes(box);
     if (this.stepOpen) this.stepBox = union(this.stepBox, box);
     return box;
   }
@@ -600,6 +790,7 @@ export class PaperRenderer {
 
   /** Starts a fresh stroke layer. */
   beginStroke() {
+    this.strokeID++;
     if (!this.stepOpen) this.closeStep();
     this.layer?.clear();
     this.layerDone?.clear();
@@ -613,16 +804,20 @@ export class PaperRenderer {
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, list.count);
   }
 
+  private dryingTimeFor(peakWater: number) {
+    return Math.min(120, Math.max(0.18, Math.min(3, peakWater)) / Math.max(0.7 * this.evaporation, 0.007)) + 0.4;
+  }
+
   private get dryingTime() {
-    return Math.min(90, 3 / Math.max(this.evaporation, 0.01)) + 0.5;
+    return this.dryingTimeFor(3);
   }
 
   /** `contact` are footprints of the moving brush (coverage), `seep` ink soaking out of a resting one. */
-  applyStamps(contact: StampList, seep: StampList, min: [number, number], max: [number, number], now: number) {
+  applyStamps(contact: StampList, seep: StampList, min: [number, number], max: [number, number], _now: number) {
     if ((contact.count === 0 && seep.count === 0) || !this.layer || !this.layerDone || !this.paperTex) return;
     const gl = this.gl;
-    const bx0 = Math.max(0, Math.floor(min[0]) - 2), by0 = Math.max(0, Math.floor(min[1]) - 2);
-    const bx1 = Math.min(this.width, Math.floor(max[0]) + 3), by1 = Math.min(this.height, Math.floor(max[1]) + 3);
+    const bx0 = Math.max(0, Math.floor(min[0]) - 12), by0 = Math.max(0, Math.floor(min[1]) - 12);
+    const bx1 = Math.min(this.width, Math.floor(max[0]) + 13), by1 = Math.min(this.height, Math.floor(max[1]) + 13);
     if (bx1 <= bx0 || by1 <= by0) return;
     gl.disable(gl.SCISSOR_TEST);
     gl.enable(gl.BLEND);
@@ -683,7 +878,10 @@ export class PaperRenderer {
       y1: Math.min(this.height, Math.floor(max[1] + pad)),
     };
     if (box.x1 <= box.x0 || box.y1 <= box.y0) return;
-    this.markLive(box, now + this.dryingTime);
+    let peakWater = 0.22;
+    for (let i = 0; i < contact.count; i++) peakWater = Math.max(peakWater, contact.data[i * STAMP_FLOATS + 11]);
+    if (seep.count > 0) peakWater = 3;
+    this.markWet(box, this.dryingTimeFor(peakWater));
     if (this.stepOpen) this.stepBox = union(this.stepBox, box);
   }
 
@@ -716,37 +914,41 @@ export class PaperRenderer {
   }
 
   /** Advances capillary flow and drying by `dt` seconds of wall time. */
-  simulate(dt: number, now: number) {
+  simulate(dt: number, _now: number) {
     this.retiredRects = [];
     if (this.liveCount === 0) return;
+    const rects = this.wetRects;
+    this.simClock += Math.min(Math.max(0, dt), 0.05);
+    let steps = 0;
+    while (this.simClock >= this.stepDT && steps < 8) {
+      this.simClock -= this.stepDT;
+      this.simAge += this.stepDT;
+      steps++;
+      this.runStep(false, rects);
+      this.cur = 1 - this.cur;
+    }
+    if (steps === 8) this.simClock = 0;
+
     const retired: Box[] = [];
     for (let ty = 0; ty < this.tilesY; ty++) {
       for (let tx = 0; tx < this.tilesX; tx++) {
         const i = ty * this.tilesX + tx;
-        if (this.tileUntil[i] > 0 && now > this.tileUntil[i]) {
+        if (this.tileUntil[i] > 0 && this.simAge >= this.tileUntil[i]) {
           this.tileUntil[i] = 0;
           this.liveCount--;
           retired.push(this.tileRect(tx, ty, tx + 1));
         }
       }
     }
-    // Both copies of the sheet are made to agree in dried tiles, so they cannot flicker.
-    for (const b of retired) {
-      copyRect(this.gl, this.wet[this.cur], b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, this.wet[1 - this.cur], b.x0, b.y0);
-      copyRect(this.gl, this.dry[this.cur], b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, this.dry[1 - this.cur], b.x0, b.y0);
+    // Settle any residual dampness and sync both copies in dried tiles so they cannot flicker.
+    if (retired.length > 0) {
+      this.runStep(true, retired);
+      for (const b of retired) {
+        copyRect(this.gl, this.wet[1 - this.cur], b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, this.wet[this.cur], b.x0, b.y0);
+        copyRect(this.gl, this.dry[1 - this.cur], b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, this.dry[this.cur], b.x0, b.y0);
+      }
     }
     this.retiredRects = retired;
-    if (this.liveCount === 0) return;
-    const rects = this.wetRects;
-    this.simClock += Math.min(dt, 0.05);
-    let steps = 0;
-    while (this.simClock >= this.stepDT && steps < 8) {
-      this.simClock -= this.stepDT;
-      steps++;
-      this.runStep(false, rects);
-      this.cur = 1 - this.cur;
-    }
-    if (steps === 8) this.simClock = 0;
   }
 
   /**
@@ -765,6 +967,12 @@ export class PaperRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(this.emptyVAO);
+    const sampleBounds = (b: Box | null): [number, number, number, number] => {
+      if (!b) return [1, 1, -1, -1];
+      const fw = Math.max(1, this.fineWidth), fh = Math.max(1, this.fineHeight);
+      const dx = 1 / fw + 0.5 / Math.max(1, rect[2]), dy = 1 / fh + 0.5 / Math.max(1, rect[3]);
+      return [b.x0 / fw - dx, b.y0 / fh - dy, b.x1 / fw + dx, b.y1 / fh + dy];
+    };
     this.compositeP
       .use()
       .f4('uRect', rect)
@@ -777,6 +985,8 @@ export class PaperRenderer {
       .f4('uMisc', [p.flecks, bare ? 2 : shadow ? 1 : 0, this.width / Math.max(this.height, 1), guides ? 1 : 0])
       .f1('uViewH', viewH)
       .f4('uGold', [this.hasGold ? 1 : 0, this.width / (this.pxPerCM || 36), this.height / (this.pxPerCM || 36), 0])
+      .f4('uFineBounds', sampleBounds(this.fineContent))
+      .f4('uStrokeBounds', sampleBounds(this.fineBox))
       .tex('uWet', 0, this.wet[this.cur].tex)
       .tex('uDry', 1, this.dry[this.cur].tex)
       .tex('uPaperT', 2, this.paperTex.tex)
@@ -899,10 +1109,31 @@ export class PaperRenderer {
    */
   inkData(): Promise<Uint16Array> | null {
     if (this.wet.length === 0) return null;
-    // Gold takes the ink under it off as its stroke is folded in.
-    this.closeStep();
+    if (!this.stepOpen) {
+      // Gold takes the ink under it off as its stroke is folded in.
+      this.closeStep();
+    }
     // Settle into the spare pair; then put the spare pair back the way it was.
     this.runStep(true, null);
+    if (this.stepOpen && this.fineBox && this.strokeGold && this.fineStroke) {
+      const gl = this.gl, fb = this.fineBox, s = this.fineScale;
+      const x0 = Math.max(0, Math.floor(fb.x0 / s)), y0 = Math.max(0, Math.floor(fb.y0 / s));
+      const x1 = Math.min(this.width, Math.ceil(fb.x1 / s)), y1 = Math.min(this.height, Math.ceil(fb.y1 / s));
+      if (x1 > x0 && y1 > y0) {
+        gl.bindVertexArray(this.emptyVAO);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.enable(gl.BLEND);
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+        gl.scissor(x0, y0, x1 - x0, y1 - y0);
+        this.cover.use().tex('uSrc', 0, this.fineStroke.tex);
+        this.pairs[1 - this.cur].bind();
+        drawFullscreen(gl);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+      }
+    }
     const data = this.readHalves(this.dry[1 - this.cur], 0, 0, this.width, this.height);
     copyRect(this.gl, this.wet[this.cur], 0, 0, this.width, this.height, this.wet[1 - this.cur], 0, 0);
     copyRect(this.gl, this.dry[this.cur], 0, 0, this.width, this.height, this.dry[1 - this.cur], 0, 0);
@@ -911,6 +1142,7 @@ export class PaperRenderer {
 
   loadInk(data: Uint16Array) {
     if (data.length !== this.width * this.height * 4) return;
+    this.baseDirtyTiles.fill(true);
     const gl = this.gl;
     for (const t of this.dry) {
       gl.bindTexture(gl.TEXTURE_2D, t.tex);
@@ -920,12 +1152,44 @@ export class PaperRenderer {
 
   /** The detail layer as it is now: a header (magic, full size, box) and RGBA16F inside the box that holds ink. */
   async fineData(): Promise<ArrayBuffer> {
-    this.closeStep();
-    const box = this.fineContent ?? { x0: 0, y0: 0, x1: 0, y1: 0 };
+    if (!this.stepOpen) this.closeStep();
+    const box = this.fineBox ? union(this.fineContent, this.fineBox) : (this.fineContent ?? { x0: 0, y0: 0, x1: 0, y1: 0 });
     const w = box.x1 - box.x0, h = box.y1 - box.y0;
     const header = new Int32Array([FINE_MAGIC, this.fineWidth, this.fineHeight, box.x0, box.y0, w, h]);
     if (w <= 0 || h <= 0 || !this.fine) return header.buffer;
-    const pixels = await this.readHalves(this.fine, box.x0, box.y0, w, h);
+    let pixels: Uint16Array;
+    if (this.stepOpen && this.fineBox && this.fineStroke) {
+      const gl = this.gl, fb = this.fineBox;
+      const temp = this.snapshot(this.fine, box);
+      if (this.strokeGold) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, temp.fbo);
+        gl.viewport(-box.x0, -box.y0, this.fineWidth, this.fineHeight);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(fb.x0 - box.x0, fb.y0 - box.y0, fb.x1 - fb.x0, fb.y1 - fb.y0);
+        gl.enable(gl.BLEND);
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+        gl.bindVertexArray(this.emptyVAO);
+        this.coverFine.use().tex('uSrc', 0, this.fineStroke.tex);
+        drawFullscreen(gl);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, temp.fbo);
+      gl.viewport(-box.x0, -box.y0, this.fineWidth, this.fineHeight);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(fb.x0 - box.x0, fb.y0 - box.y0, fb.x1 - fb.x0, fb.y1 - fb.y0);
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.bindVertexArray(this.emptyVAO);
+      this.fold.use().tex('uSrc', 0, this.fineStroke.tex);
+      drawFullscreen(gl);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.SCISSOR_TEST);
+      pixels = await this.readHalves(temp, 0, 0, w, h);
+      temp.dispose();
+    } else {
+      pixels = await this.readHalves(this.fine, box.x0, box.y0, w, h);
+    }
     const out = new Uint8Array(header.byteLength + pixels.byteLength);
     out.set(new Uint8Array(header.buffer), 0);
     out.set(new Uint8Array(pixels.buffer), header.byteLength);
@@ -934,9 +1198,10 @@ export class PaperRenderer {
 
   loadFine(buffer: ArrayBuffer) {
     const headerBytes = 28;
+    const max = maxTextureSize(this.gl);
     if (!this.fine || buffer.byteLength < headerBytes) return;
     const [magic, fullW, fullH, x, y, w, h] = new Int32Array(buffer.slice(0, headerBytes));
-    if (magic !== FINE_MAGIC || w <= 0 || h <= 0 || fullW <= 0 || fullH <= 0 || x < 0 || y < 0 || x + w > fullW || y + h > fullH) return;
+    if (magic !== FINE_MAGIC || w <= 0 || h <= 0 || fullW <= 0 || fullH <= 0 || w > 16384 || h > 16384 || x < 0 || y < 0 || x + w > fullW || y + h > fullH) return;
     if (buffer.byteLength !== headerBytes + w * h * 8) return;
     const pixels = new Uint16Array(buffer, headerBytes);
     const gl = this.gl;
@@ -950,6 +1215,7 @@ export class PaperRenderer {
       this.dropOldAlpha();
       return;
     }
+    if (w > max || h > max) return;
     // Saved at another resolution: rescale into this one's.
     const source = this.makeTarget(w, h);
     gl.bindTexture(gl.TEXTURE_2D, source.tex);
@@ -1022,8 +1288,8 @@ export class PaperRenderer {
   private drawImage(maxSide: number, guides: boolean, bare: boolean, copybook: boolean, over?: (w: number, h: number) => void) {
     if (this.wet.length === 0) return null;
     const gl = this.gl;
-    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    const scale = Math.min(1, Math.min(maxSide, maxTex) / Math.max(this.fineWidth, this.fineHeight));
+    const maxTex = maxTextureSize(gl);
+    const scale = Math.min(1, Math.min(maxSide, maxTex) / Math.max(1, this.fineWidth, this.fineHeight));
     const w = Math.max(1, Math.round(this.fineWidth * scale)), h = Math.max(1, Math.round(this.fineHeight * scale));
     const target = this.makeTarget(w, h, this.fmt.rgba8);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
@@ -1064,5 +1330,10 @@ export class PaperRenderer {
     this.disposeSheet();
     this.setCopybookImage(null);
     this.setDecorImage(null);
+    const gl = this.gl;
+    gl.deleteBuffer(this.stampBuffer);
+    gl.deleteBuffer(this.cornerBuffer);
+    gl.deleteVertexArray(this.stampVAO);
+    gl.deleteVertexArray(this.emptyVAO);
   }
 }

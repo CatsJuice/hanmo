@@ -36,6 +36,73 @@ describe('StrokeEngine', () => {
     engine.move(sample(50, 0, 0.1));
     expect(engine.takeStamps().contact.count).toBe(0);
   });
+
+  it('tapers to a point when lifting in motion with stabiliser on', () => {
+    const brush = new BrushState();
+    brush.load = 0.8;
+    brush.stabilizer = 0.45;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(50, 100, 0, 0.6));
+    for (let i = 1; i <= 20; i++) engine.move(sample(50 + i * 12, 100, i / 120, 0.6));
+    engine.end();
+    const { contact } = engine.takeStamps();
+    const midR = contact.data[Math.floor(contact.count / 2) * STAMP_FLOATS + 5];
+    const endR = contact.data[(contact.count - 1) * STAMP_FLOATS + 5];
+    expect(endR).toBeLessThan(midR * 0.45);
+  });
+
+  it('includes wet-edge feather inside reported stamp bounds', () => {
+    const brush = new BrushState();
+    brush.load = 1.0;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(100, 100, 0, 0.5));
+    const batch = engine.takeStamps();
+    const rootR = batch.contact.data[5];
+    const feather = batch.contact.data[16];
+    expect(feather).toBeGreaterThan(2);
+    expect(100 - batch.min[0]).toBeGreaterThanOrEqual(rootR + 3 + feather);
+  });
+
+  it('does not double-count distance when accelerating out of a 240Hz micro-step drag', () => {
+    const brush = new BrushState();
+    brush.load = 0.8;
+    brush.stabilizer = 0;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(100, 100, 0, 0.5));
+    let x = 100;
+    let t = 0;
+    for (let i = 0; i < 16; i++) {
+      x += 0.1;
+      t += 1 / 240;
+      engine.move(sample(x, 100, t, 0.5));
+    }
+    x += 2.0;
+    t += 1 / 240;
+    engine.move(sample(x, 100, t, 0.5));
+    const rootMoved = engine.pose!.root[0] - 100;
+    const batch = engine.takeStamps();
+    const recordedDist = batch.contact.data[(batch.contact.count - 1) * STAMP_FLOATS + 7];
+    expect(recordedDist).toBeCloseTo(rootMoved, 2);
+  });
+});
+
+describe('StrokeEngine speed while the hand keeps moving', () => {
+  it('is not worn down by the frame tick, so a fast stroke is as dry with it as without', () => {
+    const dryness = (ticking: boolean) => {
+      const brush = new BrushState();
+      brush.load = 0.3;
+      brush.stabilizer = 0;
+      const engine = new StrokeEngine(brush);
+      engine.begin(sample(50, 100, 0, 0.6));
+      for (let i = 1; i <= 40; i++) {
+        engine.move(sample(50 + i * 12, 100, i / 120, 0.6));
+        if (ticking) engine.tick(1 / 120, i / 120);
+      }
+      const { contact } = engine.takeStamps();
+      return contact.data[(contact.count - 1) * STAMP_FLOATS + 6];
+    };
+    expect(dryness(true)).toBeCloseTo(dryness(false), 3);
+  });
 });
 
 describe('StrokeEngine without a force sensor', () => {

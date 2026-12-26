@@ -1466,7 +1466,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if let player {
             if !playbackPaused, !player.isFinished || player.clock < player.duration {
                 // The player ticks the engine itself, on its own clock.
-                let result = player.advance(dt: dt * playbackSpeed, engine: engine, renderer: renderer)
+                let result = player.advance(dt: dt * playbackSpeed, engine: engine, renderer: renderer, now: now)
                 rubbedBoxes += result.rubbed
                 if result.cleared { needsFull = true }
                 lastActivity = now

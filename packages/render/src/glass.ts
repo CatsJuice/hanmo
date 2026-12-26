@@ -332,19 +332,30 @@ export class GlassRenderer {
     if (!regular && !frost) return;
     const rw = region.x1 - region.x0, rh = region.y1 - region.y0;
     const sharp = cache.sharp!;
-    const sMaxX = (rw - 0.5) / sharp.w, sMaxY = (rh - 0.5) / sharp.h;
+    const cov = cache.covered ?? region;
+    const cMinX = Math.max(0.5, cov.x0 - region.x0 + 0.5) / sharp.w;
+    const cMinY = Math.max(0.5, region.y1 - cov.y1 + 0.5) / sharp.h;
+    const cMaxX = Math.min(rw - 0.5, cov.x1 - region.x0 - 0.5) / sharp.w;
+    const cMaxY = Math.min(rh - 0.5, region.y1 - cov.y0 - 0.5) / sharp.h;
     const side = Math.min(s.w, s.h) / this.density;
     const [q0, tmp, edge, panel, wide] = cache.quarter;
     const qw = Math.ceil(rw / 4), qh = Math.ceil(rh / 4);
-    const qMaxX = (shot.qMaxX = (qw - 0.5) / q0.w), qMaxY = (shot.qMaxY = (qh - 0.5) / q0.h);
+    const qMinX = Math.max(0.5, (cov.x0 - region.x0) / 4 + 0.5) / q0.w;
+    const qMinY = Math.max(0.5, (region.y1 - cov.y1) / 4 + 0.5) / q0.h;
+    const qMaxX = (shot.qMaxX = Math.min(qw - 0.5, (cov.x1 - region.x0) / 4 - 0.5) / q0.w);
+    const qMaxY = (shot.qMaxY = Math.min(qh - 0.5, (region.y1 - cov.y0) / 4 - 0.5) / q0.h);
     gl.viewport(0, 0, qw, qh);
     gl.bindFramebuffer(gl.FRAMEBUFFER, q0.fbo);
-    this.down.use().f2('uTexel', 1 / sharp.w, 1 / sharp.h).f2('uMaxUV', sMaxX, sMaxY).tex('uSrc', 0, sharp.tex);
+    this.down.use().f2('uTexel', 1 / sharp.w, 1 / sharp.h).f2('uMaxUV', Math.max(cMinX, cMaxX), Math.max(cMinY, cMaxY)).tex('uSrc', 0, sharp.tex);
     drawFullscreen(gl);
     const blurInto = (dst: Tex, sigmaDP: number) => {
       const sigmaPx = sigmaDP * this.density;
       const sigma = Math.sqrt(Math.max(sigmaPx * sigmaPx - SPENT, 0)) / 4;
-      this.blur.use().f2('uMinUV', 0.5 / q0.w, 0.5 / q0.h).f2('uMaxUV', qMaxX, qMaxY).f1('uSigma', sigma);
+      this.blur
+        .use()
+        .f2('uMinUV', qMinX, qMinY)
+        .f2('uMaxUV', Math.max(qMinX, qMaxX), Math.max(qMinY, qMaxY))
+        .f1('uSigma', sigma);
       gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fbo);
       this.blur.f2('uStep', 1 / q0.w, 0).tex('uSrc', 0, q0.tex);
       drawFullscreen(gl);
@@ -451,25 +462,35 @@ export class GlassRenderer {
     gl.disable(gl.BLEND);
   }
 
+  private partBuf = new Float32Array(4 * MAX_GLASS_PARTS);
+  private roundBuf = new Float32Array(4 * MAX_GLASS_PARTS);
+  private tintBuf = new Float32Array(4 * MAX_GLASS_PARTS);
+  private pressBuf = new Float32Array(4 * MAX_GLASS_PARTS);
+
   /** Hands the regular glass its parts: shape, tint and press of each. */
   private parts(p: Program, list: GlassPart[], night: boolean) {
     const n = list.length;
-    const part = new Float32Array(4 * MAX_GLASS_PARTS), round = new Float32Array(4 * MAX_GLASS_PARTS);
-    const tint = new Float32Array(4 * MAX_GLASS_PARTS), press = new Float32Array(4 * MAX_GLASS_PARTS);
+    const part = this.partBuf, round = this.roundBuf, tint = this.tintBuf, press = this.pressBuf;
+    part.fill(0); round.fill(0); tint.fill(0); press.fill(0);
     list.forEach((s, i) => {
       const hx = s.w / 2, hy = s.h / 2;
       const r = Math.max(0.001, Math.min(s.radius, hx, hy));
       const cx = s.x + hx, cy = s.y + hy;
-      part.set([cx, cy, hx - r, hy - r], 4 * i);
-      round.set([r, Math.min(1, Math.max(0, (hx - r) / (0.45 * r))), Math.min(1, Math.max(0, (hy - r) / (0.45 * r))), 0], 4 * i);
-      tint.set(night && s.press ? lift(s.tint, s.press.amount) : s.tint ?? [0, 0, 0, 0], 4 * i);
+      const o = 4 * i;
+      part[o] = cx; part[o + 1] = cy; part[o + 2] = hx - r; part[o + 3] = hy - r;
+      round[o] = r;
+      round[o + 1] = Math.min(1, Math.max(0, (hx - r) / (0.45 * r)));
+      round[o + 2] = Math.min(1, Math.max(0, (hy - r) / (0.45 * r)));
+      const t = night && s.press ? lift(s.tint, s.press.amount) : s.tint ?? [0, 0, 0, 0];
+      tint[o] = t[0]; tint[o + 1] = t[1]; tint[o + 2] = t[2]; tint[o + 3] = t[3];
       if (s.press) {
-        // The light of a press covers the whole shape, brightest a little towards the finger: its
-        // centre leans that way, but only so far from the middle. It reaches the far side still lit.
         const dx = s.press.x - cx, dy = s.press.y - cy;
         const d = Math.hypot(dx, dy), lean = Math.min(s.w, s.h) * PRESS_LEAN;
         const k = d > lean ? lean / d : 1;
-        press.set([s.press.amount, cx + dx * k, cy + dy * k, 1 / Math.max(1, s.w, s.h)], 4 * i);
+        press[o] = s.press.amount;
+        press[o + 1] = cx + dx * k;
+        press[o + 2] = cy + dy * k;
+        press[o + 3] = 1 / Math.max(1, s.w, s.h);
       }
     });
     const gl = this.gl;
@@ -483,5 +504,6 @@ export class GlassRenderer {
   dispose() {
     for (const c of this.caches.values()) c.dispose();
     this.caches.clear();
+    this.gl.deleteVertexArray(this.vao);
   }
 }

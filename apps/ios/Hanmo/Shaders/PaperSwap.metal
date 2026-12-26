@@ -55,13 +55,14 @@ static float crumpleHeight(float2 q) {
 /// The sheet in `layer` crumpled `t` (0 flat … 1 a ball) of the way, about its centre.
 /// The ball ends 0.42 of the half short side across.
 [[ stitchable ]] half4 paperCrumple(float2 pos, SwiftUI::Layer layer, float2 size, float t, float seed) {
-    float e = t * t * (3 - 2 * t);
     float2 hs = size * 0.5;
+    float m = min(hs.x, hs.y);
+    if (m < 1.0) return half4(0);
+    float e = t * t * (3 - 2 * t);
     float2 p = pos - hs;
     float rho = length(p);
     float2 dir = rho > 1e-3 ? p / rho : float2(1, 0);
     float phi = atan2(dir.y, dir.x);
-    float m = min(hs.x, hs.y);
     float ballR = m * 0.42;
 
     // A lumpy outline, jagged while the paper is half folded.
@@ -105,8 +106,9 @@ static float crumpleHeight(float2 q) {
 /// The sheet in `layer` (drawn `pad` below the top of the view) unrolled `t` of the way down
 /// from a roll of radius `r0` at its top edge. The roll thins as it gives out paper.
 [[ stitchable ]] half4 paperUnroll(float2 pos, SwiftUI::Layer layer, float2 size, float pad, float t, float r0) {
-    float y = pos.y - pad;
     float h = size.y;
+    if (h < 1.0) return half4(0);
+    float y = pos.y - pad;
     float d = h * t;
     float rest = h - d;
     if (rest > 0.5) {
@@ -130,4 +132,22 @@ static float crumpleHeight(float2 q) {
     }
     if (y >= 0 && y < d) return layer.sample(pos);
     return half4(0);
+}
+
+// A ripple crossing the Pro card in Settings, as on still ink touched at `origin`: the card
+// is seen through the moving surface, lighter on the near face of each ring and darker on
+// the far one. `t` is seconds since the touch.
+[[ stitchable ]] half4 inkRipple(float2 pos, SwiftUI::Layer layer, float2 size, float2 origin, float t,
+                                 float amplitude, float frequency, float decay, float speed) {
+    float2 d = pos - origin;
+    float dist = length(d);
+    // The ring reaches a point later the further out it is, then rings down there.
+    float local = max(0.0, t - dist / speed);
+    float amount = amplitude * sin(frequency * local) * exp(-decay * local);
+    float2 n = dist > 0.001 ? d / dist : float2(0.0);
+    // Never past the card's own edge, where there is nothing to see.
+    float2 at = clamp(pos + amount * n, float2(0.5), size - 0.5);
+    half4 c = layer.sample(at);
+    c.rgb += half(0.22 * amount / max(amplitude, 0.001)) * c.a;
+    return c;
 }

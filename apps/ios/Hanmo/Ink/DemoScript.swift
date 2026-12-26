@@ -86,6 +86,7 @@ final class DemoPlayer {
     private var basePigment: SIMD3<Float>?
     private var baseMetal: Float = 0
     private var baseSensitivity: Float = 0.35
+    private var baseLoad: Float?
     /// Launch argument: the suite in gold ink instead of black.
     private let gold = ProcessInfo.processInfo.arguments.contains("-demoGold")
 
@@ -98,6 +99,10 @@ final class DemoPlayer {
     var isFinished: Bool { index >= strokes.count }
 
     private func sample(_ stroke: DemoStroke, t: Float, time: TimeInterval) -> BrushSample {
+        if stroke.points.count == 1 {
+            return BrushSample(position: stroke.points[0] * size, force: stroke.force(t), altitude: stroke.altitude,
+                               azimuth: SIMD2(0.6, 0.8), time: time, isPencil: true)
+        }
         let f = t * Float(stroke.points.count - 1)
         let i = min(stroke.points.count - 2, Int(f))
         let p = stroke.points[i] + (stroke.points[i + 1] - stroke.points[i]) * (f - Float(i))
@@ -106,11 +111,29 @@ final class DemoPlayer {
                            azimuth: SIMD2(0.6, 0.8), time: time, isPencil: true)
     }
 
+    func restore(engine: StrokeEngine) {
+        if let basePigment {
+            engine.brush.pigment = basePigment
+            engine.brush.metal = baseMetal
+            engine.brush.sensitivity = baseSensitivity
+            self.basePigment = nil
+        }
+        if let baseLoad {
+            engine.brush.load = baseLoad
+            self.baseLoad = nil
+        }
+    }
+
     func advance(engine: StrokeEngine, now: TimeInterval) {
         guard !isFinished else { return }
         let stroke = strokes[index]
+        guard !stroke.points.isEmpty else {
+            index += 1
+            return
+        }
         guard let start = started else {
             started = now
+            if baseLoad == nil { baseLoad = engine.brush.load }
             if let load = stroke.load { engine.brush.load = load }
             // Always the same thick black ink, whatever the desk is set to.
             let standard = InkColor.presets[0].rgb.absorbance * 0.66
@@ -128,16 +151,20 @@ final class DemoPlayer {
         if elapsed <= stroke.hold {
             engine.move(sample(stroke, t: 0, time: now))
         } else if elapsed <= stroke.hold + stroke.duration {
-            engine.move(sample(stroke, t: Float((elapsed - stroke.hold) / stroke.duration), time: now))
+            engine.move(sample(stroke, t: Float((elapsed - stroke.hold) / max(1e-4, stroke.duration)), time: now))
         } else if engine.isActive {
             engine.move(sample(stroke, t: 1, time: now))
             engine.end()
-            if let basePigment { engine.brush.pigment = basePigment }
+            if let basePigment {
+                engine.brush.pigment = basePigment
+                self.basePigment = nil
+            }
             engine.brush.metal = baseMetal
             engine.brush.sensitivity = baseSensitivity
         } else if elapsed > stroke.hold + stroke.duration + stroke.pause {
             index += 1
             started = nil
+            if isFinished { restore(engine: engine) }
         }
     }
 }

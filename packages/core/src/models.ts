@@ -313,10 +313,33 @@ export interface Copybook {
 export const COPYBOOK_MIN_WIDTH = 0.05;
 export const COPYBOOK_MAX_WIDTH = 8;
 
+function makeUUID(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** A picture of the given pixel size laid whole on the middle of the sheet, as large as fits. */
 export function fitCopybook(pixelW: number, pixelH: number, sheetWidthCM: number, sheetHeightCM: number): Copybook {
-  const aspect = pixelH / Math.max(1, pixelW);
-  return { cx: 0.5, cy: 0.5, width: Math.min(1, sheetHeightCM / sheetWidthCM / aspect), aspect, rotation: 0, opacity: 0.5, rev: crypto.randomUUID() };
+  const aspect = Math.max(1, pixelH) / Math.max(1, pixelW);
+  const fitted = Math.min(1, sheetHeightCM / Math.max(0.01, sheetWidthCM) / aspect);
+  return {
+    cx: 0.5,
+    cy: 0.5,
+    width: Math.max(COPYBOOK_MIN_WIDTH, Math.min(COPYBOOK_MAX_WIDTH, fitted)),
+    aspect,
+    rotation: 0,
+    opacity: 0.5,
+    rev: makeUUID(),
+  };
 }
 
 /** Keeps a copybook where it can still be seen and got hold of. */
@@ -418,7 +441,7 @@ export interface WorkFolder {
 export function newArtwork(title: string, paperID: string, size: PaperSize, guide: GuideConfig): Artwork {
   const now = Date.now();
   return {
-    id: crypto.randomUUID(),
+    id: makeUUID(),
     title,
     createdAt: now,
     updatedAt: now,
@@ -436,7 +459,8 @@ export function newArtwork(title: string, paperID: string, size: PaperSize, guid
  * Simulation resolution for a sheet of the given physical size. `maxPixels` is 4.2 M on iPad;
  * browsers get a smaller budget since six RGBA16F textures of this size are kept.
  */
-export function simulationSize(widthCM: number, heightCM: number, maxPixels = 4_200_000) {
-  const ppc = Math.min(40, Math.sqrt(maxPixels / (widthCM * heightCM)));
-  return { width: Math.round(widthCM * ppc), height: Math.round(heightCM * ppc), pxPerCM: ppc };
+export function simulationSize(widthCM: number, heightCM: number, maxPixels = 4_200_000, maxSide = Infinity) {
+  const w = Math.max(1, widthCM), h = Math.max(1, heightCM);
+  const ppc = Math.min(40, Math.sqrt(maxPixels / (w * h)), maxSide / Math.max(w, h));
+  return { width: Math.max(1, Math.round(w * ppc)), height: Math.max(1, Math.round(h * ppc)), pxPerCM: ppc };
 }

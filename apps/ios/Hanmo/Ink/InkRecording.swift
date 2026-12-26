@@ -1,5 +1,11 @@
 import Foundation
+import Metal
 import simd
+
+@inline(__always)
+private func loadFloat(_ raw: UnsafeRawBufferPointer, index: Int) -> Float {
+    Float(bitPattern: raw.loadUnaligned(fromByteOffset: index * MemoryLayout<UInt32>.size, as: UInt32.self))
+}
 
 /// How a work was written, stroke by stroke, so that it can be written again in front of you.
 ///
@@ -83,20 +89,24 @@ struct InkRecording: Codable {
 
         var lastTime: Float {
             guard count > 0 else { return 0 }
-            return samples.withUnsafeBytes { $0.load(fromByteOffset: (count - 1) * Self.stride * 4, as: Float.self) }
+            return samples.withUnsafeBytes { loadFloat($0, index: (count - 1) * Self.stride) }
         }
 
-        func sample(_ i: Int, startingAt start: TimeInterval) -> BrushSample {
+        func sample(_ i: Int, startingAt start: TimeInterval, scale: SIMD2<Float> = SIMD2(repeating: 1)) -> BrushSample {
             samples.withUnsafeBytes { raw in
-                let f = raw.bindMemory(to: Float.self)
                 let o = i * Self.stride
-                return BrushSample(position: SIMD2(f[o + 1], f[o + 2]), force: f[o + 3], altitude: f[o + 4],
-                                   azimuth: SIMD2(f[o + 5], f[o + 6]), time: start + Double(f[o]), isPencil: isPencil)
+                return BrushSample(
+                    position: SIMD2(loadFloat(raw, index: o + 1) * scale.x, loadFloat(raw, index: o + 2) * scale.y),
+                    force: loadFloat(raw, index: o + 3),
+                    altitude: loadFloat(raw, index: o + 4),
+                    azimuth: SIMD2(loadFloat(raw, index: o + 5), loadFloat(raw, index: o + 6)),
+                    time: start + Double(loadFloat(raw, index: o)),
+                    isPencil: isPencil)
             }
         }
 
         func time(_ i: Int) -> Float {
-            samples.withUnsafeBytes { $0.load(fromByteOffset: i * Self.stride * 4, as: Float.self) }
+            samples.withUnsafeBytes { loadFloat($0, index: i * Self.stride) }
         }
     }
 
@@ -111,15 +121,81 @@ struct InkRecording: Codable {
 
         var lastTime: Float {
             guard count > 0 else { return 0 }
-            return points.withUnsafeBytes { $0.load(fromByteOffset: (count - 1) * stride * 4, as: Float.self) }
+            return points.withUnsafeBytes { loadFloat($0, index: (count - 1) * stride) }
         }
 
-        func values(_ i: Int) -> [Float] {
+        func time(_ i: Int) -> Float {
+            points.withUnsafeBytes { loadFloat($0, index: i * stride) }
+        }
+
+        func point(_ i: Int, scale: SIMD2<Float> = SIMD2(repeating: 1)) -> SIMD2<Float> {
             points.withUnsafeBytes { raw in
-                let f = raw.bindMemory(to: Float.self)
-                return Array(f[(i * stride)..<((i + 1) * stride)])
+                let o = i * stride
+                return SIMD2(loadFloat(raw, index: o + 1) * scale.x, loadFloat(raw, index: o + 2) * scale.y)
             }
         }
+
+        func cell(_ i: Int, scale: SIMD2<Float> = SIMD2(repeating: 1)) -> PaperRenderer.Box {
+            points.withUnsafeBytes { raw in
+                let o = i * stride
+                return (
+                    Int((loadFloat(raw, index: o + 1) * scale.x).rounded()),
+                    Int((loadFloat(raw, index: o + 2) * scale.y).rounded()),
+                    Int((loadFloat(raw, index: o + 3) * scale.x).rounded()),
+                    Int((loadFloat(raw, index: o + 4) * scale.y).rounded())
+                )
+            }
+        }
+    }
+
+    /// Maps positions, rubber sizes and cells onto another simulation resolution of the same sheet shape.
+    func scaled(width w: Int, height h: Int) -> InkRecording? {
+        if width == w, height == h { return self }
+        guard width > 0, height > 0, w > 0, h > 0 else { return nil }
+        let targetAspect = Double(w) / Double(h)
+        guard abs(Double(width) / Double(height) - targetAspect) <= 0.015 * targetAspect else { return nil }
+        let kx = Float(w) / Float(width), ky = Float(h) / Float(height), kr = (kx + ky) * 0.5
+        let scaledOps: [Op] = ops.map { op in
+            var copy = op
+            if var s = copy.stroke {
+                let n = s.count * Stroke.stride
+                var floats = [Float](repeating: 0, count: n)
+                s.samples.withUnsafeBytes { raw in
+                    for idx in 0..<n { floats[idx] = loadFloat(raw, index: idx) }
+                }
+                for o in Swift.stride(from: 0, to: n, by: Stroke.stride) {
+                    floats[o + 1] *= kx
+                    floats[o + 2] *= ky
+                }
+                s.samples = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+                copy.stroke = s
+            }
+            if var e = copy.erase {
+                let st = e.stride, n = e.count * st
+                var floats = [Float](repeating: 0, count: n)
+                e.points.withUnsafeBytes { raw in
+                    for idx in 0..<n { floats[idx] = loadFloat(raw, index: idx) }
+                }
+                if e.radius > 0 {
+                    for o in Swift.stride(from: 0, to: n, by: st) {
+                        floats[o + 1] *= kx
+                        floats[o + 2] *= ky
+                    }
+                } else {
+                    for o in Swift.stride(from: 0, to: n, by: st) {
+                        floats[o + 1] = (floats[o + 1] * kx).rounded()
+                        floats[o + 2] = (floats[o + 2] * ky).rounded()
+                        floats[o + 3] = (floats[o + 3] * kx).rounded()
+                        floats[o + 4] = (floats[o + 4] * ky).rounded()
+                    }
+                }
+                e.radius *= kr
+                e.points = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+                copy.erase = e
+            }
+            return copy
+        }
+        return InkRecording(version: version, width: w, height: h, fromBlank: fromBlank, ops: scaledOps)
     }
 
     /// There is something to play, and nothing from before the recording is missing.
@@ -140,7 +216,8 @@ struct InkRecording: Codable {
     static func decode(_ data: Data) -> InkRecording? {
         guard let plist = try? (data as NSData).decompressed(using: .lzfse) as Data,
               let recording = try? PropertyListDecoder().decode(InkRecording.self, from: plist),
-              recording.version <= currentVersion else { return nil }
+              recording.version >= 1, recording.version <= currentVersion,
+              recording.width > 0, recording.height > 0 else { return nil }
         return recording
     }
 }
@@ -170,9 +247,9 @@ final class InkRecorder {
         undone = []
         current = nil
         values = []
-        if let recording, recording.width == width, recording.height == height, !blank {
-            fromBlank = recording.fromBlank
-            for op in recording.ops { ops.append((takeTag(), op)) }
+        if let recording, !blank, let scaled = recording.scaled(width: width, height: height) {
+            fromBlank = scaled.fromBlank
+            for op in scaled.ops { ops.append((takeTag(), op)) }
         } else {
             fromBlank = blank
         }
@@ -315,6 +392,7 @@ final class InkPlayer {
     /// Samples (or rubber points) of the current op already used.
     private var used = 0
     private var strokeOpen = false
+    private var strokeClock: Double = 0
 
     init(recording: InkRecording) {
         self.recording = recording
@@ -342,10 +420,38 @@ final class InkPlayer {
 
     /// Moves the clock on by `dt` and feeds the engine and the renderer what happened meanwhile.
     /// Returns areas the rubber changed, and whether the whole sheet changed.
-    func advance(dt: Double, engine: StrokeEngine, renderer: PaperRenderer) -> (rubbed: [PaperRenderer.Box], cleared: Bool) {
-        clock = min(duration, clock + dt)
+    func advance(dt: Double, engine: StrokeEngine, renderer: PaperRenderer, now stampNow: CFTimeInterval? = nil) -> (rubbed: [PaperRenderer.Box], cleared: Bool) {
+        clock = min(duration, clock + max(0, dt))
         var rubbed: [PaperRenderer.Box] = []
         var cleared = false
+        let scale = SIMD2<Float>(
+            Float(max(1, renderer.width)) / Float(max(1, recording.width)),
+            Float(max(1, renderer.height)) / Float(max(1, recording.height))
+        )
+        let kr = (scale.x + scale.y) * 0.5
+        func tickTo(_ until: Double) {
+            let span = min(10.0, until - strokeClock)
+            guard span > 1e-6 else {
+                if until > strokeClock { strokeClock = until }
+                return
+            }
+            let steps = max(1, Int((span / (1.0 / 60.0)).rounded(.up)))
+            let sub = span / Double(steps)
+            for s in 1...steps {
+                engine.tick(dt: Float(sub), now: strokeClock + sub * Double(s))
+            }
+            strokeClock = until
+        }
+        func flush() {
+            guard engine.hasPendingStamps, let cb = renderer.queue.makeCommandBuffer() else { return }
+            let box = engine.withPendingStamps { pending -> PaperRenderer.Box? in
+                guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
+                renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: stampNow ?? clock)
+                return (Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24)
+            }
+            cb.commit()
+            if let box { rubbed.append(box) }
+        }
         while index < recording.ops.count, clock >= starts[index] {
             let op = recording.ops[index]
             let start = starts[index]
@@ -358,14 +464,22 @@ final class InkPlayer {
                     break
                 }
                 if !strokeOpen {
+                    flush()
                     apply(stroke, engine: engine, renderer: renderer)
                     renderer.beginStroke()
-                    engine.begin(stroke.sample(0, startingAt: start), seed: stroke.seed)
+                    let first = stroke.sample(0, startingAt: start, scale: scale)
+                    engine.begin(first, seed: stroke.seed)
+                    strokeClock = first.time
                     used = 1
                     strokeOpen = true
                 }
                 while used < stroke.count, stroke.time(used) <= local {
-                    engine.move(stroke.sample(used, startingAt: start))
+                    let next = stroke.sample(used, startingAt: start, scale: scale)
+                    // If the hand rested before this sample, let it seep where it stood first, but only
+                    // up to a frame short of it, so the sample itself still moves over a real time step.
+                    if next.time - strokeClock > 0.025 { tickTo(next.time - 1.0 / 120.0) }
+                    engine.move(next)
+                    tickTo(next.time)
                     used += 1
                 }
                 if used >= stroke.count {
@@ -373,10 +487,11 @@ final class InkPlayer {
                     strokeOpen = false
                     done = true
                 } else {
-                    // Resting brushes keep seeping, on the playback's clock.
-                    engine.tick(dt: Float(min(dt, 0.05)), now: clock)
+                    // Resting brushes keep seeping on the playback's clock, sub-stepped for 4x/8x speeds.
+                    tickTo(clock)
                 }
             case .erase:
+                flush()
                 guard let erase = op.erase else {
                     done = true
                     break
@@ -384,20 +499,19 @@ final class InkPlayer {
                 // Fold the last stroke's detail into the sheet first, or it would come back
                 // over what is rubbed out when the next stroke begins.
                 if used == 0 { renderer.beginStroke() }
-                while used < erase.count {
-                    let v = erase.values(used)
-                    guard v[0] <= local else { break }
+                while used < erase.count, erase.time(used) <= local {
                     if erase.radius > 0 {
-                        let p = SIMD2(v[1], v[2])
-                        let from: SIMD2<Float> = used > 0 ? { let w = erase.values(used - 1); return SIMD2(w[1], w[2]) }() : p
-                        if let box = renderer.erase(from: from, to: p, radius: erase.radius) { rubbed.append(box) }
-                    } else if let box = renderer.erase(box: (Int(v[1]), Int(v[2]), Int(v[3]), Int(v[4]))) {
+                        let p = erase.point(used, scale: scale)
+                        let from = used > 0 ? erase.point(used - 1, scale: scale) : p
+                        if let box = renderer.erase(from: from, to: p, radius: erase.radius * kr) { rubbed.append(box) }
+                    } else if let box = renderer.erase(box: erase.cell(used, scale: scale)) {
                         rubbed.append(box)
                     }
                     used += 1
                 }
                 done = used >= erase.count
             case .clear:
+                flush()
                 renderer.clear()
                 cleared = true
                 done = true

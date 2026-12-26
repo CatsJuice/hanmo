@@ -60,12 +60,23 @@ interface Linked {
 // desk opens) finds its shaders already built. Whoever uses a program sets every uniform it reads.
 const linked = new WeakMap<GL, Map<string, Linked>>();
 
+const maxTexSizes = new WeakMap<GL, number>();
+
+export function maxTextureSize(gl: GL): number {
+  let m = maxTexSizes.get(gl);
+  if (!m) {
+    m = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
+    maxTexSizes.set(gl, m);
+  }
+  return m;
+}
+
 function link(gl: GL, vs: string, fs: string): Linked {
   let known = linked.get(gl);
   if (!known) linked.set(gl, (known = new Map()));
   const key = `${vs}\u0000${fs}`;
   const had = known.get(key);
-  if (had) return had;
+  if (had && !gl.isContextLost() && gl.isProgram(had.program)) return had;
   const p = gl.createProgram()!;
   const parts: [WebGLShader, string][] = [
     [shader(gl, gl.VERTEX_SHADER, vs), vs],
@@ -75,13 +86,17 @@ function link(gl: GL, vs: string, fs: string): Linked {
   gl.linkProgram(p);
   // One question for the whole program: every answer makes the page wait for the GPU process
   // (most of all in Safari), so the shaders are asked only when the link has failed.
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+  if (!gl.isContextLost() && !gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    let errMsg = `Program link failed: ${gl.getProgramInfoLog(p)}`;
     for (const [s, src] of parts) {
       if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) continue;
       const numbered = src.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
-      throw new Error(`Shader compile failed: ${gl.getShaderInfoLog(s)}\n${numbered}`);
+      errMsg = `Shader compile failed: ${gl.getShaderInfoLog(s)}\n${numbered}`;
+      break;
     }
-    throw new Error(`Program link failed: ${gl.getProgramInfoLog(p)}`);
+    for (const [s] of parts) gl.deleteShader(s);
+    gl.deleteProgram(p);
+    throw new Error(errMsg);
   }
   for (const [s] of parts) gl.deleteShader(s);
   const made = { program: p, uniforms: new Map<string, WebGLUniformLocation | null>() };
@@ -159,11 +174,16 @@ const renderable = new WeakMap<GL, Set<number>>();
 export class Target {
   readonly tex: WebGLTexture;
   readonly fbo: WebGLFramebuffer;
+  readonly width: number;
+  readonly height: number;
 
-  constructor(readonly gl: GL, readonly width: number, readonly height: number, readonly fmt: Format) {
+  constructor(readonly gl: GL, width: number, height: number, readonly fmt: Format) {
+    const max = maxTextureSize(gl);
+    this.width = Math.max(1, Math.min(max, Math.round(width)));
+    this.height = Math.max(1, Math.min(max, Math.round(height)));
     this.tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, fmt.internal, width, height);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, fmt.internal, this.width, this.height);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -175,7 +195,7 @@ export class Target {
     // are made in the middle of writing (every stroke keeps a piece of the sheet for undo).
     let ok = renderable.get(gl);
     if (!ok) renderable.set(gl, (ok = new Set()));
-    if (!ok.has(fmt.internal)) {
+    if (!ok.has(fmt.internal) && !gl.isContextLost()) {
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
       if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer incomplete: 0x${status.toString(16)}`);
       ok.add(fmt.internal);
@@ -246,6 +266,7 @@ const f32 = new Float32Array(1);
 const u32 = new Uint32Array(f32.buffer);
 
 export function toHalf(v: number): number {
+  if (Number.isNaN(v)) return 0;
   f32[0] = v;
   const x = u32[0];
   const sign = (x >>> 16) & 0x8000;

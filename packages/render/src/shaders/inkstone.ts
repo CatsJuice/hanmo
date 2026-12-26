@@ -96,7 +96,7 @@ void main() {
   vec2 t = uPx.zw;
   float sum = texture(uPrs, vUV - vec2(t.x, 0)).r + texture(uPrs, vUV + vec2(t.x, 0)).r
             + texture(uPrs, vUV - vec2(0, t.y)).r + texture(uPrs, vUV + vec2(0, t.y)).r;
-  outColor = vec4((sum - texture(uDvg, vUV).r) * 0.25, 0, 0, 1);
+  outColor = vec4((sum - texture(uDvg, vUV).r) * 0.25 * 0.999, 0, 0, 1);
 }`;
 
 export const PROJECT_FS = HEAD + /* glsl */ `
@@ -116,11 +116,13 @@ uniform sampler2D uVel;
 void main() {
   float dt = uBrushB.w;
   float r = length(vUV * 2.0 - 1.0);
-  // Streaks ride the flow and slowly dissolve.
+  // Streaks ride the flow and slowly dissolve; gold silk offset stays bounded under repeated stirring.
   vec2 v = texture(uVel, vUV).xy;
   vec4 was = texture(uDye, vUV - v * dt);
   float streak = was.r;
-  vec2 from = was.gb - v * dt;
+  vec2 from = (was.gb - v * dt) / (1.0 + length(v) * dt * 0.85);
+  float fl = length(from);
+  if (fl > 1.25) from *= 1.25 / fl;
   streak *= 1.0 - mix(0.35, 0.12, uOrigin.z) * dt; // in gold the marks of stirring stay a while
   float speed = length(uBrush.zw);
   float fall = brushFalloff(vUV, uBrush.xy, stirReach() * 0.55) * uBrushB.x;
@@ -139,12 +141,20 @@ float segmentDistance(vec2 p, vec2 a, vec2 b) {
   float along = l2 > 1e-9 ? saturate(dot(p - a, ab) / l2) : 0.0;
   return length(p - a - ab * along);
 }
+// Seamless angular-radial noise sampled on the unit direction circle so there is no branch cut at ±pi.
+float ringNoise(vec2 e, float r, float kAng, float kRad) {
+  float z = r * kRad, zi = floor(z), zf = z - zi;
+  float u = zf * zf * (3.0 - 2.0 * zf);
+  vec2 p = e * kAng;
+  return mix(inoise(p + vec2(zi * 17.3, zi * 31.7)),
+             inoise(p + vec2((zi + 1.0) * 17.3, (zi + 1.0) * 31.7)), u);
+}
 // Thickness below which ink clings to the glaze instead of running.
 float filmPin(vec2 uv) {
   vec2 c = uv * 2.0 - 1.0;
-  float ang = atan(c.y, c.x);
   float r = length(c);
-  float streaks = inoise(vec2(ang * 70.0, r * 5.0)) * (0.5 + inoise(vec2(ang * 19.0, r * 2.0 + 7.0)));
+  vec2 e = r > 1e-4 ? c / r : vec2(1.0, 0.0);
+  float streaks = ringNoise(e, r, 70.0, 5.0) * (0.5 + ringNoise(e, r + 3.5, 19.0, 2.0));
   return 0.012 + 0.05 * streaks + 0.012 * inoise(uv * 60.0);
 }
 `;
@@ -156,15 +166,14 @@ void main() {
   float tx = uPrev.w;
   vec2 c = vUV * 2.0 - 1.0;
   float r = length(c);
-  vec2 e = r > 1e-4 ? c / r : vec2(0.0);
+  vec2 e = r > 1e-4 ? c / r : vec2(1.0, 0.0);
   vec2 tng = vec2(-e.y, e.x);
-  float ang = atan(c.y, c.x);
 
   // Downhill is towards the pool; runs wander a little and some lanes are faster than others.
-  float wander = (inoise(vec2(ang * 11.0, r * 18.0)) - 0.5) * 1.1;
+  float wander = (ringNoise(e, r, 11.0, 18.0) - 0.5) * 1.1;
   vec2 down = normalize(-e + tng * wander);
   float slope = 0.06 + 0.94 * (1.0 - smoothstep(RI - 0.05, RI + 0.03, r));
-  float lane = 0.35 + 1.5 * pow(inoise(vec2(ang * 34.0, r * 2.5 + 4.0)), 1.6);
+  float lane = 0.35 + 1.5 * pow(ringNoise(e, r + 1.6, 34.0, 2.5), 1.6);
 
   float pin = filmPin(vUV);
   float h = texture(uFilmT, vUV).r;

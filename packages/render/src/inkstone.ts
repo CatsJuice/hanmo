@@ -52,9 +52,27 @@ export class Inkstone {
   private drawnTip: Vec2 | null = null;
   private impulse = 0;
   private lastFrame = 0;
-  private lastActivity = 0;
+  private flowUntil = 0;
+  private dyeUntil = 0;
+  private poolDye = 0;
+  private rippleUntil = 0;
+  private filmUntil = 0;
+  private dirty = true;
+  private steppedOnce = false;
+  private lastWaterMurk: Vec2 | [number, number, number];
   private readonly start = now();
   private disposed = false;
+
+  private readonly uBrush = new Float32Array(4);
+  private readonly uBrushB = new Float32Array(4);
+  private readonly uFilm = new Float32Array(4);
+  private readonly uPrev = new Float32Array(4);
+  private readonly uTuft = new Float32Array(4);
+  private readonly uBrushInk = new Float32Array(4);
+  private readonly uPoolInk = new Float32Array(4);
+  private readonly uWash = new Float32Array(4);
+  private readonly uPx = new Float32Array([1, 1, 1 / GRID, 1 / GRID]);
+  private readonly uOrigin = new Float32Array(4);
 
   /** Turns a pointer event into the bowl's uv (0…1 across its square). */
   locate: (e: PointerEvent) => Vec2 = () => [0.5, 0.5];
@@ -87,22 +105,55 @@ export class Inkstone {
     this.wave = [t(), t()];
     this.dvg = t(f.r16f);
     this.film = [t(f.r16f, FILM_GRID), t(f.r16f, FILM_GRID)];
+    this.lastWaterMurk = brush.waterMurk;
     for (const x of [...this.vel, ...this.prs, ...this.dye, ...this.wave, ...this.film, this.dvg]) x.clear();
-    this.wake();
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     for (const x of [...this.vel, ...this.prs, ...this.dye, ...this.wave, ...this.film, this.dvg]) x.dispose();
+    this.gl.deleteVertexArray(this.vao);
   }
 
-  /** True while the ink is still moving or the brush is over the bowl. */
+  /** Clears stirred flow, dye streaks and surface ripples (e.g. when replacing water). */
+  clearLiquid() {
+    if (this.disposed) return;
+    for (const x of [...this.vel, ...this.prs, ...this.dye, ...this.wave, this.dvg]) x.clear();
+    this.flowUntil = 0;
+    this.dyeUntil = 0;
+    this.poolDye = 0;
+    this.rippleUntil = 0;
+    this.velocity[0] = 0;
+    this.velocity[1] = 0;
+    this.impulse = 0;
+    this.lastWaterMurk = this.brush.waterMurk;
+    this.dirty = true;
+  }
+
+  /** True while the liquid is still settling, a lifted brush is fading out, or uniforms need refresh. */
   get active() {
-    return !this.disposed && now() - this.lastActivity < 6;
+    if (this.disposed) return false;
+    const t = now();
+    return (
+      this.dirty ||
+      this.touching ||
+      (this.tuftVisible && !this.hovering) ||
+      t < this.flowUntil ||
+      (this.poolDye > 0 && t < this.dyeUntil) ||
+      t < this.rippleUntil ||
+      t < this.filmUntil
+    );
   }
 
   wake() {
-    this.lastActivity = now();
+    if (this.water && this.brush.waterMurk !== this.lastWaterMurk) {
+      this.lastWaterMurk = this.brush.waterMurk;
+      if (this.brush.waterMurk[0] === 0 && this.brush.waterMurk[1] === 0 && this.brush.waterMurk[2] === 0) {
+        this.clearLiquid();
+      }
+    }
+    this.dirty = true;
     this.onWake?.();
   }
 
@@ -200,20 +251,34 @@ export class Inkstone {
 
   // MARK: Simulation & drawing
 
-  private run(program: Program, target: Target, textures: [string, Target][]) {
+  private setUniforms(p: Program) {
+    p.f4('uBrush', this.uBrush)
+      .f4('uBrushB', this.uBrushB)
+      .f4('uFilm', this.uFilm)
+      .f4('uPrev', this.uPrev)
+      .f4('uTuft', this.uTuft)
+      .f4('uBrushInk', this.uBrushInk)
+      .f4('uPoolInk', this.uPoolInk)
+      .f4('uWash', this.uWash)
+      .f4('uPx', this.uPx)
+      .f4('uOrigin', this.uOrigin);
+  }
+
+  private run(program: Program, target: Target, t0Name: string, t0: Target, t1Name?: string, t1?: Target) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     gl.viewport(0, 0, target.width, target.height);
     program.use();
     this.setUniforms(program);
-    textures.forEach(([name, t], i) => program.tex(name, i, t.tex));
+    program.tex(t0Name, 0, t0.tex);
+    if (t1Name && t1) program.tex(t1Name, 1, t1.tex);
     drawFullscreen(gl);
   }
 
-  private u: Record<string, number[]> = {};
-
-  private setUniforms(p: Program) {
-    for (const [k, v] of Object.entries(this.u)) p.f4(k, v);
+  private swap(pair: Target[]) {
+    const tmp = pair[0];
+    pair[0] = pair[1];
+    pair[1] = tmp;
   }
 
   /** 1 with gold ink (泥金) in the pool: metal to look at, and thicker to stir. */
@@ -224,6 +289,8 @@ export class Inkstone {
   /** Moves the ink on by one frame. */
   step() {
     if (this.disposed) return;
+    this.dirty = false;
+    this.steppedOnce = true;
     const gl = this.gl;
     const t = now();
     const dt = this.lastFrame > 0 ? Math.min(0.05, t - this.lastFrame) : 1 / 60;
@@ -245,48 +312,134 @@ export class Inkstone {
     const onWall = this.touching && !inPool && this.radius(this.tipUV) < OUTER_RADIUS;
     const from = onWall ? this.drawnTip ?? this.tipUV : this.tipUV;
     const handle = kind.handle;
-    const pool = this.water ? [...this.brush.waterMurk, 1] : [...this.brush.poolPigment, 0];
-    this.u = {
-      uBrush: [this.tipUV[0], this.tipUV[1], this.velocity[0], this.velocity[1]],
-      uBrushB: [inPool ? 1 : 0, this.press, rootRadius * 1.6 + 0.035, dt],
-      uFilm: [onWall ? this.filmLevel : 0, this.height, this.tuftVisible ? 1 : 0, t - this.start],
-      uPrev: [from[0], from[1], onWall ? 1 : 0, 1 / FILM_GRID],
-      uTuft: [this.direction[0], this.direction[1], tuftLength, rootRadius],
-      uBrushInk: [handle.r, handle.g, handle.b, this.impulse - (inPool ? 0.03 * Math.min(speed, 2) : 0)],
-      uPoolInk: pool,
-      uWash: [...this.brush.pigment, releasing ? 1 : 0],
-      uPx: [1, 1, 1 / GRID, 1 / GRID],
-      uOrigin: [0, 0, this.gold, 0],
-    };
-    this.drawnTip = onWall ? [...this.tipUV] : null;
+    const pool = this.water ? this.brush.waterMurk : this.brush.poolPigment;
+    const rippleImpulse = this.impulse - (inPool ? 0.03 * Math.min(speed, 2) : 0);
+
+    this.uBrush[0] = this.tipUV[0];
+    this.uBrush[1] = this.tipUV[1];
+    this.uBrush[2] = this.velocity[0];
+    this.uBrush[3] = this.velocity[1];
+
+    this.uBrushB[0] = inPool ? 1 : 0;
+    this.uBrushB[1] = this.press;
+    this.uBrushB[2] = rootRadius * 1.6 + 0.035;
+    this.uBrushB[3] = dt;
+
+    this.uFilm[0] = onWall ? this.filmLevel : 0;
+    this.uFilm[1] = this.height;
+    this.uFilm[2] = this.tuftVisible ? 1 : 0;
+    this.uFilm[3] = t - this.start;
+
+    this.uPrev[0] = from[0];
+    this.uPrev[1] = from[1];
+    this.uPrev[2] = onWall ? 1 : 0;
+    this.uPrev[3] = 1 / FILM_GRID;
+
+    this.uTuft[0] = this.direction[0];
+    this.uTuft[1] = this.direction[1];
+    this.uTuft[2] = tuftLength;
+    this.uTuft[3] = rootRadius;
+
+    this.uBrushInk[0] = handle.r;
+    this.uBrushInk[1] = handle.g;
+    this.uBrushInk[2] = handle.b;
+    this.uBrushInk[3] = rippleImpulse;
+
+    this.uPoolInk[0] = pool[0];
+    this.uPoolInk[1] = pool[1];
+    this.uPoolInk[2] = pool[2];
+    this.uPoolInk[3] = this.water ? 1 : 0;
+
+    this.uWash[0] = this.brush.pigment[0];
+    this.uWash[1] = this.brush.pigment[1];
+    this.uWash[2] = this.brush.pigment[2];
+    this.uWash[3] = releasing ? 1 : 0;
+
+    this.uPx[0] = 1;
+    this.uPx[1] = 1;
+    this.uPx[2] = 1 / GRID;
+    this.uPx[3] = 1 / GRID;
+
+    this.uOrigin[0] = 0;
+    this.uOrigin[1] = 0;
+    this.uOrigin[2] = this.gold;
+    this.uOrigin[3] = 0;
+
+    const injectingDye = inPool && (this.water ? releasing : speed > 1e-4);
+    if (inPool && speed > 1e-4) this.flowUntil = t + 6;
+    if (injectingDye) {
+      this.poolDye = 1;
+      this.dyeUntil = t + 6;
+    }
+    if (rippleImpulse !== 0) this.rippleUntil = t + 5;
+    if (onWall && this.filmLevel > 0.001) this.filmUntil = t + 6;
+
+    this.drawnTip = onWall ? [this.tipUV[0], this.tipUV[1]] : null;
     this.filmLevel = 0;
     this.impulse = 0;
 
-    gl.bindVertexArray(this.vao);
-    gl.disable(gl.BLEND);
-    gl.disable(gl.SCISSOR_TEST);
-    const P = this.programs;
-    const swap = (a: Target[]) => a.reverse();
-    this.run(P.advect, this.vel[1], [['uVel', this.vel[0]]]);
-    swap(this.vel);
-    this.run(P.divergence, this.dvg, [['uVel', this.vel[0]]]);
-    for (let i = 0; i < 14; i++) {
-      this.run(P.jacobi, this.prs[1], [['uPrs', this.prs[0]], ['uDvg', this.dvg]]);
-      swap(this.prs);
+    const runFlow = t < this.flowUntil;
+    const runDye = this.poolDye > 0 && (t < this.dyeUntil || runFlow);
+    const runFilm = t < this.filmUntil;
+    const runWave = t < this.rippleUntil;
+
+    if (runFlow || runDye || runFilm || runWave) {
+      gl.bindVertexArray(this.vao);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.SCISSOR_TEST);
+      const P = this.programs;
+      if (runFlow) {
+        this.run(P.advect, this.vel[1], 'uVel', this.vel[0]);
+        this.swap(this.vel);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.dvg.fbo);
+        gl.viewport(0, 0, GRID, GRID);
+        P.divergence.use().f4('uPx', this.uPx).tex('uVel', 0, this.vel[0].tex);
+        drawFullscreen(gl);
+
+        P.jacobi.use().f4('uPx', this.uPx).tex('uDvg', 1, this.dvg.tex);
+        for (let i = 0; i < 14; i++) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.prs[1].fbo);
+          P.jacobi.tex('uPrs', 0, this.prs[0].tex);
+          drawFullscreen(gl);
+          this.swap(this.prs);
+        }
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.vel[1].fbo);
+        P.project.use().f4('uPx', this.uPx).tex('uVel', 0, this.vel[0].tex).tex('uPrs', 1, this.prs[0].tex);
+        drawFullscreen(gl);
+        this.swap(this.vel);
+      }
+      if (runDye) {
+        this.run(P.dye, this.dye[1], 'uDye', this.dye[0], 'uVel', this.vel[0]);
+        this.swap(this.dye);
+        if (!injectingDye) {
+          this.poolDye *= Math.max(0, 1 - (this.gold ? 0.12 : 0.35) * dt);
+          if (this.poolDye < 0.003) {
+            this.dye[0].clear();
+            this.dye[1].clear();
+            this.poolDye = 0;
+            this.dyeUntil = 0;
+          }
+        }
+      }
+      if (runFilm) {
+        this.run(P.film, this.film[1], 'uFilmT', this.film[0]);
+        this.swap(this.film);
+      }
+      if (runWave) {
+        this.run(P.wave, this.wave[1], 'uWave', this.wave[0]);
+        this.swap(this.wave);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
-    this.run(P.project, this.vel[1], [['uVel', this.vel[0]], ['uPrs', this.prs[0]]]);
-    swap(this.vel);
-    this.run(P.dye, this.dye[1], [['uDye', this.dye[0]], ['uVel', this.vel[0]]]);
-    swap(this.dye);
-    this.run(P.film, this.film[1], [['uFilmT', this.film[0]]]);
-    swap(this.film);
-    this.run(P.wave, this.wave[1], [['uWave', this.wave[0]]]);
-    swap(this.wave);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // A resting brush stops dragging the ink.
-    this.velocity = [this.velocity[0] * 0.82, this.velocity[1] * 0.82];
-    if (this.touching || this.tuftVisible) this.lastActivity = t;
+    this.velocity[0] *= 0.82;
+    this.velocity[1] *= 0.82;
+    if (Math.hypot(this.velocity[0], this.velocity[1]) < 1e-5) {
+      this.velocity[0] = 0;
+      this.velocity[1] = 0;
+    }
   }
 
   /**
@@ -294,20 +447,31 @@ export class Inkstone {
    * (device px, y down), `size` across, blended over what is there.
    */
   draw(x: number, y: number, size: number, viewW: number, viewH: number) {
-    if (this.disposed || !this.u.uPx) return;
+    if (this.disposed || !this.steppedOnce || size <= 0) return;
+    const glY = viewH - y - size;
+    const vx0 = Math.max(0, Math.floor(x)), vy0 = Math.max(0, Math.floor(glY));
+    const vx1 = Math.min(viewW, Math.ceil(x + size)), vy1 = Math.min(viewH, Math.ceil(glY + size));
+    if (vx1 <= vx0 || vy1 <= vy0) return;
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, viewW, viewH);
+    gl.viewport(vx0, vy0, vx1 - vx0, vy1 - vy0);
     gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.u.uPx = [size, size, 1 / GRID, 1 / GRID];
-    this.u.uOrigin = [x, viewH - y - size, this.gold, 0];
+    this.uPx[0] = size;
+    this.uPx[1] = size;
+    this.uPx[2] = 1 / GRID;
+    this.uPx[3] = 1 / GRID;
+    this.uOrigin[0] = x;
+    this.uOrigin[1] = glY;
+    this.uOrigin[2] = this.gold;
+    this.uOrigin[3] = 0;
     const P = this.programs;
     P.render.use();
     this.setUniforms(P.render);
     P.render.tex('uDye', 0, this.dye[0].tex).tex('uWave', 1, this.wave[0].tex).tex('uPrs', 2, this.prs[0].tex).tex('uFilmT', 3, this.film[0].tex);
     drawFullscreen(gl);
+    gl.viewport(0, 0, viewW, viewH);
     gl.disable(gl.BLEND);
   }
 }

@@ -3,7 +3,7 @@
 // same), without the sheet's ink and water textures, which a blank sheet has no use for, and
 // without reading anything back from the GPU.
 import { guideIndex, guideLayout, type GuideConfig, type PaperKind } from '@hanmo/core';
-import { drawFullscreen, FULLSCREEN_VS, Program, type GL } from './gl';
+import { drawFullscreen, FULLSCREEN_VS, maxTextureSize, Program, type GL } from './gl';
 import * as S from './shaders/paper';
 
 /** A painted sheet. Its first row is the sheet's bottom (draw it with v flipped). */
@@ -91,8 +91,8 @@ export class SheetPainter {
     const simSide = Math.min(560, Math.max(64, longSide));
     const k = simSide / Math.max(widthCM, heightCM);
     const w = Math.max(8, Math.round(widthCM * k)), h = Math.max(8, Math.round(heightCM * k));
-    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    const detail = Math.max(1, Math.min(longSide / simSide, max / Math.max(w, h)));
+    const max = maxTextureSize(gl);
+    const detail = Math.min(Math.max(1, longSide / simSide), max / Math.max(w, h));
     const W = Math.max(1, Math.round(w * detail)), H = Math.max(1, Math.round(h * detail));
 
     gl.disable(gl.SCISSOR_TEST);
@@ -146,6 +146,8 @@ export class SheetPainter {
       .tex('uCopyT', 5, fibre.tex)
       .f4('uCopy', [0, 0, 1, 1])
       .f4('uCopy2', [1, 0, 0, 0])
+      .f4('uFineBounds', [1, 1, -1, -1])
+      .f4('uStrokeBounds', [1, 1, -1, -1])
       .tex('uDecorT', 6, fibre.tex)
       .f1('uDecorOn', 0);
     drawFullscreen(gl);
@@ -159,5 +161,16 @@ export class SheetPainter {
   release(p: SheetPicture) {
     this.gl.deleteTexture(p.tex);
     this.gl.deleteFramebuffer(p.fbo);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (this.fibre) {
+      gl.deleteTexture(this.fibre.tex);
+      gl.deleteFramebuffer(this.fibre.fbo);
+      this.fibre = null;
+    }
+    gl.deleteTexture(this.none);
+    gl.deleteVertexArray(this.vao);
   }
 }
