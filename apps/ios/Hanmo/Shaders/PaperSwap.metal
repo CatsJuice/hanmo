@@ -133,3 +133,21 @@ static float crumpleHeight(float2 q) {
     if (y >= 0 && y < d) return layer.sample(pos);
     return half4(0);
 }
+
+// A ripple crossing the Pro card in Settings, as on still ink touched at `origin`: the card
+// is seen through the moving surface, lighter on the near face of each ring and darker on
+// the far one. `t` is seconds since the touch.
+[[ stitchable ]] half4 inkRipple(float2 pos, SwiftUI::Layer layer, float2 size, float2 origin, float t,
+                                 float amplitude, float frequency, float decay, float speed) {
+    float2 d = pos - origin;
+    float dist = length(d);
+    // The ring reaches a point later the further out it is, then rings down there.
+    float local = max(0.0, t - dist / speed);
+    float amount = amplitude * sin(frequency * local) * exp(-decay * local);
+    float2 n = dist > 0.001 ? d / dist : float2(0.0);
+    // Never past the card's own edge, where there is nothing to see.
+    float2 at = clamp(pos + amount * n, float2(0.5), size - 0.5);
+    half4 c = layer.sample(at);
+    c.rgb += half(0.22 * amount / max(amplitude, 0.001)) * c.a;
+    return c;
+}
