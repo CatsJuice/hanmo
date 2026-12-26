@@ -105,9 +105,10 @@ void main() {
     c = texture(uTex, mix(uUV.xy, uUV.zw, f)) * uTint;
   }
   if (uRadius > 0.0) {
+    float r = min(uRadius, min(uHalf.x, uHalf.y));
     vec2 p = (f - 0.5) * 2.0 * uHalf;
-    vec2 q = abs(p) - uHalf + uRadius;
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;
+    vec2 q = abs(p) - uHalf + r;
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     c *= clamp(0.5 - d, 0.0, 1.0);
   }
   outColor = c;
@@ -160,8 +161,10 @@ class Quad {
 
   f1(name: string, a: number) {
     const v = this.last[name];
-    if (v && v[0] === a) return;
-    this.last[name] = [a];
+    if (v) {
+      if (v[0] === a) return;
+      v[0] = a;
+    } else this.last[name] = [a];
     this.gl.uniform1f(this.loc(name), a);
   }
 
@@ -185,8 +188,10 @@ class Quad {
 
   i1(name: string, a: number) {
     const v = this.last[name];
-    if (v && v[0] === a) return;
-    this.last[name] = [a];
+    if (v) {
+      if (v[0] === a) return;
+      v[0] = a;
+    } else this.last[name] = [a];
     this.gl.uniform1i(this.loc(name), a);
   }
 }
@@ -252,8 +257,11 @@ export class Painter {
   fillRect(x: number, y: number, w: number, h: number, radius: number, s: RectStyle) {
     const q = Painter.rectReach(x, y, w, h, s);
     const cx = x + w / 2, cy = y + h / 2;
-    this.prepare(this.rect, q.x0, q.y0, q.x1, q.y1, cx, cy, s.rotate ?? 0);
+    const rot = s.rotate ?? 0;
+    this.prepare(this.rect, q.x0, q.y0, q.x1, q.y1, cx, cy, rot);
     const fill = s.fill ?? NONE, fill2 = s.fill2 ?? fill, stroke = s.stroke ?? NONE, sc = s.shadow?.color ?? NONE;
+    const sdx = s.shadow?.dx ?? 0, sdy = s.shadow?.dy ?? 0;
+    const cs = rot ? Math.cos(-rot) : 1, sn = rot ? Math.sin(-rot) : 0;
     const r = this.rect;
     r.f4('uBox', cx, cy, w / 2, h / 2);
     r.f1('uRadius', radius);
@@ -261,7 +269,7 @@ export class Painter {
     r.f4('uFill2', fill2[0], fill2[1], fill2[2], fill2[3]);
     r.f4('uStroke', stroke[0], stroke[1], stroke[2], stroke[3]);
     r.f1('uStrokeW', s.stroke ? s.strokeWidth ?? 1 : 0);
-    r.f4('uShadow', s.shadow?.dx ?? 0, s.shadow?.dy ?? 0, s.shadow?.blur ?? 0, 0);
+    r.f4('uShadow', sdx * cs - sdy * sn, sdx * sn + sdy * cs, s.shadow?.blur ?? 0, 0);
     r.f4('uShadowC', sc[0], sc[1], sc[2], sc[3]);
     r.f1('uOpacity', s.opacity ?? 1);
     r.f1('uAA', 1);
@@ -293,5 +301,9 @@ export class Painter {
       this.liveTex = tex;
     }
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  dispose() {
+    this.gl.deleteVertexArray(this.vao);
   }
 }

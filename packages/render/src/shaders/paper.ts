@@ -301,6 +301,22 @@ void main() {
   ivec2 hi = textureSize(uWet, 0) - 1;
   vec4 c = texelFetch(uWet, p, 0);
   vec4 dr = texelFetch(uDry, p, 0);
+  ivec2 offs[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+                           ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+  if (c == vec4(0.0)) {
+    bool dryAround = true;
+    for (int i = 0; i < 8; i++) {
+      if (texelFetch(uWet, clamp(p + offs[i], ivec2(0), hi), 0).a > uA.z) {
+        dryAround = false;
+        break;
+      }
+    }
+    if (dryAround) {
+      outDry = dr;
+      outWet = vec4(0.0);
+      return;
+    }
+  }
   float permC = texelFetch(uPaper, p, 0).r * 1.5;
   float K = uA.x, mob = uA.y, cap = uA.z;
   float wc = c.a;
@@ -308,8 +324,6 @@ void main() {
   float exC = max(0.0, wc - cap);
   // Saturated fibres conduct far better than damp ones: a compact, ragged wet front.
   float gC = min(0.15 + exC * 2.0, 1.3);
-  ivec2 offs[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
-                           ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
   float dW = 0.0;
   vec3 dP = vec3(0.0);
   for (int i = 0; i < 8; i++) {
@@ -358,6 +372,8 @@ uniform vec4 uHover;      // uv.xy, height 0…1, strength
 uniform vec4 uMisc;       // fleck strength, 0 plain / 1 with shadow / 2 no paper, aspect (w/h), guides on/off
 uniform float uViewH;     // target height in px, to turn gl_FragCoord.y downwards
 uniform vec4 uGold;       // gold on the sheet (0/1), sheet size in cm
+uniform vec4 uFineBounds; // UV bounds that can sample nonzero detail
+uniform vec4 uStrokeBounds;
 out vec4 outColor;
 
 float lineMask(float dist, float halfWidth) {
@@ -436,7 +452,8 @@ void main() {
   // The decoration is printed on the paper, under everything else. It takes a little of the
   // paper's grain, as ink printed on it would.
   if (uDecorOn > 0.5 && !bare) {
-    vec4 d = texture(uDecorT, uv);
+    vec2 duv = vec2(1.0) / max(uRect.zw, vec2(1.0));
+    vec4 d = textureGrad(uDecorT, uv, vec2(duv.x, 0.0), vec2(0.0, duv.y));
     vec3 printed = d.rgb * (1.0 - uTint.a * (0.05 * (pt.g - 0.5)));
     col = col * (1.0 - d.a) + printed;
   }
@@ -445,10 +462,13 @@ void main() {
   if (uCopy2.z > 0.0 && !bare) {
     vec2 p = (uv - uCopy.xy) * vec2(1.0, 1.0 / uMisc.z);
     vec2 q = vec2(p.x * uCopy2.x + p.y * uCopy2.y, p.y * uCopy2.x - p.x * uCopy2.y) / uCopy.zw + 0.5;
-    // Its edge, a pixel soft.
-    vec2 e = min(q, 1.0 - q) / max(fwidth(q), vec2(1e-6));
+    // Its edge, a pixel soft (analytical derivative avoids non-uniform fwidth near sheet edge).
+    vec2 dqx = vec2(uCopy2.x, -uCopy2.y) / max(uCopy.zw * uRect.z, vec2(1e-4));
+    vec2 dqy = vec2(uCopy2.y, uCopy2.x) / max(uCopy.zw * (uRect.w * uMisc.z), vec2(1e-4));
+    vec2 fw = abs(dqx) + abs(dqy);
+    vec2 e = min(q, 1.0 - q) / max(fw, vec2(1e-6));
     float k = clamp(min(e.x, e.y) + 0.5, 0.0, 1.0) * uCopy2.z;
-    vec4 c = texture(uCopyT, q);
+    vec4 c = textureGrad(uCopyT, q, dqx, dqy);
     col = col * (1.0 - c.a * k) + c.rgb * k;
   }
 
@@ -516,24 +536,30 @@ void main() {
   vec3 fine = vec3(0.0);
   // How much of what was there before the stroke in progress shows through its gold, and how
   // much of the pixel gold covers.
-  float under = 0.0, gold = 0.0;
-  for (int j = 0; j < 4; j++) {
-    if (j >= taps) break;
-    for (int i = 0; i < 4; i++) {
-      if (i >= taps) break;
-      vec2 o = (vec2(i, j) + 0.5) / float(taps) - 0.5;
-      vec2 q = uv + o / uRect.zw;
-      vec4 f = texture(uFine, q), s = texture(uStroke, q);
-      float clear = exp(-s.a);
-      fine += f.rgb * clear + s.rgb;
-      under += clear;
-      gold += 1.0 - exp(-max(0.0, -f.a) - s.a);
+  float under = 1.0, gold = 0.0;
+  bool hasFine = all(greaterThanEqual(uv, uFineBounds.xy)) && all(lessThanEqual(uv, uFineBounds.zw));
+  bool hasStroke = all(greaterThanEqual(uv, uStrokeBounds.xy)) && all(lessThanEqual(uv, uStrokeBounds.zw));
+  if (hasFine || hasStroke) {
+    under = 0.0;
+    for (int j = 0; j < 4; j++) {
+      if (j >= taps) break;
+      for (int i = 0; i < 4; i++) {
+        if (i >= taps) break;
+        vec2 o = (vec2(i, j) + 0.5) / float(taps) - 0.5;
+        vec2 q = uv + o / uRect.zw;
+        vec4 f = hasFine ? texture(uFine, q) : vec4(0.0);
+        vec4 s = hasStroke ? texture(uStroke, q) : vec4(0.0);
+        float clear = exp(-s.a);
+        fine += f.rgb * clear + s.rgb;
+        under += clear;
+        gold += 1.0 - exp(-max(0.0, -f.a) - s.a);
+      }
     }
+    float share = 1.0 / float(taps * taps);
+    fine *= share;
+    under *= share;
+    gold *= share;
   }
-  float share = 1.0 / float(taps * taps);
-  fine *= share;
-  under *= share;
-  gold *= share;
   vec3 density = (dry + wet.rgb * 1.12) * under + fine;
   // Ink piles up to an opaque film rather than darkening without limit.
   float peak = max(density.r, max(density.g, density.b));

@@ -162,7 +162,7 @@ export class DeskPainter {
   texture(name: string, material: DeskMaterial, width: number, height: number, scale: number): PaintedDesk {
     const gl = this.gl;
     const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-    const sig = `${material.id}|${material.dark.r},${material.dark.g},${material.light.r}|${w}x${h}|${scale}`;
+    const sig = `${material.id}|${material.kind}|${material.dark.r},${material.dark.g},${material.dark.b}|${material.light.r},${material.light.g},${material.light.b}|${material.plank},${material.rings},${material.sheen},${material.knots}|${width}x${height}|${w}x${h}|${scale}`;
     let p = this.painted.get(name);
     if (p && p.sig === sig) return p;
     if (!p || p.w !== w || p.h !== h) {
@@ -201,6 +201,16 @@ export class DeskPainter {
     drawFullscreen(gl);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return p;
+  }
+
+  dispose() {
+    const gl = this.gl;
+    for (const p of this.painted.values()) {
+      gl.deleteTexture(p.tex);
+      gl.deleteFramebuffer(p.fbo);
+    }
+    this.painted.clear();
+    gl.deleteVertexArray(this.vao);
   }
 }
 

@@ -705,5 +705,5 @@ fragment float4 composite_frag(FSOut in [[stage_in]],
 
     // Soft light falling across the desk.
     col *= 0.97 + 0.05 * (1.0 - uv.y) - 0.02 * uv.x;
-    return float4(col, cover);
+    return float4(col * cover, cover);
 }
