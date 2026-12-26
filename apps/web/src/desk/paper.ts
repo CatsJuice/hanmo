@@ -168,18 +168,16 @@ export class PaperScene implements Drawable {
 
   /** `recording` is how the ink being loaded was written, if it was recorded. */
   layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null, recording?: InkRecording | null) {
-    const raw = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
-    const maxSide = Math.max(1, (this.renderer.gl.getParameter(this.renderer.gl.MAX_TEXTURE_SIZE) as number) || 4096);
-    const longest = Math.max(raw.width, raw.height);
-    const k = longest > maxSide ? maxSide / longest : 1;
-    const size =
-      k < 1
-        ? {
-            width: Math.max(1, Math.round(raw.width * k)),
-            height: Math.max(1, Math.round(raw.height * k)),
-            pxPerCM: raw.pxPerCM * k,
-          }
-        : raw;
+    // No longer than the largest texture this device makes, as the rebuilt ink is (see rebuild.ts).
+    const maxSide = (this.renderer.gl.getParameter(this.renderer.gl.MAX_TEXTURE_SIZE) as number) || 4096;
+    const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS, maxSide);
+    // Ink kept at another size (a device with larger textures wrote it) cannot be laid on this
+    // one: the sheet opens blank, with nothing recorded, rather than half loaded.
+    if (ink && ink.length !== size.width * size.height * 4) {
+      ink = null;
+      fine = null;
+      recording = null;
+    }
     // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
     const screenPxPerCM = (96 / 2.54) * this.dpr;
     this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);

@@ -11,6 +11,7 @@ import { store } from '../store';
 import { BRUSH_LEAN, BrushCursor } from './brushCursor';
 import { brushMetrics } from './brushHead';
 import { rubberMetrics } from './rubber';
+import { EMBED } from '../embed';
 import { host } from '../host';
 import { freeSpan, topEdge } from '../insets';
 import { PaperScene, type SheetExport } from './paper';
@@ -215,7 +216,6 @@ export class DeskScreen {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     addEventListener('pagehide', this.onPageHide);
     addEventListener('beforeunload', this.onBeforeUnload);
-    addEventListener('hanmo:open-share', this.onOpenShare);
   }
 
   /** Reads the ink and lays the sheet out. */
@@ -239,7 +239,6 @@ export class DeskScreen {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     removeEventListener('pagehide', this.onPageHide);
     removeEventListener('beforeunload', this.onBeforeUnload);
-    removeEventListener('hanmo:open-share', this.onOpenShare);
     this.lastUI?.forget('sharepanel');
     this.session.dispose();
     this.cursor.dispose();
@@ -388,18 +387,12 @@ export class DeskScreen {
   };
 
   private onBeforeUnload = (e: BeforeUnloadEvent) => {
+    // Not inside another page (the home page's frame, a container): leaving that page is not
+    // ours to question, and `pagehide` still saves what it can.
+    if (EMBED || window.parent !== window) return;
     if (!this.ephemeral && (this.inkDirty || this.metaDirty || this.saving || this.paper.writing)) {
       e.preventDefault();
     }
-  };
-
-  private onOpenShare = () => {
-    if (this.disposed || this.closing) return;
-    const shareFrom = this.panelFrom.get('share');
-    if (shareFrom) this.anchor = shareFrom.rect;
-    this.lastUI?.forget('sharepanel');
-    this.panel = 'share';
-    this.hooks.invalidate();
   };
 
   // MARK: Saving
