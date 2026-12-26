@@ -902,7 +902,12 @@ struct DeskView: View {
         // The brushes stand about as tall as the bowls, the gauge and the paper beside them:
         // fewer of them on a narrow screen, rather than a dock taller than the rest needs.
         let beside = bowl + 10 + 14 + 10 + left * 0.66 / 2.0.squareRoot() + 20
-        let brushes = BrushDock.count(fitting: beside * Self.brushOverhang, scale: dockScale)
+        // And no taller than keeps the seal, the last thing on the rest and run out to the
+        // dock's edge, above where the dock's corner turns in: on a screen with corners as
+        // round as an iPhone's, a brush fewer rather than the seal's end out past the corner.
+        let turn = dockRadii?.bottomTrailing ?? corner
+        let clear = beside + 2 * 12 - 2 * (turn - 4)
+        let brushes = BrushDock.count(fitting: min(beside * Self.brushOverhang, clear), scale: dockScale)
         return HStack(alignment: .center, spacing: 10) {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
