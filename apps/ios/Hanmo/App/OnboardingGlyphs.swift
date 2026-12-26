@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// The shapes the app's name is written in on the welcome page, and the way a brush would go
-/// to make them: "Hanmo" for most, 翰墨 for someone who reads Chinese. Measured, for "Hanmo",
+/// to make them: "Hanmo" for someone who reads English, 翰墨 for everyone else. Measured, for "Hanmo",
 /// in the height of a small letter: the line the letters stand on is y = 0, their tops
 /// y = -1, and y grows downwards as on the screen; 翰墨 is in the same measure, each character
 /// some two and a half of it high.
@@ -27,6 +27,10 @@ enum HeroGlyphs {
         var width: CGFloat
         var lift: Double
         var points: [(CGFloat, CGFloat)]
+        /// How fast the brush goes in it, against the others.
+        var speed: CGFloat = 1
+        /// Whether it ends in a flick, the brush speeding off the paper, and not in a stop.
+        var flick = false
     }
 
     private static let latinPasses: [Pass] = [
@@ -75,47 +79,47 @@ enum HeroGlyphs {
 
     private static let hanPasses: [Pass] = [
         // 翰, its left: the stroke down to the left from the top.
-        Pass(glyph: 0, width: 0.62, lift: 0, points: [(1.08, -2.61), (1.06, -2.36), (0.91, -2.15), (0.64, -1.98), (0.37, -1.82), (0.16, -1.73)]),
+        Pass(glyph: 0, width: 0.62, lift: 0, points: [(1.08, -2.61), (1.06, -2.36), (0.91, -2.15), (0.64, -1.98), (0.37, -1.82), (0.16, -1.73)], speed: 1.3, flick: true),
         // The short one across the top.
-        Pass(glyph: 0, width: 0.5, lift: 0.1, points: [(1.03, -2.29), (1.30, -2.29), (1.69, -2.28)]),
+        Pass(glyph: 0, width: 0.5, lift: 0.1, points: [(1.03, -2.29), (1.30, -2.29), (1.69, -2.28)], speed: 1.0),
         // Back across the middle.
-        Pass(glyph: 0, width: 0.5, lift: 0.1, points: [(0.16, -1.72), (0.41, -1.65), (0.70, -1.63), (0.80, -1.51), (1.03, -1.48), (1.33, -1.59)]),
+        Pass(glyph: 0, width: 0.5, lift: 0.1, points: [(0.16, -1.72), (0.41, -1.65), (0.70, -1.63), (0.80, -1.51), (1.03, -1.48), (1.33, -1.59)], speed: 0.8),
         // Down to the left.
-        Pass(glyph: 0, width: 0.55, lift: 0.05, points: [(1.08, -1.42), (0.99, -1.19), (0.84, -0.92), (0.64, -0.67), (0.47, -0.48)]),
+        Pass(glyph: 0, width: 0.55, lift: 0.05, points: [(1.08, -1.42), (0.99, -1.19), (0.84, -0.92), (0.64, -0.67), (0.47, -0.48)], speed: 1.4, flick: true),
         // Up, and the upright.
-        Pass(glyph: 0, width: 0.42, lift: 0, points: [(0.47, -0.44), (0.66, -0.55), (0.84, -0.60), (0.99, -0.48), (1.01, -0.25), (1.00, 0.03)]),
+        Pass(glyph: 0, width: 0.42, lift: 0, points: [(0.47, -0.44), (0.66, -0.55), (0.84, -0.60), (0.99, -0.48), (1.01, -0.25), (1.00, 0.03)], speed: 0.72),
         // The flick up to the right.
-        Pass(glyph: 0, width: 0.3, lift: 0.1, points: [(1.16, -0.59), (1.26, -0.84), (1.41, -0.96), (1.56, -0.87), (1.76, -0.94), (1.91, -1.06)]),
+        Pass(glyph: 0, width: 0.3, lift: 0.1, points: [(1.16, -0.59), (1.26, -0.84), (1.41, -0.96), (1.56, -0.87), (1.76, -0.94), (1.91, -1.06)], speed: 1.7, flick: true),
         // Its right: the long stroke down to the left.
-        Pass(glyph: 0, width: 0.42, lift: 0.12, points: [(2.25, -2.47), (2.18, -2.23), (1.99, -2.02), (1.68, -1.78), (1.37, -1.52), (1.20, -1.20)]),
+        Pass(glyph: 0, width: 0.42, lift: 0.12, points: [(2.25, -2.47), (2.18, -2.23), (1.99, -2.02), (1.68, -1.78), (1.37, -1.52), (1.20, -1.20)], speed: 1.35, flick: true),
         // Out to the right and back.
-        Pass(glyph: 0, width: 0.36, lift: 0.1, points: [(2.22, -2.14), (2.49, -2.19), (2.74, -2.07), (2.53, -1.88), (2.18, -1.67), (1.89, -1.48)]),
+        Pass(glyph: 0, width: 0.36, lift: 0.1, points: [(2.22, -2.14), (2.49, -2.19), (2.74, -2.07), (2.53, -1.88), (2.18, -1.67), (1.89, -1.48)], speed: 1.1, flick: true),
         // Across, over the two wings.
-        Pass(glyph: 0, width: 0.3, lift: 0.1, points: [(1.20, -1.18), (1.55, -1.14), (1.76, -1.29), (1.94, -1.37), (2.10, -1.32), (2.19, -1.22)]),
+        Pass(glyph: 0, width: 0.3, lift: 0.1, points: [(1.20, -1.18), (1.55, -1.14), (1.76, -1.29), (1.94, -1.37), (2.10, -1.32), (2.19, -1.22)], speed: 0.9),
         // The left wing.
-        Pass(glyph: 0, width: 0.5, lift: 0.05, points: [(2.08, -1.25), (2.01, -0.94), (1.83, -0.63), (1.72, -0.32), (1.89, -0.11)]),
+        Pass(glyph: 0, width: 0.5, lift: 0.05, points: [(2.08, -1.25), (2.01, -0.94), (1.83, -0.63), (1.72, -0.32), (1.89, -0.11)], speed: 0.78),
         // The right wing: over, down and hooked.
-        Pass(glyph: 0, width: 0.36, lift: 0.08, points: [(2.20, -1.22), (2.39, -1.35), (2.61, -1.40), (2.74, -1.27), (2.71, -0.94), (2.69, -0.48), (2.61, -0.25), (2.49, -0.09), (2.30, -0.09), (2.10, -0.11)]),
+        Pass(glyph: 0, width: 0.36, lift: 0.08, points: [(2.20, -1.22), (2.39, -1.35), (2.61, -1.40), (2.74, -1.27), (2.71, -0.94), (2.69, -0.48), (2.61, -0.25), (2.49, -0.09), (2.30, -0.09), (2.10, -0.11)], speed: 1.0, flick: true),
         // Its two dots.
-        Pass(glyph: 0, width: 0.3, lift: 0.08, points: [(2.17, -0.75), (2.35, -0.67), (2.46, -0.52), (2.40, -0.30), (2.37, -0.24)]),
-        Pass(glyph: 0, width: 0.34, lift: 0.05, points: [(2.15, -0.59), (2.16, -0.32), (2.03, -0.13), (2.26, -0.14)]),
+        Pass(glyph: 0, width: 0.3, lift: 0.08, points: [(2.17, -0.75), (2.35, -0.67), (2.46, -0.52), (2.40, -0.30), (2.37, -0.24)], speed: 1.6, flick: true),
+        Pass(glyph: 0, width: 0.34, lift: 0.05, points: [(2.15, -0.59), (2.16, -0.32), (2.03, -0.13), (2.26, -0.14)], speed: 1.5),
         // 墨: across the top and round the corner.
-        Pass(glyph: 1, width: 0.3, lift: 0.14, points: [(4.01, -2.24), (4.26, -2.28), (4.56, -2.46), (4.83, -2.55), (5.03, -2.49), (4.91, -2.25), (4.68, -2.02), (4.64, -1.82)]),
+        Pass(glyph: 1, width: 0.3, lift: 0.3, points: [(4.01, -2.24), (4.26, -2.28), (4.56, -2.46), (4.83, -2.55), (5.03, -2.49), (4.91, -2.25), (4.68, -2.02), (4.64, -1.82)], speed: 0.85),
         // Down its left.
-        Pass(glyph: 1, width: 0.5, lift: 0.08, points: [(4.41, -2.23), (4.31, -2.02), (4.14, -1.82), (3.90, -1.68)]),
+        Pass(glyph: 1, width: 0.5, lift: 0.08, points: [(4.41, -2.23), (4.31, -2.02), (4.14, -1.82), (3.90, -1.68)], speed: 1.25, flick: true),
         // The three across.
-        Pass(glyph: 1, width: 0.38, lift: 0.06, points: [(3.91, -1.67), (4.18, -1.61), (4.45, -1.67), (4.85, -1.70)]),
-        Pass(glyph: 1, width: 0.38, lift: 0.05, points: [(3.97, -1.46), (4.26, -1.46), (4.56, -1.52), (4.81, -1.46)]),
+        Pass(glyph: 1, width: 0.38, lift: 0.06, points: [(3.91, -1.67), (4.18, -1.61), (4.45, -1.67), (4.85, -1.70)], speed: 1.1),
+        Pass(glyph: 1, width: 0.38, lift: 0.05, points: [(3.97, -1.46), (4.26, -1.46), (4.56, -1.52), (4.81, -1.46)], speed: 1.15),
         // Down the middle.
-        Pass(glyph: 1, width: 0.4, lift: 0.05, points: [(4.51, -1.79), (4.45, -1.48), (4.37, -1.13), (4.33, -1.02)]),
-        Pass(glyph: 1, width: 0.38, lift: 0.05, points: [(4.05, -1.13), (4.30, -1.19), (4.56, -1.25), (4.83, -1.27)]),
+        Pass(glyph: 1, width: 0.4, lift: 0.05, points: [(4.51, -1.79), (4.45, -1.48), (4.37, -1.13), (4.33, -1.02)], speed: 0.8),
+        Pass(glyph: 1, width: 0.38, lift: 0.05, points: [(4.05, -1.13), (4.30, -1.19), (4.56, -1.25), (4.83, -1.27)], speed: 1.15),
         // The long one, from far left up and out to the right.
-        Pass(glyph: 1, width: 0.3, lift: 0.1, points: [(3.43, -0.59), (3.72, -0.59), (4.01, -0.75), (4.26, -0.90), (4.49, -1.04), (4.83, -1.10), (5.22, -1.18), (5.48, -1.10)]),
+        Pass(glyph: 1, width: 0.3, lift: 0.1, points: [(3.43, -0.59), (3.72, -0.59), (4.01, -0.75), (4.26, -0.90), (4.49, -1.04), (4.83, -1.10), (5.22, -1.18), (5.48, -1.10)], speed: 1.3, flick: true),
         // The fire under it.
-        Pass(glyph: 1, width: 0.5, lift: 0.08, points: [(4.72, -0.88), (4.85, -0.74), (4.66, -0.54), (4.41, -0.40), (4.18, -0.27)]),
-        Pass(glyph: 1, width: 0.5, lift: 0.05, points: [(4.39, -0.80), (4.22, -0.63), (4.20, -0.46), (4.33, -0.36)]),
+        Pass(glyph: 1, width: 0.5, lift: 0.08, points: [(4.72, -0.88), (4.85, -0.74), (4.66, -0.54), (4.41, -0.40), (4.18, -0.27)], speed: 1.35, flick: true),
+        Pass(glyph: 1, width: 0.5, lift: 0.05, points: [(4.39, -0.80), (4.22, -0.63), (4.20, -0.46), (4.33, -0.36)], speed: 1.4),
         // And the last, along the foot.
-        Pass(glyph: 1, width: 0.3, lift: 0.08, points: [(4.00, -0.11), (4.30, -0.16), (4.68, -0.25), (4.99, -0.29), (5.29, -0.29)]),
+        Pass(glyph: 1, width: 0.3, lift: 0.08, points: [(4.00, -0.11), (4.30, -0.16), (4.68, -0.25), (4.99, -0.29), (5.29, -0.29)], speed: 0.75, flick: true),
     ]
 
     /// Ink that gathers at the foot of a pass and runs: which pass, how far to one side of
@@ -140,10 +144,21 @@ enum HeroGlyphs {
         var takes: Double
         /// How much of its ink the brush has lost by the end: 1 would leave it dry.
         var dries: CGFloat
+        /// How much of the writing is done before the ink begins to thin.
+        var holds: CGFloat = 0
+        /// How black the ink of an all but empty brush still is. A broad stroke that went pale
+        /// as it dried would be a flat grey shape: it is kept dark, and broken instead.
+        var palest: CGFloat = 0.42
+        /// Whether each pass has a rhythm of its own: set down slowly, and stopped or flicked
+        /// away at its end.
+        var rhythm = false
         var runs: [Run]
         /// A pass the wet brush leaves the paper at the end of with a few hairs trailing. The
         /// last pass of all always does, dry.
         var trails: Int
+        /// The hairs that trail on where the brush leaves the paper: how many off a dry end
+        /// and off a wet one, and how long and how spread, against the usual.
+        var frays: (dry: Int, wet: Int, long: CGFloat) = (11, 5, 1)
         /// Where the middle of the seal's print falls.
         var seal: CGPoint
         /// The most points of the screen one of its measures is ever given: on a large screen
@@ -158,20 +173,21 @@ enum HeroGlyphs {
         Run(pass: 1, aside: 0.04, length: 0.7, width: 0.042, wait: 0.7, takes: 13),
     ], trails: 2, seal: CGPoint(x: 7.75, y: 0.95), most: 84)
 
-    static let han = Word(name: "翰墨", outlines: hanOutlines, passes: hanPasses, takes: 3.4, dries: 0.8, runs: [
+    static let han = Word(name: "翰墨", outlines: hanOutlines, passes: hanPasses, takes: 3.8, dries: 0.84, holds: 0.55, palest: 1, rhythm: true, runs: [
         // From the foot of 翰's upright, from where its stroke to the left stopped, and from
         // under its left wing.
         Run(pass: 4, aside: 0, length: 0.95, width: 0.05, wait: 0, takes: 15),
         Run(pass: 3, aside: 0.03, length: 0.5, width: 0.036, wait: 1.6, takes: 11),
         Run(pass: 9, aside: -0.05, length: 0.7, width: 0.044, wait: 0.7, takes: 13),
-    ], trails: 19, seal: CGPoint(x: 5.05, y: 0.82), most: 124)
+    ], trails: 19, frays: (4, 2, 0.5), seal: CGPoint(x: 5.05, y: 0.82), most: 124)
 
-    /// The one for whoever is looking: 翰墨 where the first of their languages is Chinese.
+    /// The one for whoever is looking: "Hanmo" where the first of their languages is English,
+    /// and 翰墨, the name itself, for everyone else.
     /// `-heroWord han` or `latin` says which, for trying them.
     static let word: Word = {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-heroWord"), i + 1 < args.count { return args[i + 1] == "han" ? han : latin }
         if let set = ProcessInfo.processInfo.environment["HERO_WORD"] { return set == "han" ? han : latin }
-        return (Locale.preferredLanguages.first ?? "").hasPrefix("zh") ? han : latin
+        return (Locale.preferredLanguages.first ?? "").hasPrefix("en") ? latin : han
     }()
 }

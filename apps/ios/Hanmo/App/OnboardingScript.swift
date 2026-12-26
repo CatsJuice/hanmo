@@ -48,6 +48,8 @@ struct HeroScript {
     }
 
     let samples: [Sample]
+    /// How black the ink of an all but empty brush still is.
+    private let palest: CGFloat
     let strays: [Hair]
     let drips: [Drip]
     /// How long the writing takes.
@@ -77,6 +79,8 @@ struct HeroScript {
 
     private init(_ word: HeroGlyphs.Word) {
         let takes = word.takes
+        let palest = word.palest
+        self.palest = palest
         outlines = HeroGlyphs.paths(word.outlines)
         var samples: [Sample] = []
         var run: CGFloat = 0
@@ -100,8 +104,16 @@ struct HeroScript {
                 let along = CGFloat(i) * Self.step
                 let spent = (run + along) / total
                 samples.append(Sample(at: line[i], across: CGVector(dx: ty, dy: -tx), width: passes[n].width, glyph: passes[n].glyph,
-                                      load: 1 - word.dries * pow(spent, 1.25), time: time, starts: i == 0, run: run + along))
-                time += Double(Self.step) / pace * (passes[n].lift > 0 && along < 0.25 ? 1.4 : 1)
+                                      load: 1 - word.dries * pow(max(0, (spent - word.holds) / (1 - word.holds)), 1.25), time: time, starts: i == 0, run: run + along))
+                var slow: CGFloat = passes[n].lift > 0 && along < 0.25 ? 1.4 : 1
+                if word.rhythm {
+                    // Set down slowly, then on its way; at the end either stopped, or flicked off.
+                    func ease(_ x: CGFloat) -> CGFloat { let t = min(1, max(0, x)); return t * t * (3 - 2 * t) }
+                    let left = CGFloat(count - 1 - i) * Self.step
+                    slow = (1 + 1.3 * (1 - ease(along / 0.3))) / passes[n].speed
+                    slow *= passes[n].flick ? 1 - 0.5 * (1 - ease(left / 0.5)) : 1 + 1.0 * (1 - ease(left / 0.22))
+                }
+                time += Double(Self.step) / pace * Double(slow)
             }
             run += CGFloat(count - 1) * Self.step
             feet.append(samples.count - 1)
@@ -119,7 +131,7 @@ struct HeroScript {
             guard pool < feet.count else { return }
             let s = samples[feet[pool]]
             drips.append(Drip(from: CGPoint(x: s.at.x + aside, y: s.at.y - 0.14), length: length, width: width,
-                              alpha: Self.alpha(load: s.load), starts: word.takes * Self.drawnBack + 0.25 + wait, takes: takes))
+                              alpha: Self.alpha(load: s.load, palest: palest), starts: word.takes * Self.drawnBack + 0.25 + wait, takes: takes))
         }
         for run in word.runs { drip(pool: run.pass, aside: run.aside, length: run.length, width: run.width, wait: run.wait, takes: run.takes) }
         self.drips = drips
@@ -132,17 +144,17 @@ struct HeroScript {
             let s = samples[foot]
             let along = CGVector(dx: -s.across.dy, dy: s.across.dx)
             let dry = n == feet.count - 1
-            for k in 0..<(dry ? 11 : 5) {
+            for k in 0..<(dry ? word.frays.dry : word.frays.wet) {
                 let aside = (random(n, k) - 0.5) * Self.stroke * 0.9
                 let back = 0.06 + random(n, k + 40) * 0.18
-                let length = (dry ? 0.22 : 0.1) + random(n, k + 80) * (dry ? 0.5 : 0.22)
-                let turn = (random(n, k + 120) - 0.5) * 0.5
+                let length = ((dry ? 0.22 : 0.1) + random(n, k + 80) * (dry ? 0.5 : 0.22)) * word.frays.long
+                let turn = (random(n, k + 120) - 0.5) * 0.5 * word.frays.long
                 let from = CGPoint(x: s.at.x + s.across.dx * aside - along.dx * back, y: s.at.y + s.across.dy * aside - along.dy * back)
                 let dir = CGVector(dx: along.dx * cos(turn) - along.dy * sin(turn), dy: along.dx * sin(turn) + along.dy * cos(turn))
                 let to = CGPoint(x: from.x + dir.dx * (length + back), y: from.y + dir.dy * (length + back))
                 let sag = (random(n, k + 160) - 0.5) * 0.12
                 hairs.append(Hair(from: from, bend: CGPoint(x: (from.x + to.x) / 2 - dir.dy * sag, y: (from.y + to.y) / 2 + dir.dx * sag), to: to,
-                                  width: 0.007 + random(n, k + 200) * 0.008, alpha: Self.alpha(load: s.load) * (0.75 + 0.25 * random(n, k + 240)), starts: s.time))
+                                  width: 0.007 + random(n, k + 200) * 0.008, alpha: Self.alpha(load: s.load, palest: palest) * (0.75 + 0.25 * random(n, k + 240)), starts: s.time))
             }
         }
         // And hairs shed along the way, lying where they fell beside the strokes.
@@ -317,9 +329,9 @@ struct HeroScript {
     var settles: Double { drips.map { $0.starts + $0.takes }.max().map { max($0, duration) } ?? duration }
 
     /// How black the ink a brush this full leaves is.
-    private static func alpha(load: CGFloat) -> CGFloat {
+    private static func alpha(load: CGFloat, palest: CGFloat) -> CGFloat {
         let t = min(1, max(0, (load - 0.12) / 0.6))
-        return 0.42 + 0.58 * t * t * (3 - 2 * t)
+        return palest + (1 - palest) * t * t * (3 - 2 * t)
     }
 
     private static func hash(_ a: Int, _ b: Int) -> CGFloat {
@@ -359,7 +371,7 @@ struct HeroScript {
         // Only what the brush has done since the last time is worked out; the rest is kept.
         for i in max(1, kept.reached)..<reached where !samples[i].starts {
             let a = samples[i - 1], b = samples[i]
-            let shade = min(Self.shades - 1, Int(Self.alpha(load: b.load) * CGFloat(Self.shades)))
+            let shade = min(Self.shades - 1, Int(Self.alpha(load: b.load, palest: palest) * CGFloat(Self.shades)))
             let path = paths[b.glyph][shade]
             for j in 0..<hairs where marks(i, hair: j) {
                 // A little wider than its share, so that wet hairs close up.
@@ -380,7 +392,7 @@ struct HeroScript {
                 let n = samples[i + 1].across
                 guard s.across.dx * n.dx + s.across.dy * n.dy < 0.985 else { continue }
             }
-            let shade = min(Self.shades - 1, Int(Self.alpha(load: s.load) * CGFloat(Self.shades)))
+            let shade = min(Self.shades - 1, Int(Self.alpha(load: s.load, palest: palest) * CGFloat(Self.shades)))
             paths[s.glyph][shade].addEllipse(in: CGRect(x: s.at.x - s.width / 2, y: s.at.y - s.width / 2, width: s.width, height: s.width))
         }
         kept.reached = reached
