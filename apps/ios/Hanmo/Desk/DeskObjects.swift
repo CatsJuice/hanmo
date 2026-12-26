@@ -124,6 +124,24 @@ struct BrushHead: View {
     }
 }
 
+/// Feeds the brush in use from `LoadMeter`, so dipping or writing does not re-evaluate `BrushDock`.
+/// The brushes at rest are the same view, dry: were they another, a brush taken up or put back
+/// would fade into itself on its way instead of just sliding.
+private struct LiveBrushHead: View {
+    let kind: BrushKind
+    let inUse: Bool
+    @ObservedObject var meter: LoadMeter
+    let scale: CGFloat
+
+    var body: some View {
+        let rgb = meter.inkRGB
+        BrushHead(kind: kind,
+                  ink: Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z)),
+                  load: inUse ? meter.value : 0,
+                  scale: scale)
+    }
+}
+
 /// 印章: a jade seal lying after the brushes, its face to the left and red with paste. Along it:
 /// the maker's lines and a spray of plum cut into its side, a band of scrolls round its shoulder,
 /// and the bridge its cord runs through. The picture is rendered ahead of time.
@@ -167,7 +185,7 @@ struct RubberBlock: View {
 struct BrushDock: View {
     @CurrentDesk private var desk
     @ObservedObject var session: DeskSession
-    @ObservedObject var meter: LoadMeter
+    let meter: LoadMeter
     var scale: CGFloat = 1.4
     /// How many of the brushes lie on the rest, where there is not the room for them all: the one
     /// in use is always among them, and the others are a touch away, in its panel.
@@ -261,7 +279,6 @@ struct BrushDock: View {
                 // With the rubber in the hand, every brush is back on the rest.
                 let selected = kind.id == session.brush.id && !session.erasing && !sealing
                 let m = BrushHead.metrics(kind, scale: scale)
-                let rgb = session.brushState.inkRGB
                 Button {
                     onPick(kind)
                 } label: {
@@ -282,9 +299,7 @@ struct BrushDock: View {
                                         .transition(.opacity)
                                 }
                             }
-                        BrushHead(kind: kind,
-                                  ink: Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z)),
-                                  load: selected ? meter.value : 0, scale: scale)
+                        LiveBrushHead(kind: kind, inUse: selected, meter: meter, scale: scale)
                             .frame(width: m.length + m.ferrule + 26 * scale + slide, height: m.diameter + 8)
                             .shadow(color: .black.opacity(selected ? 0.5 : 0.6), radius: selected ? 7 : 2.5, x: selected ? 5 : 2, y: selected ? 10 : 3)
                     }
@@ -292,6 +307,8 @@ struct BrushDock: View {
                     .padding(.leading, 10)
                     .fixedSize()
                     .contentShape(Rectangle())
+                    // The ink fading off a brush put back goes along with it, not left hanging where it was.
+                    .geometryGroup()
                     .offset(x: selected ? held(kind.id) : slide)
                 }
                 .buttonStyle(.plain)
