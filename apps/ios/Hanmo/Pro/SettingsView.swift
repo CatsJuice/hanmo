@@ -84,6 +84,13 @@ struct SettingsView: View {
                     (Text("版本") + Text(verbatim: " \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
+                    // The seal script is another's work, used under a licence that asks for this.
+                    Link(destination: SealScript.creditURL) {
+                        Text("篆书字体：崇羲篆體 © 中央研究院，CC BY-ND 3.0 TW")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)

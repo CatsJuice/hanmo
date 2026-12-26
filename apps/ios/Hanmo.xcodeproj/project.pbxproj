@@ -13,6 +13,7 @@
 		189970F98EC58FAE94E1F844 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F5E4199C4DB7A7F666040517 /* PrivacyInfo.xcprivacy */; };
 		1BF2F4105FFE1F13D14A742A /* Compat.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF42493A12CEF16F9E647804 /* Compat.swift */; };
 		1C1CA481D0C3EA1B85B14E5A /* Inkstone.metal in Sources */ = {isa = PBXBuildFile; fileRef = 9691B170D4136DF3423ACA32 /* Inkstone.metal */; };
+		1D137DA50DCA55A43368CAB5 /* NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 605F2AF5098F5212F2F5C336 /* NOTICE.txt */; settings = {ASSET_TAGS = ("seal-font-chongxi", ); }; };
 		20704C7B7F9765D492F56F81 /* SampleWorks in Resources */ = {isa = PBXBuildFile; fileRef = EAD01487B1196E4506BEDCA4 /* SampleWorks */; };
 		25FC5CFA12350958DFBB9D44 /* SharePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E666C46B69E38D26576DE28 /* SharePanel.swift */; };
 		2731A6FC961F57ED4A0A6EAE /* ArtworkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8B6F673EB798FA92305A49 /* ArtworkStore.swift */; };
@@ -86,6 +87,7 @@
 		4BB045AE0E8E3C311F852523 /* DeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskView.swift; sourceTree = "<group>"; };
 		54E836CED8DE2CE37E7DE151 /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
 		5EF24A9F04D877C2A2E1EE8D /* Seals */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Seals; path = Hanmo/Seals; sourceTree = SOURCE_ROOT; };
+		605F2AF5098F5212F2F5C336 /* NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE.txt; sourceTree = "<group>"; };
 		60CC0AAA6C8A1EB26AF03168 /* Paper.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Paper.metal; sourceTree = "<group>"; };
 		6ACAF5538935A65C3F3ABC92 /* SealArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SealArt.swift; sourceTree = "<group>"; };
 		6B2FD12936AADA3643C20511 /* SurfacePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfacePicture.swift; sourceTree = "<group>"; };
@@ -245,6 +247,7 @@
 			isa = PBXGroup;
 			children = (
 				1AAB55941B7D39D0C8797F0D /* chongxi_seal.otf */,
+				605F2AF5098F5212F2F5C336 /* NOTICE.txt */,
 			);
 			path = SealFonts;
 			sourceTree = "<group>";
@@ -374,6 +377,7 @@
 				54CE55E01512B90077202C27 /* Decor in Resources */,
 				B2320E38FCADEC0AB60F9528 /* InfoPlist.xcstrings in Resources */,
 				820F7D3166D2A833267F25A8 /* Localizable.xcstrings in Resources */,
+				1D137DA50DCA55A43368CAB5 /* NOTICE.txt in Resources */,
 				189970F98EC58FAE94E1F844 /* PrivacyInfo.xcprivacy in Resources */,
 				20704C7B7F9765D492F56F81 /* SampleWorks in Resources */,
 				E35098C3E0843BECAD9B946F /* Seals in Resources */,

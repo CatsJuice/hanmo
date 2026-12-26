@@ -20,16 +20,24 @@ struct SealMakerView: View {
     @State private var fetched: [SealScript: Double] = [:]
     @State private var fetchFailed: String?
     @State private var fetchRound = 0
-    @State private var cut: SealCarver.Cut?
-    @State private var picture: UIImage?
+    /// Turn short forms to full ones, where the script has only the full.
+    @State private var turning = true
+    /// The face last cut, with what it was cut from.
+    @State private var carved: Carved?
     @State private var paywall = false
     @State private var failed = false
     @FocusState private var typing: Bool
 
     private var font: SealFontBox? { fonts[script] }
-    private var letters: [Character] { SealCarver.letters(typed, in: script) }
+    private var letters: [Character] { SealCarver.letters(typed, in: script, turning: turning) }
     private var missing: [Character] { font.map { SealCarver.missing(letters, in: $0.font) } ?? [] }
-    private var ready: Bool { cut != nil && !letters.isEmpty && missing.isEmpty }
+    private var order: Order {
+        Order(letters: String(letters), white: white, tall: tall, script: script, hasFont: font != nil)
+    }
+    /// Only a face cut from what the sheet shows now may be kept: while it is being cut again
+    /// the one on show is of what was there before.
+    private var ready: Bool { carved?.order == order && !letters.isEmpty && missing.isEmpty }
+    private var picture: UIImage? { carved?.picture }
 
     /// What the face is cut from: when any of it changes the face is cut again.
     private struct Order: Equatable {
@@ -38,6 +46,12 @@ struct SealMakerView: View {
         var tall: Bool
         var script: SealScript
         var hasFont: Bool
+    }
+
+    private struct Carved {
+        let order: Order
+        let cut: SealCarver.Cut
+        let picture: UIImage?
     }
 
     var body: some View {
@@ -61,6 +75,11 @@ struct SealMakerView: View {
                         ForEach(SealScript.allCases) { Text($0.name).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    if script.fullFormsOnly {
+                        Toggle("简体转成繁体", isOn: $turning)
+                            .font(.system(size: 15))
+                            .padding(.horizontal, 4)
+                    }
                     Picker("印文", selection: $white) {
                         Text("朱文").tag(false)
                         Text("白文").tag(true)
@@ -93,7 +112,7 @@ struct SealMakerView: View {
             .alert("这方印没有刻成，再试一次。", isPresented: $failed) {}
         }
         .task(id: [script.rawValue, String(fetchRound)]) { await fetch() }
-        .task(id: Order(letters: String(letters), white: white, tall: tall, script: script, hasFont: font != nil)) { await carve() }
+        .task(id: order) { await carve() }
         .onChange(of: script) { _, _ in fetchFailed = nil }
         .onChange(of: typed) { _, now in
             // No more than a face takes; what is being composed is left alone until it is set.
@@ -116,6 +135,8 @@ struct SealMakerView: View {
                     .mask { Image(uiImage: picture).resizable().interpolation(.high).luminanceToAlpha() }
                     .padding(26)
                     .transition(.opacity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: String(letters)))
             } else {
                 Text("印文会刻在这里")
                     .font(.system(size: 14))
@@ -126,8 +147,6 @@ struct SealMakerView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.1))
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: String(letters)))
     }
 
     /// The script is on its way, or did not come.
@@ -171,7 +190,7 @@ struct SealMakerView: View {
                 Text("一方印最多刻 \(SealCarver.most) 个字，多出来的不刻")
                     .foregroundStyle(.secondary)
             } else if !letters.isEmpty, String(letters) != SealCarver.plain(typed) {
-                Text("篆书只有繁体，刻的是「\(String(letters))」；不对的话直接打繁体字")
+                Text("篆书只有繁体，刻的是「\(String(letters))」；要照原字刻，关掉下面的开关")
                     .foregroundStyle(.secondary)
             } else {
                 Text("从右往左、从上往下读。朱文印出红字，白文印出红底白字")
@@ -190,20 +209,20 @@ struct SealMakerView: View {
             let got = try await script.source.font { share in
                 Task { @MainActor in fetched[script] = share }
             }
-            fonts[script] = SealFontBox(font: got)
+            fonts[script] = got
         } catch {
-            // Only if it is still the one being looked at.
-            if script == self.script { fetchFailed = error.localizedDescription }
+            // Only if it is still the one being asked for: not one left behind for another,
+            // nor one a second try has taken over from.
+            if !Task.isCancelled, script == self.script { fetchFailed = error.localizedDescription }
         }
     }
 
     private func carve() async {
         guard let font, !letters.isEmpty, missing.isEmpty else {
-            cut = nil
-            picture = nil
+            carved = nil
             return
         }
-        let letters = letters, white = white, tall = tall, stretch = script.stretch
+        let order = order, letters = letters, white = white, tall = tall, stretch = script.stretch
         // The hand is still typing: wait for it to stop.
         try? await Task.sleep(nanoseconds: 120_000_000)
         guard !Task.isCancelled else { return }
@@ -211,8 +230,8 @@ struct SealMakerView: View {
             SealCarver.carve(letters, white: white, tall: tall, font: font.font, stretch: stretch)
         }.value
         guard !Task.isCancelled else { return }
-        cut = made
-        withAnimation(.easeOut(duration: 0.15)) { picture = made?.image }
+        let now = made.map { Carved(order: order, cut: $0, picture: $0.image) }
+        withAnimation(.easeOut(duration: 0.15)) { carved = now }
     }
 
     private func finish() {
@@ -221,16 +240,13 @@ struct SealMakerView: View {
             paywall = true
             return
         }
-        guard let cut, let seal = SealShelf.shared.add(text: String(letters), white: white, cut: cut) else {
+        // The letters, the kind and the face all from the one cutting, and that of what shows now.
+        guard let carved, carved.order == order,
+              let seal = SealShelf.shared.add(text: carved.order.letters, white: carved.order.white, cut: carved.cut) else {
             failed = true
             return
         }
         onDone(seal)
         dismiss()
     }
-}
-
-/// A font to hand from one task to another: it is never changed once it is made.
-struct SealFontBox: @unchecked Sendable {
-    let font: CTFont
 }

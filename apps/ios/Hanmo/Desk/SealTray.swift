@@ -215,7 +215,11 @@ struct SealPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("印章").font(.system(size: 15, weight: .semibold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 10)], spacing: 10) {
+            // The shelf grows with every seal made: past four rows it scrolls, so the last row
+            // and the way to make another are always within reach.
+            let rows = (Seal.builtIn.count + shelf.made.count + 1 + 3) / 4
+            ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(58), spacing: 10), count: 4), spacing: 10) {
                 ForEach(Seal.builtIn + shelf.made) { seal in
                     Button {
                         hand.seal = seal
@@ -245,6 +249,9 @@ struct SealPanel: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("制印")
             }
+            }
+            .frame(height: CGFloat(min(rows, 4)) * 58 + CGFloat(min(rows, 4) - 1) * 10 + (rows > 4 ? 24 : 0))
+            .scrollBounceBehavior(.basedOnSize)
         }
         .padding(18)
         .frame(width: 300)

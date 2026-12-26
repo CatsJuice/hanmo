@@ -31,56 +31,72 @@ final class SealShelf: ObservableObject {
         made = kept.filter { FileManager.default.fileExists(atPath: Self.folder.appendingPathComponent("\($0.id).png").path) }
     }
 
-    /// Keeps a face that has just been cut, and gives back the seal it makes.
+    /// Keeps a face that has just been cut, and gives back the seal it makes: nil if it could
+    /// not be kept, and then nothing of it is left behind.
     func add(text: String, white: Bool, cut: SealCarver.Cut) -> Seal? {
         guard let png = SealPrint(width: cut.width, height: cut.height, cover: cut.mask).png else { return nil }
         let seal = Seal(id: "made-" + UUID().uuidString.lowercased(), text: text, white: white, made: true)
+        let face = Self.folder.appendingPathComponent("\(seal.id).png")
         do {
             try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-            try png.write(to: Self.folder.appendingPathComponent("\(seal.id).png"), options: .atomic)
+            try png.write(to: face, options: .atomic)
+            // The list first: a seal is on the shelf only once the list that names it is written.
+            try write(made + [seal])
         } catch {
+            try? FileManager.default.removeItem(at: face)
             return nil
         }
         made.append(seal)
-        save()
         return seal
     }
 
     func remove(_ seal: Seal) {
         guard seal.made else { return }
-        made.removeAll { $0.id == seal.id }
+        let left = made.filter { $0.id != seal.id }
+        // If the list cannot be written the seal stays, face and all.
+        guard (try? write(left)) != nil else { return }
+        made = left
         try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(seal.id).png"))
         SealFaces.forget(seal)
-        save()
     }
 
-    private func save() {
-        guard let data = try? JSONEncoder().encode(made) else { return }
-        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        try? data.write(to: Self.list, options: .atomic)
+    private func write(_ seals: [Seal]) throws {
+        try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(seals).write(to: Self.list, options: .atomic)
     }
 }
 
 // MARK: - The script
 
-/// Where the seal script comes from. The app does not carry it: it is fetched the first time
-/// a seal is to be cut. What fetches it stands behind this, so it can be changed for another
-/// way of fetching, or another font.
-protocol SealFontSource {
+/// A font to hand from one task to another: it is never changed once it is made.
+struct SealFontBox: @unchecked Sendable {
+    let font: CTFont
+}
+
+struct SealFontMissing: LocalizedError {
+    var errorDescription: String? { String(localized: "没有取到这种字体。") }
+}
+
+/// Where a font for cutting seals comes from. The app does not carry them: each is fetched
+/// the first time a seal is to be cut in it. What fetches it stands behind this, so it can be
+/// changed for another way of fetching, or another font.
+protocol SealFontSource: Sendable {
     /// The font, at any size; fetching it first if it is not yet here. `progress` is told how
-    /// far the fetching has got, 0…1.
-    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> CTFont
+    /// far the fetching has got, 0…1. Asked again while it is being fetched, it waits for the
+    /// same fetching.
+    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> SealFontBox
 }
 
 /// A font that is one of the app's on-demand resources, which the store keeps and hands over
 /// when asked.
-final class OnDemandSealFont: SealFontSource {
+actor OnDemandSealFont: SealFontSource {
     let tag: String
     let file: String
     let kind: String
     /// Held for as long as the font is in use: the system may take the file back once it is let go.
     private var request: NSBundleResourceRequest?
-    private var kept: CTFont?
+    /// The fetching, under way or done.
+    private var fetching: Task<SealFontBox, Error>?
 
     init(tag: String, file: String, kind: String) {
         self.tag = tag
@@ -88,8 +104,20 @@ final class OnDemandSealFont: SealFontSource {
         self.kind = kind
     }
 
-    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> CTFont {
-        if let kept { return kept }
+    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> SealFontBox {
+        if let fetching { return try await fetching.value }
+        let task = Task { try await load(progress: progress) }
+        fetching = task
+        do {
+            return try await task.value
+        } catch {
+            // It may be asked for again.
+            if fetching == task { fetching = nil }
+            throw error
+        }
+    }
+
+    private func load(progress: @escaping @Sendable (Double) -> Void) async throws -> SealFontBox {
         let request = NSBundleResourceRequest(tags: [tag])
         request.loadingPriority = NSBundleResourceRequestLoadingPriorityUrgent
         let watch = request.progress.observe(\.fractionCompleted) { p, _ in progress(p.fractionCompleted) }
@@ -101,66 +129,77 @@ final class OnDemandSealFont: SealFontSource {
             request.endAccessingResources()
             throw SealFontMissing()
         }
-        let font = CTFontCreateWithFontDescriptor(first, 400, nil)
         self.request = request
-        kept = font
-        return font
+        return SealFontBox(font: CTFontCreateWithFontDescriptor(first, 400, nil))
     }
-}
-
-struct SealFontMissing: LocalizedError {
-    var errorDescription: String? { String(localized: "没有取到这种字体。") }
 }
 
 /// One of the system's own fonts. Some of them are not on the device until they are asked
 /// for, and then the system fetches them from Apple.
-final class SystemSealFont: SealFontSource {
+actor SystemSealFont: SealFontSource {
     /// Its PostScript name.
     let name: String
-    private var kept: CTFont?
+    private var fetching: Task<SealFontBox, Error>?
 
     init(name: String) { self.name = name }
 
+    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> SealFontBox {
+        if let fetching { return try await fetching.value }
+        let name = name
+        let task = Task<SealFontBox, Error> {
+            if Self.present(name) == nil { try await Self.fetch(name, progress: progress) }
+            guard let font = Self.present(name) else { throw SealFontMissing() }
+            return SealFontBox(font: font)
+        }
+        fetching = task
+        do {
+            return try await task.value
+        } catch {
+            if fetching == task { fetching = nil }
+            throw error
+        }
+    }
+
     /// The font, if it is on the device: asked for by a name it does not have, the system
     /// hands over another.
-    private func present() -> CTFont? {
+    private static func present(_ name: String) -> CTFont? {
         let font = CTFontCreateWithName(name as CFString, 400, nil)
         return (CTFontCopyPostScriptName(font) as String) == name ? font : nil
     }
 
-    func font(progress: @escaping @Sendable (Double) -> Void) async throws -> CTFont {
-        if let kept { return kept }
-        if present() == nil { try await fetch(progress: progress) }
-        guard let font = present() else { throw SealFontMissing() }
-        kept = font
-        return font
+    /// Answers once, whichever of the ways the fetching can end comes first.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resume: CheckedContinuation<Void, Error>?
+        init(_ resume: CheckedContinuation<Void, Error>) { self.resume = resume }
+        func end(_ result: Result<Void, Error>) {
+            lock.lock()
+            let resume = resume
+            self.resume = nil
+            lock.unlock()
+            resume?.resume(with: result)
+        }
     }
 
-    private final class Once: @unchecked Sendable { var done = false }
-
-    private func fetch(progress: @escaping @Sendable (Double) -> Void) async throws {
+    private static func fetch(_ name: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         let wanted = CTFontDescriptorCreateWithAttributes([kCTFontNameAttribute: name] as CFDictionary)
-        let once = Once()
         try await withCheckedThrowingContinuation { (resume: CheckedContinuation<Void, Error>) in
-            CTFontDescriptorMatchFontDescriptorsWithProgressHandler([wanted] as CFArray, nil) { state, info in
+            let once = Once(resume)
+            let began = CTFontDescriptorMatchFontDescriptorsWithProgressHandler([wanted] as CFArray, nil) { state, info in
                 switch state {
                 case .downloading:
                     if let share = (info as NSDictionary)[kCTFontDescriptorMatchingPercentage] as? Double { progress(share / 100) }
                 case .didFailWithError:
-                    if !once.done {
-                        once.done = true
-                        resume.resume(throwing: SealFontMissing())
-                    }
+                    once.end(.failure(SealFontMissing()))
                 case .didFinish:
-                    if !once.done {
-                        once.done = true
-                        resume.resume()
-                    }
+                    once.end(.success(()))
                 default:
                     break
                 }
                 return true
             }
+            // It could not so much as begin: nothing will be heard from it.
+            if !began { once.end(.failure(SealFontMissing())) }
         }
     }
 }
@@ -173,14 +212,17 @@ enum SealScript: String, CaseIterable, Identifiable {
     case clerical, regular, song, running
     var id: String { rawValue }
 
-    private static let sources: [SealScript: SealFontSource] = [
+    private static let sources: [SealScript: any SealFontSource] = [
         .small: OnDemandSealFont(tag: "seal-font-chongxi", file: "chongxi_seal", kind: "otf"),
         .clerical: SystemSealFont(name: "STLibianSC-Regular"),
         .regular: SystemSealFont(name: "STKaitiSC-Bold"),
         .song: SystemSealFont(name: "STSongti-SC-Bold"),
         .running: SystemSealFont(name: "STXingkaiSC-Bold"),
     ]
-    var source: SealFontSource { Self.sources[self]! }
+    var source: any SealFontSource { Self.sources[self]! }
+
+    /// Where 崇羲篆體 says whose it is and on what terms it may be used.
+    static let creditURL = URL(string: "https://xiaoxue.iis.sinica.edu.tw/chongxi/copyright.htm")!
 
     var name: LocalizedStringKey {
         switch self {
@@ -229,11 +271,13 @@ enum SealCarver {
         typed.filter { !$0.isWhitespace && !$0.isNewline }
     }
 
-    /// The letters as a seal has them: the script has only the full forms, so the short forms
-    /// are turned to them.
-    static func letters(_ typed: String, in script: SealScript) -> [Character] {
-        let plain = plain(typed)
-        guard script.fullFormsOnly else { return Array(plain.prefix(most)) }
+    /// The letters as a seal has them. A script that has only the full forms has the short
+    /// forms turned to them, unless told to leave them: turning them also changes letters that
+    /// were meant as typed (范 the surname is not 範).
+    static func letters(_ typed: String, in script: SealScript, turning: Bool = true) -> [Character] {
+        // One letter, one character: an accent typed apart is joined to its letter.
+        let plain = plain(typed).precomposedStringWithCanonicalMapping
+        guard script.fullFormsOnly, turning else { return Array(plain.prefix(most)) }
         let full = plain.applyingTransform(StringTransform(rawValue: "Hans-Hant"), reverse: false) ?? plain
         return Array(full.prefix(most))
     }
@@ -244,6 +288,8 @@ enum SealCarver {
     }
 
     private static func glyph(_ letter: Character, in font: CTFont) -> CGGlyph? {
+        // A letter made of several marks would take several forms, and only one is cut.
+        guard letter.unicodeScalars.count == 1 else { return nil }
         let units = Array(String(letter).utf16)
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count), glyphs[0] != 0 else { return nil }
