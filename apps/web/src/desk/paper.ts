@@ -85,6 +85,7 @@ export class PaperScene implements Drawable {
   private player: InkPlayer | null = null;
   private playbackPaused = false;
   playbackSpeed = 1;
+  private playSimClock = 0;
   zoom = 1;
   private pan = { x: 0, y: 0 };
   /** The part of the desk the sheet lies in, CSS px. */
@@ -167,7 +168,18 @@ export class PaperScene implements Drawable {
 
   /** `recording` is how the ink being loaded was written, if it was recorded. */
   layOut(widthCM: number, heightCM: number, ink?: Uint16Array | null, fine?: ArrayBuffer | null, recording?: InkRecording | null) {
-    const size = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
+    const raw = simulationSize(widthCM, heightCM, WEB_SIM_PIXELS);
+    const maxSide = Math.max(1, (this.renderer.gl.getParameter(this.renderer.gl.MAX_TEXTURE_SIZE) as number) || 4096);
+    const longest = Math.max(raw.width, raw.height);
+    const k = longest > maxSide ? maxSide / longest : 1;
+    const size =
+      k < 1
+        ? {
+            width: Math.max(1, Math.round(raw.width * k)),
+            height: Math.max(1, Math.round(raw.height * k)),
+            pxPerCM: raw.pxPerCM * k,
+          }
+        : raw;
     // At life size a centimetre is this many device pixels (CSS has 96 px to the inch).
     const screenPxPerCM = (96 / 2.54) * this.dpr;
     this.renderer.resize(size.width, size.height, screenPxPerCM / size.pxPerCM);
@@ -560,6 +572,7 @@ export class PaperScene implements Drawable {
     r.clear();
     this.player = new InkPlayer(recording, r.width / Math.max(1, recording.width));
     this.playbackPaused = false;
+    this.playSimClock = 0;
     this.changed();
   }
 
@@ -569,8 +582,15 @@ export class PaperScene implements Drawable {
   }
 
   setPaused(paused: boolean) {
+    if (this.playbackPaused === paused) return;
     this.playbackPaused = paused;
-    this.changed();
+    if (!paused) {
+      this.lastFrame = 0;
+      this.lastSim = 0;
+      this.wake(false);
+    } else {
+      this.events.onHistory?.();
+    }
   }
 
   /** Seconds played, and in all. */
@@ -935,7 +955,18 @@ export class PaperScene implements Drawable {
   /** True while ink is moving or wet, or input just arrived. */
   get active() {
     const t = now();
-    return !this.disposed && (!!this.snowing?.isLive || this.engine.isActive || this.renderer.isWet || !!this.demo || this.isPlaying || t - this.lastActivity <= 0.4 || t - this.lastInput < 0.3 || this.needsFull);
+    const frozenPlayback = !!this.player && this.playbackPaused;
+    const liveInk = !frozenPlayback && (this.engine.isActive || this.renderer.isWet);
+    return (
+      !this.disposed &&
+      (!!this.snowing?.isLive ||
+        liveInk ||
+        !!this.demo ||
+        this.isPlaying ||
+        t - this.lastActivity <= 0.4 ||
+        t - this.lastInput < 0.3 ||
+        this.needsFull)
+    );
   }
 
   /**
@@ -957,28 +988,65 @@ export class PaperScene implements Drawable {
         this.events.onHistory?.();
       }
     }
+
     const player = this.player;
-    if (player) {
-      if (!this.playbackPaused && player.clock < player.duration) {
-        // The player ticks the engine itself, on its own clock.
-        const res = player.advance(dt * this.playbackSpeed, this.engine, r, t);
-        this.rubbedBoxes.push(...res.rubbed);
-        if (res.cleared) this.needsFull = true;
-        this.lastActivity = t;
-        this.lastInput = t;
+    const frozenPlayback = !!player && this.playbackPaused;
+    let stampBounds: Box | null = null;
+    const mergeStampBounds = (min: [number, number], max: [number, number]) => {
+      const b: Box = { x0: min[0] - 24, y0: min[1] - 24, x1: max[0] + 24, y1: max[1] + 24 };
+      if (!stampBounds) stampBounds = b;
+      else {
+        stampBounds.x0 = Math.min(stampBounds.x0, b.x0);
+        stampBounds.y0 = Math.min(stampBounds.y0, b.y0);
+        stampBounds.x1 = Math.max(stampBounds.x1, b.x1);
+        stampBounds.y1 = Math.max(stampBounds.y1, b.y1);
       }
-    } else if (this.engine.isActive) this.engine.tick(dt, t);
-    const pending = this.engine.takeStamps();
-    r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
-    // Ink only drying wants no more than 30 steps of the simulation a second.
-    const busy = this.engine.isActive || !!this.demo || this.isPlaying || pending.contact.count > 0 || t - this.lastInput < 0.3;
-    if (player && this.playbackPaused) {
-      this.lastSim = t;
-    } else if (busy || t - this.lastSim >= 1 / 31) {
-      const rawDt = this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt;
-      const simDt = player ? Math.min(0.25, rawDt * this.playbackSpeed) : rawDt;
-      r.simulate(simDt, t);
-      this.lastSim = t;
+    };
+    const retiredBoxes: Box[] = [];
+
+    if (player) {
+      if (frozenPlayback) {
+        this.lastSim = t;
+      } else {
+        const playerRunning = player.clock < player.duration;
+        const totalSim = dt * this.playbackSpeed;
+        if (totalSim > 0 && (playerRunning || r.isWet)) {
+          // Slice playback time strictly below `PaperRenderer` cap (8/240s) so `8×` replay
+          // preserves 100% of capillary diffusion time and interleaves stamps with simulation.
+          const maxSlice = 7 / 240;
+          const slices = Math.max(1, Math.ceil(totalSim / maxSlice));
+          const sliceDt = totalSim / slices;
+          for (let s = 0; s < slices; s++) {
+            this.playSimClock += sliceDt;
+            if (player.clock < player.duration) {
+              const res = player.advance(sliceDt, this.engine, r, this.playSimClock);
+              this.rubbedBoxes.push(...res.rubbed);
+              if (res.cleared) this.needsFull = true;
+              this.lastActivity = t;
+              this.lastInput = t;
+            }
+            const pending = this.engine.takeStamps();
+            if (pending.contact.count > 0 || pending.seep.count > 0) mergeStampBounds(pending.min, pending.max);
+            r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, this.playSimClock);
+            r.simulate(sliceDt, this.playSimClock);
+            retiredBoxes.push(...r.retiredRects);
+          }
+        }
+        this.lastSim = t;
+      }
+    } else {
+      if (this.engine.isActive) this.engine.tick(dt, t);
+      const pending = this.engine.takeStamps();
+      if (pending.contact.count > 0 || pending.seep.count > 0) mergeStampBounds(pending.min, pending.max);
+      r.applyStamps(pending.contact, pending.seep, pending.min, pending.max, t);
+      // Ink only drying wants no more than 30 steps of the simulation a second.
+      const busy = this.engine.isActive || !!this.demo || pending.contact.count > 0 || t - this.lastInput < 0.3;
+      if (busy || t - this.lastSim >= 1 / 31) {
+        const rawDt = this.lastSim > 0 ? Math.min(0.1, t - this.lastSim) : dt;
+        r.simulate(rawDt, t);
+        retiredBoxes.push(...r.retiredRects);
+        this.lastSim = t;
+      }
     }
 
     let full = this.needsFull;
@@ -988,11 +1056,9 @@ export class PaperScene implements Drawable {
     if (snow) {
       // Where the ink changed, the snow looks again at what it lies on. Wet ink creeps, so its
       // tiles are looked at now and then too.
-      if (pending.contact.count > 0 || pending.seep.count > 0) {
-        snow.inkChanged({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
-      }
+      if (stampBounds) snow.inkChanged(stampBounds);
       for (const b of this.rubbedBoxes) snow.inkChanged(b);
-      for (const b of r.retiredRects) snow.inkChanged(b);
+      for (const b of retiredBoxes) snow.inkChanged(b);
       if (t - this.sinceWet > 0.33) {
         this.sinceWet = t;
         for (const b of r.wetRects) snow.inkChanged(b);
@@ -1047,12 +1113,10 @@ export class PaperScene implements Drawable {
     if (!full) {
       // Between full redraws only the places that changed are shaded: under the brush, where
       // ink is still wet, and under the shadow of the hovering tip.
-      if (pending.contact.count > 0 || pending.seep.count > 0) {
-        boxes.push({ x0: pending.min[0] - 24, y0: pending.min[1] - 24, x1: pending.max[0] + 24, y1: pending.max[1] + 24 });
-      }
-      boxes.push(...r.retiredRects, ...this.rubbedBoxes);
-      // Drying is slow to the eye: 20 times a second is plenty.
-      if (t - this.lastDamp > 0.05) {
+      if (stampBounds) boxes.push(stampBounds);
+      boxes.push(...retiredBoxes, ...this.rubbedBoxes);
+      // Drying is slow to the eye: 20 times a second is plenty; skip when playback is paused.
+      if (!frozenPlayback && t - this.lastDamp > 0.05) {
         this.lastDamp = t;
         boxes.push(...r.wetRects);
       }
@@ -1068,7 +1132,7 @@ export class PaperScene implements Drawable {
     }
     this.rubbedBoxes = [];
     this.drawnHover = [...r.hover] as [number, number, number, number];
-    if (this.engine.isActive || r.isWet) this.lastActivity = t;
+    if (!frozenPlayback && (this.engine.isActive || r.isWet)) this.lastActivity = t;
 
     const d = this.dpr;
     const sr = this.sheetRect;

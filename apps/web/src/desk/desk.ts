@@ -1,6 +1,6 @@
 // Port of apps/ios/Hanmo/Desk/DeskView.swift onto the canvas: the sheet on the desk, the tools on
 // a clear glass dock to the right (along the bottom in portrait), glass controls along the top.
-import { BRUSHES, fitCopybook, findPaper, fullGuide, inkEvaporation, type Artwork, type Copybook, type InkRecording, type SheetSpec } from '@hanmo/core';
+import { BRUSHES, fitCopybook, findPaper, fullGuide, inkEvaporation, isReplayable, type Artwork, type Copybook, type InkRecording, type SheetSpec } from '@hanmo/core';
 import { Inkstone, type IRect } from '@hanmo/render';
 import type { Compositor, Rect } from '../gfx/compositor';
 import type { PEvent, UI } from '../gfx/ui';
@@ -13,7 +13,7 @@ import { brushMetrics } from './brushHead';
 import { rubberMetrics } from './rubber';
 import { host } from '../host';
 import { freeSpan, topEdge } from '../insets';
-import { PaperScene } from './paper';
+import { PaperScene, type SheetExport } from './paper';
 import { playPaperSwap, reducedMotion } from './paperSwap';
 import { brushPanel, brushSprite, copybookPanel, deskPanel, eraserPanel, inkPanel, penPanel, pickImage, rubberSprite, sharePanel, type Content } from './panels';
 import { sheetEditor } from './sheet-editor';
@@ -139,8 +139,9 @@ export class DeskScreen {
   private metaDirty = false;
   private thumbDirty = false;
   private editGen = 0;
-  private saving: Promise<void> | null = null;
+  private saving: Promise<boolean> | null = null;
   private closing = false;
+  private saveFailed: 'close' | 'replay' | null = null;
   private saveTimer = 0;
   loaded = false;
   /** False while the sheet is still flying in from the gallery: the desk lies bare until it lands. */
@@ -168,7 +169,7 @@ export class DeskScreen {
     private gfx: Compositor,
     artwork: Artwork,
     private hooks: { invalidate: () => void; close: (work: Artwork) => void; replay: (work: Artwork, recording: InkRecording) => void },
-    private ephemeral = new URLSearchParams(location.search).has('demo'),
+    private ephemeral = false,
   ) {
     this.artwork = artwork;
     this.cursor = new BrushCursor(gfx.dpr);
@@ -214,6 +215,7 @@ export class DeskScreen {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     addEventListener('pagehide', this.onPageHide);
     addEventListener('beforeunload', this.onBeforeUnload);
+    addEventListener('hanmo:open-share', this.onOpenShare);
   }
 
   /** Reads the ink and lays the sheet out. */
@@ -227,7 +229,7 @@ export class DeskScreen {
     this.paper.setCopybook(work.copybook ?? null);
     if (picture) void this.showCopybook(picture).catch((e) => console.warn('Copybook not shown', e));
     this.loaded = true;
-    if (this.ephemeral || new URLSearchParams(location.search).has('demo')) this.paper.runDemo();
+    if (this.ephemeral) this.paper.runDemo();
     this.hooks.invalidate();
   }
 
@@ -237,6 +239,7 @@ export class DeskScreen {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     removeEventListener('pagehide', this.onPageHide);
     removeEventListener('beforeunload', this.onBeforeUnload);
+    removeEventListener('hanmo:open-share', this.onOpenShare);
     this.lastUI?.forget('sharepanel');
     this.session.dispose();
     this.cursor.dispose();
@@ -390,21 +393,49 @@ export class DeskScreen {
     }
   };
 
+  private onOpenShare = () => {
+    if (this.disposed || this.closing) return;
+    const shareFrom = this.panelFrom.get('share');
+    if (shareFrom) this.anchor = shareFrom.rect;
+    this.lastUI?.forget('sharepanel');
+    this.panel = 'share';
+    this.hooks.invalidate();
+  };
+
   // MARK: Saving
 
-  save(): Promise<void> {
+  private async persistWorkMeta(work: Artwork): Promise<void> {
+    const res: unknown = store.update(work);
+    if (res && typeof (res as Promise<unknown>).then === 'function') {
+      await (res as Promise<unknown>);
+    } else {
+      await host.db.put('works', structuredClone(work));
+    }
+  }
+
+  save(): Promise<boolean> {
     const run = () => this.performSave();
-    const next = (this.saving ?? Promise.resolve()).then(run, run);
-    const tracked = next.finally(() => {
+    const next = (this.saving ?? Promise.resolve(true)).then(run, run);
+    const clear = () => {
       if (this.saving === tracked) this.saving = null;
-    });
+    };
+    const tracked = next.then(
+      (ok) => {
+        clear();
+        return ok;
+      },
+      (err) => {
+        clear();
+        throw err;
+      },
+    );
     this.saving = tracked;
     return tracked;
   }
 
-  private async performSave() {
+  private async performSave(): Promise<boolean> {
     clearTimeout(this.saveTimer);
-    if (!this.loaded || this.ephemeral || this.resetting !== null) return;
+    if (!this.loaded || this.ephemeral || this.resetting !== null) return true;
     // How deep the snow lies now goes with the work, and into its thumbnail.
     const snow = this.artwork.snow;
     const fill = snow ? this.paper.snowFill : null;
@@ -413,47 +444,65 @@ export class DeskScreen {
 
     if (this.inkDirty) {
       const gen = this.editGen;
-      const exp = await this.paper.export();
-      const work = this.artwork;
-      if (!exp) {
-        if (this.metaDirty || settled) {
-          store.update(work);
-          if (this.editGen === gen) this.metaDirty = false;
-        }
-        return;
+      let exp: SheetExport | null = null;
+      try {
+        exp = await this.paper.export();
+      } catch (e) {
+        console.warn('Ink export failed', e);
+        return false;
       }
-      const saved = { ...work, inkWidth: exp.width, inkHeight: exp.height, updatedAt: Date.now() };
-      this.artwork = saved;
+      if (!exp) return false;
+      const work = this.artwork;
+      const saved: Artwork = {
+        ...work,
+        inkWidth: exp.width,
+        inkHeight: exp.height,
+        updatedAt: Date.now(),
+        replayable: isReplayable(exp.recording),
+      };
       try {
         await store.saveInk(saved, exp.ink, exp.fine, exp.recording, exp.thumbnail);
+        this.artwork =
+          this.editGen === gen
+            ? saved
+            : { ...this.artwork, inkWidth: saved.inkWidth, inkHeight: saved.inkHeight, replayable: saved.replayable };
         if (this.editGen === gen) {
           this.inkDirty = false;
           this.metaDirty = false;
           this.thumbDirty = false;
         }
+        return true;
       } catch (e) {
         console.warn('Ink not saved', e);
+        return false;
       }
-      return;
     }
 
     if (this.metaDirty || this.thumbDirty || settled) {
       const gen = this.editGen;
       const needThumb = this.thumbDirty || settled;
-      const work = this.metaDirty ? { ...this.artwork, updatedAt: Date.now() } : this.artwork;
+      const stored = store.works.find((w) => w.id === this.artwork.id);
+      const base: Artwork =
+        stored && this.artwork.replayable === undefined && stored.replayable !== undefined
+          ? { ...this.artwork, replayable: stored.replayable }
+          : this.artwork;
+      const work = this.metaDirty ? { ...base, updatedAt: Date.now() } : base;
       this.artwork = work;
       try {
         const thumbnail = needThumb ? await this.paper.thumbnail() : null;
-        store.update(work);
+        await this.persistWorkMeta(work);
         if (thumbnail) await store.saveThumbnail(work, thumbnail);
         if (this.editGen === gen) {
           this.metaDirty = false;
           this.thumbDirty = false;
         }
+        return true;
       } catch (e) {
         console.warn('Metadata not saved', e);
+        return false;
       }
     }
+    return true;
   }
 
   private scheduleAutosave() {
@@ -574,19 +623,24 @@ export class DeskScreen {
   }
 
   undo() {
-    if (!this.paper.canUndo || this.paper.writing) return;
+    if (this.closing || !this.paper.canUndo || this.paper.writing) return;
     this.paper.undo();
     this.markInkDirty();
   }
 
   redo() {
-    if (!this.paper.canRedo || this.paper.writing) return;
+    if (this.closing || !this.paper.canRedo || this.paper.writing) return;
     this.paper.redo();
     this.markInkDirty();
   }
 
   /** Closes what is open; false when nothing was. */
   escape() {
+    if (this.closing) return true;
+    if (this.saveFailed) {
+      this.saveFailed = null;
+      return true;
+    }
     if (this.confirmingClear || this.confirmingReset || this.resizing) {
       this.confirmingClear = false;
       this.confirmingReset = false;
@@ -615,33 +669,73 @@ export class DeskScreen {
     await host.deliver(blob, `${this.artwork.title || '翰墨'}.png`, this.artwork.title);
   }
 
+  /** Drains any in-flight save and verifies all pending edits are persisted before leaving. */
+  private async flushBeforeExit(): Promise<boolean> {
+    try {
+      for (let guard = 0; guard < 4; guard++) {
+        while (this.saving) {
+          const prevOk = await this.saving;
+          if (!prevOk && !this.inkDirty && !this.metaDirty && !this.thumbDirty) break;
+        }
+        if (!this.ephemeral && this.loaded && this.resetting === null) {
+          const snow = this.artwork.snow;
+          const fill = snow ? this.paper.snowFill : null;
+          const settled = !!snow && fill !== null && Math.abs(fill - (snow.fill ?? 0)) > 0.02;
+          if (this.inkDirty || this.metaDirty || this.thumbDirty || settled) {
+            const ok = await this.save();
+            if (!ok) return false;
+            continue;
+          }
+        }
+        return true;
+      }
+      return !this.inkDirty && !this.metaDirty && !this.thumbDirty;
+    } catch (e) {
+      console.warn('Save before exit failed', e);
+      return false;
+    }
+  }
+
   private async replay() {
     if (this.closing) return;
     this.closing = true;
+    this.saveFailed = null;
     this.panel = null;
-    const recording = this.paper.recorder.recording;
+    let ok = false;
     this.hooks.invalidate();
     try {
-      while (this.saving) await this.saving;
-      await this.save();
+      ok = await this.flushBeforeExit();
     } finally {
       this.closing = false;
     }
-    if (!this.disposed) this.hooks.replay(this.artwork, recording);
+    if (this.disposed) return;
+    if (!ok) {
+      this.saveFailed = 'replay';
+      this.hooks.invalidate();
+      return;
+    }
+    this.hooks.replay(this.artwork, this.paper.recorder.recording);
   }
 
   private async back() {
     if (this.closing) return;
     this.closing = true;
+    this.saveFailed = null;
     this.panel = null;
+    let ok = false;
     this.hooks.invalidate();
     try {
-      while (this.saving) await this.saving;
-      await this.save();
+      ok = await this.flushBeforeExit();
     } finally {
       this.closing = false;
     }
-    if (!this.disposed) this.hooks.close(this.artwork);
+    if (this.disposed) return;
+    if (!ok) {
+      this.saveFailed = 'close';
+      this.hooks.invalidate();
+      return;
+    }
+    this.hooks.close(this.artwork);
   }
 
   // MARK: Frames
@@ -1363,6 +1457,48 @@ export class DeskScreen {
               this.paper.setGuide(r.guide);
               this.paper.layOut(r.widthCM, r.heightCM, null);
             });
+          },
+        },
+      ],
+    });
+    dialog(ui, 'save-failed', {
+      open: this.saveFailed !== null,
+      title: '保存未成功',
+      message: '当前改动未能写入本地存储（可能空间不足或存储受限）。你可以重试保存，或先导出图片以免丢失。',
+      look,
+      onClose: () => (this.saveFailed = null),
+      buttons: [
+        {
+          label: '导出图片',
+          role: 'cancel',
+          onClick: () => {
+            this.saveFailed = null;
+            const shareFrom = this.panelFrom.get('share');
+            if (shareFrom) this.anchor = shareFrom.rect;
+            this.lastUI?.forget('sharepanel');
+            this.panel = 'share';
+          },
+        },
+        ...(this.saveFailed === 'close'
+          ? [
+              {
+                label: '放弃并退出',
+                role: 'destructive' as const,
+                onClick: () => {
+                  this.saveFailed = null;
+                  if (!this.disposed) this.hooks.close(this.artwork);
+                },
+              },
+            ]
+          : []),
+        {
+          label: '重试保存',
+          role: 'primary',
+          onClick: () => {
+            const intent = this.saveFailed;
+            this.saveFailed = null;
+            if (intent === 'replay') void this.replay();
+            else void this.back();
           },
         },
       ],
