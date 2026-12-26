@@ -11,6 +11,8 @@ struct HanmoApp: App {
         #if DEBUG
         SampleBaker.runIfAsked()
         #endif
+        // AirPayment: report purchases that finish outside the buy flow.
+        PurchaseReporter.start()
     }
 
     var body: some Scene {

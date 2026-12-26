@@ -5,6 +5,8 @@ export const ORIGIN = 'https://hanmo.oooo.so';
 const GITHUB = 'https://github.com/CatsJuice/hanmo';
 const APP_STORE = 'https://apps.apple.com/app/id6842090017';
 const HOST_PRIVACY = 'https://www.cloudflare.com/privacypolicy/';
+const AIRBUILD = 'https://air.build';
+const AIRBUILD_INVITE = 'ES634USG';
 
 export const PAGES = [
   { id: 'home', path: '', render: home },
@@ -64,6 +66,12 @@ ${ogTags}
 
 const GLOBE = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>';
 
+// AirBuild's mark, flat. airbuild.js swaps it for a small acrylic one where WebGL is to be had.
+const AIRBUILD_MARK = '<svg viewBox="0 0 360 360" aria-hidden="true"><path d="M125.999 0C144.901 0 154.352 0.000560582 161.572 3.67905C167.922 6.91477 173.085 12.0777 176.321 18.4282C179.999 25.6477 180 35.0988 180 54.0005V78.3795C180 78.5841 180.166 78.75 180.37 78.75C180.557 78.75 180.715 78.6096 180.739 78.4242C186.419 34.1861 224.217 0 270 0C319.706 0 360 40.2944 360 90C360 135.656 326.004 173.369 281.945 179.212C281.55 179.264 281.25 179.6 281.25 179.999C281.25 180.398 281.55 180.735 281.945 180.787C326.004 186.63 360 224.344 360 270C360 319.706 319.706 360 270 360C224.344 360 186.629 326.004 180.787 281.944C180.735 281.549 180.399 281.25 180 281.25C179.601 281.25 179.265 281.549 179.213 281.944C173.371 326.004 135.656 360 90 360C40.2944 360 0 319.706 0 270C0 224.217 34.1861 186.419 78.4242 180.739C78.6096 180.715 78.75 180.557 78.75 180.37C78.75 180.166 78.5841 180 78.3795 180H54.0005C35.0988 180 25.6477 179.999 18.4282 176.321C12.0777 173.085 6.91477 167.922 3.67905 161.572C0.000560582 154.352 0 144.901 0 125.999V54.0005C0 35.0988 0.000560582 25.6477 3.67905 18.4282C6.91477 12.0777 12.0777 6.91477 18.4282 3.67905C25.6477 0.000560582 35.0988 0 54.0005 0H125.999ZM157.5 112.5C141.749 112.5 133.872 112.5 127.856 115.565C122.564 118.262 118.262 122.564 115.565 127.856C112.5 133.872 112.5 141.749 112.5 157.5V202.5C112.5 218.251 112.5 226.128 115.565 232.144C118.262 237.436 122.564 241.738 127.856 244.435C133.872 247.5 141.749 247.5 157.5 247.5H202.5C218.251 247.5 226.128 247.5 232.144 244.435C237.436 241.738 241.738 237.436 244.435 232.144C247.5 226.128 247.5 218.251 247.5 202.5V157.5C247.5 141.749 247.5 133.872 244.435 127.856C241.738 122.564 237.436 118.262 232.144 115.565C226.128 112.5 218.251 112.5 202.5 112.5H157.5Z"/></svg>';
+
+// Two sheets, for copying, and the tick that takes their place once it is done.
+const COPY = '<svg class="sheets" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.2v-.2a1.5 1.5 0 0 0-1.5-1.5H4A2.5 2.5 0 0 0 1.5 4v5A1.5 1.5 0 0 0 3 10.5h.2"/></svg><svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+
 function langMenu(ctx, cls = '') {
   const { locale, locales, page } = ctx;
   const items = locales
@@ -99,6 +107,10 @@ function home(ctx) {
   ${langMenu(ctx, 'top')}
   <main class="wrap">
     <section class="hero">
+      <span class="built-with-wrap">
+        <a class="built-with" href="${AIRBUILD}" target="_blank" rel="noopener">${AIRBUILD_MARK}<span>${h.builtWith}</span></a>
+        <span class="invite"><span class="invite-card">${h.invite} <code class="invite-code">${AIRBUILD_INVITE}</code><button type="button" class="invite-copy" aria-label="${esc(h.copyInvite)}" data-copied="${esc(h.copied)}">${COPY}</button></span></span>
+      </span>
       <img class="icon" src="${base}img/icon-192.png" alt="" width="96" height="96">
       <h1${ctx.locale.cjkTitle ? '' : ' lang="zh-CN"'}>翰墨</h1>
       <p class="en">Hanmo</p>
@@ -106,7 +118,6 @@ function home(ctx) {
       <div class="actions">
         <a class="btn primary" href="${base}app/">${h.write}</a>
         <a class="btn" href="${APP_STORE}">${h.download}</a>
-        <a class="btn" href="${GITHUB}">${h.source}</a>
       </div>
       <p class="note">${h.note}</p>
     </section>
@@ -139,6 +150,7 @@ ${h.points.map(([b, text]) => `      <li><b>${b}</b>${text}</li>`).join('\n')}
 ${footer(ctx, [['privacy', t.privacy], ['support', t.support]])}
   </main>
 ${liveApp(`${base}app/?embed`, t.siteName)}
+  <script type="module" src="${base}airbuild.js"></script>
 </body>
 </html>
 `;
