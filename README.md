@@ -123,7 +123,7 @@ iPad 应用代码结构（`apps/ios` 下）：
 | `Hanmo/Ink` | 笔触引擎、纸面渲染与模拟 |
 | `Hanmo/Inkstone` | 砚台和清水盂 |
 | `Hanmo/Shaders` | Metal 着色器 |
-| `Hanmo/Desk` | 书桌界面、桌上物件、设置面板 |
+| `Hanmo/Desk` | 书桌界面、桌上物件、设置面板。毛笔和橡皮的 Blender 工程与出图方法见 [design/desk-tools](design/desk-tools/README.md) |
 | `Hanmo/Gallery` | 作品集 |
 | `Hanmo/Models` | 纸、笔、墨的参数和作品存储 |
 | `Hanmo/Samples` | 示例作品（`SampleWorks`）和生成它们的烘焙器，见 [design/samples](design/samples/README.md) |
