@@ -68,25 +68,24 @@ struct HeroScript {
 
     // MARK: The hand
 
-    static let shared = HeroScript()
+    static let shared = HeroScript(HeroGlyphs.word)
 
-    /// How long the writing takes.
-    private static let takes = 2.4
     /// The part of the writing by which the page has been drawn back from to its proper size.
     static let drawnBack = 0.6
     /// How wide the strokes of the letters are, near enough, for what the page is centred on.
     private static let stroke: CGFloat = 0.26
 
-    private init() {
-        outlines = HeroGlyphs.paths()
+    private init(_ word: HeroGlyphs.Word) {
+        let takes = word.takes
+        outlines = HeroGlyphs.paths(word.outlines)
         var samples: [Sample] = []
         var run: CGFloat = 0
         // The path first: every pass as a smooth curve through its points, cut into even steps.
-        let passes = HeroGlyphs.passes
+        let passes = word.passes
         let lines = passes.map { Self.even(Self.curve(through: $0.points.map { CGPoint(x: $0.0, y: $0.1) }), step: Self.step) }
         let total = lines.reduce(CGFloat(0)) { $0 + CGFloat(max(0, $1.count - 1)) * Self.step }
         // The brush moves at one pace, a little slower as it is set down.
-        let pace = Double(total) / (Self.takes - passes.reduce(0) { $0 + $1.lift })
+        let pace = Double(total) / (takes - passes.reduce(0) { $0 + $1.lift })
         var time = 0.0
         var feet: [Int] = []
         for (n, line) in lines.enumerated() {
@@ -101,7 +100,7 @@ struct HeroScript {
                 let along = CGFloat(i) * Self.step
                 let spent = (run + along) / total
                 samples.append(Sample(at: line[i], across: CGVector(dx: ty, dy: -tx), width: passes[n].width, glyph: passes[n].glyph,
-                                      load: 1 - 0.95 * pow(spent, 1.25), time: time, starts: i == 0, run: run + along))
+                                      load: 1 - word.dries * pow(spent, 1.25), time: time, starts: i == 0, run: run + along))
                 time += Double(Self.step) / pace * (passes[n].lift > 0 && along < 0.25 ? 1.4 : 1)
             }
             run += CGFloat(count - 1) * Self.step
@@ -109,9 +108,9 @@ struct HeroScript {
         }
         // Stretched or squeezed to the time it is given.
         let last = samples.last?.time ?? 1
-        for i in samples.indices { samples[i].time *= Self.takes / last }
+        for i in samples.indices { samples[i].time *= takes / last }
         self.samples = samples
-        duration = Self.takes
+        duration = takes
 
         // Ink runs from the feet of the H's two stems, where the wet brush stopped: not at
         // once, but when it has gathered, which is after the page has been drawn back from; and slowly.
@@ -120,18 +119,16 @@ struct HeroScript {
             guard pool < feet.count else { return }
             let s = samples[feet[pool]]
             drips.append(Drip(from: CGPoint(x: s.at.x + aside, y: s.at.y - 0.14), length: length, width: width,
-                              alpha: Self.alpha(load: s.load), starts: Self.takes * Self.drawnBack + 0.25 + wait, takes: takes))
+                              alpha: Self.alpha(load: s.load), starts: word.takes * Self.drawnBack + 0.25 + wait, takes: takes))
         }
-        drip(pool: 0, aside: 0.02, length: 0.95, width: 0.046, wait: 0, takes: 15)
-        drip(pool: 0, aside: 0.11, length: 0.46, width: 0.034, wait: 1.6, takes: 11)
-        drip(pool: 1, aside: 0.04, length: 0.7, width: 0.042, wait: 0.7, takes: 13)
+        for run in word.runs { drip(pool: run.pass, aside: run.aside, length: run.length, width: run.width, wait: run.wait, takes: run.takes) }
         self.drips = drips
 
         var hairs: [Hair] = []
         func random(_ n: Int, _ k: Int) -> CGFloat { Self.hash(n &* 131 &+ 7, k &* 17 &+ 3) }
         // Hairs that trail on where the brush leaves the paper: off the end of the H's bar,
         // and off the last of the o, where the brush is dry and splayed.
-        for (n, foot) in feet.enumerated() where n == 2 || n == feet.count - 1 {
+        for (n, foot) in feet.enumerated() where n == word.trails || n == feet.count - 1 {
             let s = samples[foot]
             let along = CGVector(dx: -s.across.dy, dy: s.across.dx)
             let dry = n == feet.count - 1
@@ -224,7 +221,7 @@ struct HeroScript {
     final class Kept {
         fileprivate var reached = 0
         /// A path for every shade of ink, for every letter.
-        fileprivate let paths = HeroGlyphs.outlines.map { _ in (0..<HeroScript.shades).map { _ in CGMutablePath() } }
+        fileprivate let paths = HeroGlyphs.word.outlines.map { _ in (0..<HeroScript.shades).map { _ in CGMutablePath() } }
     }
 
     /// How many samples the brush has passed by `time`.

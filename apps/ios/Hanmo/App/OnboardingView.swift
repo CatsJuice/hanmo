@@ -173,7 +173,7 @@ struct OnboardingView: View {
         let crest = size.height * 0.27
         let soft = size.height * 0.34
         let radius0 = max(size.width, size.height) * 1.25
-        let seal = HeroWriting.place(CGPoint(x: 7.75, y: 0.95), in: size)
+        let seal = HeroWriting.place(HeroGlyphs.word.seal, in: size)
         let height = 0.92 * seal.scale
         return ZStack {
             do {
@@ -440,7 +440,7 @@ private struct HeroWriting: View {
                          maxSampleOffset: CGSize(width: 24, height: 24))
         }
         .accessibilityElement()
-        .accessibilityLabel(Text(verbatim: "Hanmo"))
+        .accessibilityLabel(Text(verbatim: HeroGlyphs.word.name))
         .accessibilityAddTraits(.isHeader)
         .allowsHitTesting(false)
         .onAppear { if !still { gravity.start() } }
@@ -487,7 +487,7 @@ private struct HeroWriting: View {
             guard let whole = script.written.last, size.width > 1, size.height > 1 else { return }
             // The word at its proper size: most of the way across a narrow screen, no wider
             // than is comfortable on a broad one.
-            let proper = min(0.8 * size.width / whole.width, 0.3 * size.height / whole.height, 84)
+            let proper = min(0.8 * size.width / whole.width, 0.3 * size.height / whole.height, HeroGlyphs.word.most)
             let count = Int((script.duration + 2.2) * Self.rate)
             var scales = [CGFloat](repeating: proper, count: count)
             var middles = [CGPoint](repeating: CGPoint(x: whole.midX, y: whole.midY), count: count)

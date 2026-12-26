@@ -1,12 +1,16 @@
-The outlines of the word "Hanmo" on the welcome page (OnboardingGlyphs.swift) are
-taken from the font Mr Dafoe.
+The outlines of the app's name on the welcome page (OnboardingGlyphs.swift) are
+taken from two fonts.
 
-Mr Dafoe — Copyright (c) 2011, Sudtipos (http://www.sudtipos.com),
+"Hanmo": Mr Dafoe — Copyright (c) 2011, Sudtipos (http://www.sudtipos.com),
 with Reserved Font Name "Mr Dafoe".
 Source: https://github.com/google/fonts/tree/main/ofl/mrdafoe
 
-Licensed under the SIL Open Font License, Version 1.1:
+翰墨: Zhi Mang Xing — Copyright 2018 The Zhi Mang Xing Project Authors
+(https://github.com/googlefonts/zhimangxing).
+Source: https://github.com/google/fonts/tree/main/ofl/zhimangxing
+
+Both are licensed under the SIL Open Font License, Version 1.1:
 https://openfontlicense.org/open-font-license-official-text/
 
-The font file itself is not distributed with the app: only the outlines of five
-of its letters, as path data.
+The font files themselves are not distributed with the app: only the outlines of
+the letters and characters written there, as path data.
