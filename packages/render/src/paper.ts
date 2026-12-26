@@ -9,6 +9,19 @@ export type Box = { x0: number; y0: number; x1: number; y1: number };
 const union = (a: Box | null, b: Box): Box =>
   a ? { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) } : b;
 
+const intersectBox = (a: Box, b: Box): Box | null => {
+  const x0 = Math.max(a.x0, b.x0), y0 = Math.max(a.y0, b.y0);
+  const x1 = Math.min(a.x1, b.x1), y1 = Math.min(a.y1, b.y1);
+  return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
+};
+
+const FINE_TILE = 128;
+
+interface FinePatch {
+  box: Box;
+  tex: Target;
+}
+
 interface UndoEntry {
   x: number;
   y: number;
@@ -16,18 +29,21 @@ interface UndoEntry {
   h: number;
   wet: Target;
   dry: Target;
-  fineBox: Box | null;
-  fine: Target | null;
+  finePatches: FinePatch[];
   hasGold: boolean;
   /** The caller's name for the step, handed back when it is undone or redone. */
   tag: number;
 }
 
-const entryBytes = (e: UndoEntry) => e.wet.bytes + e.dry.bytes + (e.fine?.bytes ?? 0);
+const entryBytes = (e: UndoEntry) => {
+  let n = e.wet.bytes + e.dry.bytes;
+  for (const p of e.finePatches) n += p.tex.bytes;
+  return n;
+};
 const disposeEntry = (e: UndoEntry) => {
   e.wet.dispose();
   e.dry.dispose();
-  e.fine?.dispose();
+  for (const p of e.finePatches) p.tex.dispose();
 };
 
 /** Every program a sheet uses, for building them ahead of the first sheet. */
@@ -83,7 +99,8 @@ export class PaperRenderer {
   private readonly fixedShare = 0.72;
   private fineBox: Box | null = null;
   private fineContent: Box | null = null;
-  private pendingFine: { box: Box; tex: Target } | null = null;
+  private pendingFine: FinePatch[] = [];
+  private pendingFineTiles = new Set<number>();
   /** 泥金: there may be gold on the sheet, and the stroke not yet folded in has some. */
   private hasGold = false;
   private strokeGold = false;
@@ -181,21 +198,27 @@ export class PaperRenderer {
   }
 
   private disposeSheet() {
-    for (const t of [...this.wet, ...this.dry, this.paperTex, this.layer, this.layerDone, this.fine, this.fineStroke, this.base?.wet, this.base?.dry, this.pendingFine?.tex]) {
+    for (const t of [...this.wet, ...this.dry, this.paperTex, this.layer, this.layerDone, this.fine, this.fineStroke, this.base?.wet, this.base?.dry]) {
       t?.dispose();
     }
+    for (const p of this.pendingFine) p.tex.dispose();
     for (const p of this.pairs) p.dispose();
     for (const e of [...this.undoStack, ...this.redoStack]) disposeEntry(e);
     this.base = null;
-    this.pendingFine = null;
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
   }
 
   /** Lays out a fresh, blank sheet. `detail` is how many times finer the crisp layer should be. */
   resize(w: number, h: number, detail = 1) {
     this.disposeSheet();
     const max = maxTextureSize(this.gl);
-    w = Math.max(1, Math.min(max, Math.round(w)));
-    h = Math.max(1, Math.min(max, Math.round(h)));
+    const rawW = Math.max(1, Math.round(w));
+    const rawH = Math.max(1, Math.round(h));
+    const fit = Math.min(1, max / Math.max(rawW, rawH));
+    w = Math.max(1, Math.min(max, Math.round(rawW * fit)));
+    h = Math.max(1, Math.min(max, Math.round(rawH * fit)));
+    if (fit < 1 && this.pxPerCM > 0) this.pxPerCM *= fit;
     this.width = w;
     this.height = h;
     const cap = Math.min(Math.sqrt(this.fineBudget / Math.max(1, w * h)), max / Math.max(w, h));
@@ -355,6 +378,48 @@ export class PaperRenderer {
     return t;
   }
 
+  private backupFineRegion(box: Box) {
+    if (!this.fine || !this.fineContent) return;
+    const hit = intersectBox(box, this.fineContent);
+    if (!hit) return;
+    const cols = Math.max(1, Math.ceil(this.fineWidth / FINE_TILE));
+    const rows = Math.max(1, Math.ceil(this.fineHeight / FINE_TILE));
+    const tx0 = Math.max(0, Math.floor(hit.x0 / FINE_TILE)), ty0 = Math.max(0, Math.floor(hit.y0 / FINE_TILE));
+    const tx1 = Math.min(cols - 1, Math.floor((hit.x1 - 1) / FINE_TILE)), ty1 = Math.min(rows - 1, Math.floor((hit.y1 - 1) / FINE_TILE));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        if (this.pendingFineTiles.has(ty * cols + tx)) continue;
+        let xEnd = tx + 1;
+        while (xEnd <= tx1 && !this.pendingFineTiles.has(ty * cols + xEnd)) xEnd++;
+        let yEnd = ty + 1;
+        while (yEnd <= ty1) {
+          let rowFree = true;
+          for (let c = tx; c < xEnd; c++) {
+            if (this.pendingFineTiles.has(yEnd * cols + c)) {
+              rowFree = false;
+              break;
+            }
+          }
+          if (!rowFree) break;
+          yEnd++;
+        }
+        for (let r = ty; r < yEnd; r++) {
+          for (let c = tx; c < xEnd; c++) this.pendingFineTiles.add(r * cols + c);
+        }
+        const tb = intersectBox(
+          {
+            x0: tx * FINE_TILE,
+            y0: ty * FINE_TILE,
+            x1: Math.min(this.fineWidth, xEnd * FINE_TILE),
+            y1: Math.min(this.fineHeight, yEnd * FINE_TILE),
+          },
+          this.fineContent,
+        );
+        if (tb) this.pendingFine.push({ box: tb, tex: this.snapshot(this.fine, tb) });
+      }
+    }
+  }
+
   /** Files the step in progress as a history entry and folds the finished stroke's detail in. */
   private closeStep() {
     let entry: UndoEntry | null = null;
@@ -367,22 +432,20 @@ export class PaperRenderer {
         h: box.y1 - box.y0,
         wet: this.snapshot(this.base.wet, box),
         dry: this.snapshot(this.base.dry, box),
-        fineBox: null,
-        fine: null,
+        finePatches: [],
         hasGold: this.stepHadGold,
         tag: this.stepTag,
       };
-      if (this.pendingFine) {
-        entry.fineBox = this.pendingFine.box;
-        entry.fine = this.pendingFine.tex;
-        this.pendingFine = null;
+      if (this.pendingFine.length > 0) {
+        entry.finePatches = this.pendingFine;
+        this.pendingFine = [];
       } else if (this.fineBox && this.fine) {
-        entry.fineBox = this.fineBox;
-        entry.fine = this.snapshot(this.fine, this.fineBox);
+        entry.finePatches = [{ box: this.fineBox, tex: this.snapshot(this.fine, this.fineBox) }];
       }
     }
-    this.pendingFine?.tex.dispose();
-    this.pendingFine = null;
+    for (const p of this.pendingFine) p.tex.dispose();
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
     const fb = this.fineBox;
     if (fb && this.fine && this.fineStroke) {
       const gl = this.gl;
@@ -504,7 +567,10 @@ export class PaperRenderer {
     if (!this.base) this.base = { wet: this.makeTarget(this.width, this.height), dry: this.makeTarget(this.width, this.height) };
     this.refreshUndoBase();
     if (wholeSheet && this.fine && this.fineContent) {
-      this.pendingFine = { box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) };
+      this.pendingFine = [{ box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) }];
+      const cols = Math.max(1, Math.ceil(this.fineWidth / FINE_TILE));
+      const rows = Math.max(1, Math.ceil(this.fineHeight / FINE_TILE));
+      for (let i = 0; i < cols * rows; i++) this.pendingFineTiles.add(i);
     }
     this.stepOpen = true;
     this.stepTag = tag;
@@ -524,15 +590,18 @@ export class PaperRenderer {
       }
       this.markLive(b, this.simAge + this.dryingTime);
     }
-    if (this.pendingFine && this.fine) {
-      const fb = this.pendingFine.box;
-      copyRect(gl, this.pendingFine.tex, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
-      this.fineContent = union(this.fineContent, fb);
-      this.pendingFine.tex.dispose();
-    } else if (this.pendingFine) {
-      this.pendingFine.tex.dispose();
+    if (this.pendingFine.length > 0 && this.fine) {
+      for (const p of this.pendingFine) {
+        const fb = p.box;
+        copyRect(gl, p.tex, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
+        this.fineContent = union(this.fineContent, fb);
+        p.tex.dispose();
+      }
+    } else {
+      for (const p of this.pendingFine) p.tex.dispose();
     }
-    this.pendingFine = null;
+    this.pendingFine = [];
+    this.pendingFineTiles.clear();
     if (this.fineBox) this.fineStroke?.clear();
     this.layer?.clear();
     this.layerDone?.clear();
@@ -546,12 +615,17 @@ export class PaperRenderer {
   /** Puts an entry's contents on the sheet and returns the entry that would put back what was there. */
   private exchange(entry: UndoEntry): UndoEntry {
     const box: Box = { x0: entry.x, y0: entry.y, x1: entry.x + entry.w, y1: entry.y + entry.h };
+    const invPatches: FinePatch[] = [];
+    if (this.fine) {
+      for (const p of entry.finePatches) {
+        invPatches.push({ box: p.box, tex: this.snapshot(this.fine, p.box) });
+      }
+    }
     const inverse: UndoEntry = {
       ...entry,
       wet: this.snapshot(this.wet[this.cur], box),
       dry: this.snapshot(this.dry[this.cur], box),
-      fineBox: null,
-      fine: null,
+      finePatches: invPatches,
       hasGold: this.hasGold,
     };
     this.hasGold = entry.hasGold;
@@ -559,12 +633,12 @@ export class PaperRenderer {
       copyRect(this.gl, entry.wet, 0, 0, entry.w, entry.h, this.wet[i], entry.x, entry.y);
       copyRect(this.gl, entry.dry, 0, 0, entry.w, entry.h, this.dry[i], entry.x, entry.y);
     }
-    if (entry.fineBox && entry.fine && this.fine) {
-      const fb = entry.fineBox;
-      inverse.fineBox = fb;
-      inverse.fine = this.snapshot(this.fine, fb);
-      copyRect(this.gl, entry.fine, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
-      this.fineContent = union(this.fineContent, fb);
+    if (this.fine) {
+      for (const p of entry.finePatches) {
+        const fb = p.box;
+        copyRect(this.gl, p.tex, 0, 0, fb.x1 - fb.x0, fb.y1 - fb.y0, this.fine, fb.x0, fb.y0);
+        this.fineContent = union(this.fineContent, fb);
+      }
     }
     disposeEntry(entry);
     // The restored area may still have been wet.
@@ -650,10 +724,8 @@ export class PaperRenderer {
       y1: Math.min(this.fineHeight, Math.ceil(box.y1 * s)),
     };
     const fineHit = !!this.fine && fb.x1 > fb.x0 && fb.y1 > fb.y0;
-    // Snapshot the whole existing detail content once per erase step rather than reallocating at 240Hz.
-    if (this.stepOpen && this.fine && fineHit && !this.pendingFine && this.fineContent) {
-      this.pendingFine = { box: this.fineContent, tex: this.snapshot(this.fine, this.fineContent) };
-    }
+    // Back up touched 128×128 detail tiles on first contact within the step: O(1) per tile for long drags, tiny for spot erases.
+    if (this.stepOpen && fineHit) this.backupFineRegion(fb);
     gl.bindVertexArray(this.emptyVAO);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
