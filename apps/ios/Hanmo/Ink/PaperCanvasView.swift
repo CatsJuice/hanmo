@@ -56,6 +56,7 @@ final class CanvasController: ObservableObject {
     func setSeal(_ hand: SealHand?) { view?.setSeal(hand) }
     /// Where the seal lies among the brushes, in the window: where it flies from and back to.
     func setSealRest(_ frame: CGRect) { view?.setSealRest(frame) }
+    func setDeskUp(_ up: Bool) { view?.setDeskUp(up) }
     /// The dock the rest is on, in the window, past which nothing lying on it shows.
     func setSealDock(_ frame: CGRect) { view?.setSealDock(frame) }
     /// Shows what the seal would print, at the size it now has, while that size is being set.
@@ -270,6 +271,8 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// taken away goes on saying where it is after the new one has spoken, and it is nowhere
     /// on the dock: the last word that is on the dock is the one believed.
     private var sealRestsSaid: [CGRect] = []
+    /// The desk the canvas lies on is up: faded in, and not on its way out.
+    private var deskUp = false
     private var sealLain = CGRect.zero
     private var sealLainSpeed = CGPoint.zero
     /// The shape of the seal last taken up: which stone lies there.
@@ -884,8 +887,27 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func setSealRest(_ frame: CGRect) {
         sealRestsSaid.append(frame)
         if sealRestsSaid.count > 8 { sealRestsSaid.removeFirst() }
+        // The stone is a scene of its own and slow to make, and it stands in the window, over
+        // everything. The rest is first heard of while the desk is being laid, with the sheet
+        // still on its way: the stone is made when the desk is up (see `setDeskUp`).
+        guard deskUp || sealModel != nil || sealHand != nil else { return }
         readyStone()
         flyStone(dt: 0)
+    }
+
+    /// The desk has faded in and is all there, or is on its way out again. The stone is in the
+    /// window, where the desk's fading does not reach it: it comes with the desk and goes with it.
+    func setDeskUp(_ up: Bool) {
+        guard deskUp != up else { return }
+        deskUp = up
+        if up, sealModel == nil, !sealRestsSaid.isEmpty {
+            sealHolder.alpha = 0
+            readyStone()
+            flyStone(dt: 0)
+        }
+        UIView.animate(withDuration: up ? 0.3 : 0.16, delay: 0, options: [.beginFromCurrentState]) {
+            self.sealHolder.alpha = up ? 1 : 0
+        }
     }
 
     override func didMoveToWindow() {

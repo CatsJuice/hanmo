@@ -619,21 +619,31 @@ export function textField(ui: UI, key: string, o: FieldOpts) {
   const m = ui.sprites.measure('国', o.style);
   const ty = o.y + (h - (m.ascent + m.descent)) / 2;
   const tx = o.x + pad, tw = o.w - 2 * pad;
+  const sc = ui.state(`${key}.txsc`, () => ({ x: 0 }));
+  if (!focused) sc.x = 0;
   ui.pushClip({ x: tx - 1, y: o.y, w: tw + 2, h });
   if (o.value) {
     if (focused) {
       const { start, end } = ui.selection;
+      const totalW = ui.sprites.measure(o.value, o.style).width;
+      const caretX = ui.sprites.measure(o.value.slice(0, end), o.style).width;
+      const maxScroll = Math.max(0, totalW + 4 - tw);
+      if (caretX - sc.x > tw - 4) sc.x = caretX - (tw - 4);
+      if (caretX - sc.x < 0) sc.x = caretX;
+      sc.x = Math.min(maxScroll, Math.max(0, sc.x));
       if (end > start) {
-        const a = ui.sprites.measure(o.value.slice(0, start), o.style).width, b = ui.sprites.measure(o.value.slice(0, end), o.style).width;
-        ui.rect(`${key}.sel`, { x: tx + a, y: ty, w: b - a, h: m.ascent + m.descent }, 2, { fill: [BLUE[0], BLUE[1], BLUE[2], 0.3] });
+        const a = ui.sprites.measure(o.value.slice(0, start), o.style).width, b = caretX;
+        ui.rect(`${key}.sel`, { x: tx - sc.x + a, y: ty, w: b - a, h: m.ascent + m.descent }, 2, { fill: [BLUE[0], BLUE[1], BLUE[2], 0.3] });
       }
+      ui.text(`${key}.v`, o.value, o.style, tx - sc.x, ty, o.color);
+    } else {
+      ui.text(`${key}.v`, o.value, o.style, tx, ty, o.color, { maxWidth: tw });
     }
-    ui.text(`${key}.v`, o.value, o.style, tx, ty, o.color);
   } else {
-    ui.text(`${key}.ph`, o.placeholder, o.style, tx, ty, alpha(o.color, 0.45));
+    ui.text(`${key}.ph`, o.placeholder, o.style, tx, ty, alpha(o.color, 0.45), { maxWidth: tw });
   }
   if (focused && ui.caretOn) {
-    const cx = ui.sprites.measure(o.value.slice(0, ui.selection.end), o.style).width;
+    const cx = ui.sprites.measure(o.value.slice(0, ui.selection.end), o.style).width - sc.x;
     ui.rect(`${key}.caret`, { x: tx + cx, y: ty + 1, w: 2, h: m.ascent + m.descent - 2 }, 1, { fill: BLUE });
   }
   ui.popClip();

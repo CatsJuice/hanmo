@@ -415,6 +415,14 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
     gen: 0,
     working: false,
     failed: false,
+    dispose() {
+      this.gen++;
+      if (this.preview) {
+        ui.sprites.drop(this.preview.sprite);
+        this.preview.bitmap.close();
+        this.preview = null;
+      }
+    },
   }));
   return (x, y, w) => {
     const guides = src.hasGuides && !st.hideGuides, paper = !st.hidePaper;
@@ -429,7 +437,11 @@ export function sharePanel(ui: UI, key: string, src: ShareSource, look: Look, in
         .picture(760, guides, paper, copybook, effects)
         .then((b) => (b ? createImageBitmap(b) : null))
         .then((bm) => {
-          if (!bm || gen !== st.gen) return;
+          if (!bm) return;
+          if (gen !== st.gen) {
+            bm.close();
+            return;
+          }
           if (st.preview) {
             ui.sprites.drop(st.preview.sprite);
             st.preview.bitmap.close();

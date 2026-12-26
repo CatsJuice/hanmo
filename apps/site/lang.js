@@ -7,15 +7,20 @@
 (function () {
   var LOCALES = __LOCALES__;
   var KEY = 'hanmo.lang';
-  var saved = null;
-  try { saved = localStorage.getItem(KEY); } catch (e) {}
+  function getSaved() {
+    try { var v = localStorage.getItem(KEY); if (v) return v; } catch (e) {}
+    try { return sessionStorage.getItem(KEY); } catch (e) { return null; }
+  }
+  function setSaved(v) {
+    try { localStorage.setItem(KEY, v); } catch (e) {}
+    try { sessionStorage.setItem(KEY, v); } catch (e) {}
+  }
+  var saved = getSaved();
 
   document.addEventListener('click', function (e) {
     var t = e.target;
     var a = t.closest && t.closest('a[data-lang]');
-    if (a) {
-      try { localStorage.setItem(KEY, a.getAttribute('data-lang')); } catch (e) {}
-    }
+    if (a) setSaved(a.getAttribute('data-lang'));
     // close an open language menu when clicking anywhere else
     var menus = document.querySelectorAll('details.lang[open]');
     for (var i = 0; i < menus.length; i++) {
@@ -31,9 +36,14 @@
   var path = location.pathname;
   for (var i = 0; i < LOCALES.length; i++) {
     var p = LOCALES[i].path;
-    if (p && path.indexOf('/' + p) === 0) return; // already on a translated page
+    if (!p) continue;
+    var bare = '/' + p.replace(/\/$/, '');
+    if (path === bare || path.indexOf('/' + p) === 0) return; // already on a translated page
   }
-  if (/bot|crawl|spider|slurp|preview/i.test(navigator.userAgent)) return;
+  if (/bot|crawl|spider|slurp|preview|lighthouse|headless|pagespeed|inspect/i.test(navigator.userAgent)) return;
+  // When storage is blocked altogether, a visitor arriving from another page on this site (such as
+  // choosing Simplified Chinese from the language switcher) must not be bounced away again.
+  if (!saved && document.referrer && document.referrer.indexOf(location.origin + '/') === 0) return;
 
   function byCode(code) {
     for (var i = 0; i < LOCALES.length; i++) if (LOCALES[i].code === code) return LOCALES[i];

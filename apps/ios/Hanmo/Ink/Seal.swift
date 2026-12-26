@@ -4,7 +4,7 @@ import simd
 
 /// 印章: a seal that can be pressed on the sheet. Its face is a picture in the app's Seals
 /// folder, white where the stone is left standing and carries the paste.
-struct Seal: Identifiable, Equatable {
+struct Seal: Identifiable, Equatable, Codable {
     let id: String
     /// What is cut into it, as it reads.
     let text: String
@@ -12,6 +12,14 @@ struct Seal: Identifiable, Equatable {
     let white: Bool
     /// The long side of its face on the paper.
     var sizeCM: Double = 2.8
+    /// One the hand has had cut, kept on its shelf; the others come with the app.
+    var made = false
+
+    /// Where the picture of its face is.
+    var faceURL: URL? {
+        made ? SealShelf.folder.appendingPathComponent("\(id).png")
+             : Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "Seals")
+    }
 
     static let builtIn: [Seal] = [
         Seal(id: "hanmo", text: "翰墨之印", white: true),
@@ -40,7 +48,7 @@ final class SealFace {
     let soft: [UInt8]
 
     init?(_ seal: Seal) {
-        guard let url = Bundle.main.url(forResource: seal.id, withExtension: "png", subdirectory: "Seals"),
+        guard let url = seal.faceURL,
               let image = UIImage(contentsOfFile: url.path)?.cgImage,
               let bytes = Self.gray(image) else { return nil }
         self.seal = seal
@@ -89,7 +97,7 @@ final class SealFace {
     }
 
     /// Three passes of a box come close enough to a Gaussian.
-    private static func blurred(_ source: [UInt8], width w: Int, height h: Int, radius r: Int) -> [UInt8] {
+    static func blurred(_ source: [UInt8], width w: Int, height h: Int, radius r: Int) -> [UInt8] {
         var a = source.map { Float($0) }, b = a
         let n = Float(2 * r + 1)
         for _ in 0..<3 {
@@ -282,8 +290,11 @@ final class SealHand: ObservableObject {
     /// How long the longer side of the print is on the sheet. Any seal in the hand is cut to
     /// this size; kept from one sitting to the next.
     @Published var sizeCM: Double = SealHand.keptSize {
-        didSet { UserDefaults.standard.set(sizeCM, forKey: SealHand.sizeKey) }
+        didSet { if !trial { UserDefaults.standard.set(sizeCM, forKey: SealHand.sizeKey) } }
     }
+    /// A hand that is only trying a seal out, on the welcome's sheet: the size it is given
+    /// there is not what the desk's is kept at.
+    private let trial: Bool
     static let sizes: ClosedRange<Double> = 1.2...6
     private static let sizeKey = "seal.sizeCM"
     private static var keptSize: Double {
@@ -291,7 +302,13 @@ final class SealHand: ObservableObject {
         return kept > 0 ? min(max(kept, sizes.lowerBound), sizes.upperBound) : 2.8
     }
 
-    private(set) var face: SealFace?
+    /// Read when it is first wanted: a desk is laid many times for each time a seal is taken up.
+    private var loaded = false
+    private var cut: SealFace?
+    var face: SealFace? {
+        if !loaded { load() }
+        return cut
+    }
     /// The face turned up to the eye: stone where it is bare, red where the paste has taken.
     @Published private(set) var faceImage: UIImage?
     /// Where the paste lies on the face, as the print would have it: white where there is a
@@ -302,10 +319,21 @@ final class SealHand: ObservableObject {
     /// Paste on the face: 1 is a full coat, past that it is too thick.
     private var paste = [Float](repeating: 0, count: SealGrid.count)
 
-    init() { load() }
+    init(trial: Bool = false) {
+        self.trial = trial
+        // The welcome's sheet has the seal out from the start; a desk reads it when it is
+        // first taken up.
+        if trial { load() }
+    }
+
+    /// The seal taken in the hand: its face is read, if it has not been yet.
+    func takeUp() {
+        if !loaded { load() }
+    }
 
     private func load() {
-        face = SealFace(seal)
+        loaded = true
+        cut = SealFace(seal)
         paste = [Float](repeating: 0, count: SealGrid.count)
         tip = .pat
         drawFace()
@@ -317,6 +345,7 @@ final class SealHand: ObservableObject {
     /// (`lean`, −1…1 each way) only decides how even the coat is. Patting on and on piles the
     /// paste up too thick.
     func pat(pressure: Float, lean: SIMD2<Float>) {
+        takeUp()
         let amount = 0.85 + 0.15 * pressure
         let seed = UInt32.random(in: 0..<1_000_000)
         let n = SealGrid.side

@@ -17,3 +17,6 @@ scripts/decor/raw/
 
 # asc CLI upload reports
 .asc/
+
+# Blender backup copies
+*.blend[0-9]*

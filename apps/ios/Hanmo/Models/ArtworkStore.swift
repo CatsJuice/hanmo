@@ -64,7 +64,9 @@ final class ArtworkStore: ObservableObject {
         cloud = CloudSync(local: root)
         addSamplesOnce()
         load()
-        prepareInk()
+        // On a first launch the samples' ink is written by playing their recordings on the GPU,
+        // which the welcome's own drawing would stutter under: that waits until it is over.
+        if !OnboardingView.wanted { prepareInk() }
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
         memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -774,16 +776,44 @@ final class ArtworkStore: ObservableObject {
         if let pending = pendingInk[work.id], pending.raw.count == work.inkWidth * work.inkHeight * 8 {
             return pending.raw
         }
-        guard let packed = try? Data(contentsOf: inkURL(work.id)),
-              let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data,
-              raw.count == work.inkWidth * work.inkHeight * 8 else { return nil }
-        return raw
+        return Self.readInk(inkURL(work.id), bytes: work.inkWidth * work.inkHeight * 8)
     }
 
     /// How the work's ink was written, if that was recorded.
     func loadRecording(for work: Artwork) -> InkRecording? {
         if let pending = pendingInk[work.id] { return pending.recording }
-        guard let data = try? Data(contentsOf: strokesURL(work.id)) else { return nil }
+        return Self.readRecording(strokesURL(work.id))
+    }
+
+    /// All that goes on the desk with a work: its ink, the detail layer and how it was written.
+    /// Read and unpacked off the main thread, a hundred megabytes of it for a big sheet, so
+    /// that the sheet on its way from the gallery to the desk does not stand still meanwhile.
+    func loadSheet(for work: Artwork) async -> (ink: Data?, fine: Data?, recording: InkRecording?) {
+        // Still on its way to the disk: what is held here is the newest.
+        guard pendingInk[work.id] == nil else {
+            return (loadInk(for: work), loadFine(for: work), loadRecording(for: work))
+        }
+        let ink = inkURL(work.id), fine = fineURL(work.id), strokes = strokesURL(work.id)
+        let bytes = work.inkWidth * work.inkHeight * 8
+        return await Task.detached(priority: .userInitiated) {
+            (Self.readInk(ink, bytes: bytes), Self.readFine(fine), Self.readRecording(strokes))
+        }.value
+    }
+
+    private nonisolated static func readInk(_ url: URL, bytes: Int) -> Data? {
+        guard let packed = try? Data(contentsOf: url),
+              let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data,
+              raw.count == bytes else { return nil }
+        return raw
+    }
+
+    private nonisolated static func readFine(_ url: URL) -> Data? {
+        guard let packed = try? Data(contentsOf: url) else { return nil }
+        return try? (packed as NSData).decompressed(using: .lzfse) as Data
+    }
+
+    private nonisolated static func readRecording(_ url: URL) -> InkRecording? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return InkRecording.decode(data)
     }
 
@@ -793,6 +823,11 @@ final class ArtworkStore: ObservableObject {
         pendingInk[work.id] == nil && preparing[work.id] == nil
             && !FileManager.default.fileExists(atPath: inkURL(work.id).path)
             && (loadRecording(for: work)?.isReplayable ?? false)
+    }
+
+    /// The welcome has been seen through: what was put off for it starts now.
+    func welcomed() {
+        if OnboardingView.wanted { prepareInk() }
     }
 
     /// Writes the ink of every work that has a recording but no ink yet, newest first, one at a
@@ -856,7 +891,6 @@ final class ArtworkStore: ObservableObject {
 
     func loadFine(for work: Artwork) -> Data? {
         if let pending = pendingInk[work.id] { return pending.fine }
-        guard let packed = try? Data(contentsOf: fineURL(work.id)) else { return nil }
-        return try? (packed as NSData).decompressed(using: .lzfse) as Data
+        return Self.readFine(fineURL(work.id))
     }
 }

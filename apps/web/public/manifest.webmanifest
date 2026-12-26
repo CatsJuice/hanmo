@@ -1,0 +1,12 @@
+{
+  "name": "翰墨 Hanmo",
+  "short_name": "翰墨",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1b1c1d",
+  "theme_color": "#1b1c1d",
+  "icons": [
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "favicon.png", "sizes": "32x32", "type": "image/png" }
+  ]
+}

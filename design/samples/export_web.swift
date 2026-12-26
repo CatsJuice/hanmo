@@ -46,20 +46,27 @@ for slug in try fm.contentsOfDirectory(atPath: src.path).sorted() where !slug.ha
         "folderID": NSNull(),
         "replayable": true,
     ]
-    // 特效：雪. The web version has no way to turn it on, only works that come with it.
+    // 特效与装饰：网页版仅在自带范例上展示，导出时一并保留。
     if let snow = meta["snow"] { web["snow"] = snow }
+    if let decor = meta["decor"] { web["decor"] = decor }
     try JSONSerialization.data(withJSONObject: web, options: [.prettyPrinted, .sortedKeys]).write(to: dest.appendingPathComponent("meta.json"))
     let json = fm.temporaryDirectory.appendingPathComponent("strokes-\(slug).json")
+    defer { try? fm.removeItem(at: json) }
     try JSONSerialization.data(withJSONObject: jsonable(recording), options: [.sortedKeys]).write(to: json)
     let bin = dest.appendingPathComponent("strokes.bin")
     fm.createFile(atPath: bin.path, contents: nil)
+    let outHandle = try FileHandle(forWritingTo: bin)
     let gzip = Process()
     gzip.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
     gzip.arguments = ["-9nc", json.path]
-    gzip.standardOutput = try FileHandle(forWritingTo: bin)
+    gzip.standardOutput = outHandle
     try gzip.run()
     gzip.waitUntilExit()
-    try? fm.removeItem(at: json)
+    try outHandle.close()
+    guard gzip.terminationStatus == 0 else {
+        fputs("gzip failed for \(slug) with status \(gzip.terminationStatus)\n", stderr)
+        exit(1)
+    }
     let thumb = dest.appendingPathComponent("thumb.jpg")
     try? fm.removeItem(at: thumb)
     try fm.copyItem(at: dir.appendingPathComponent("thumb.jpg"), to: thumb)

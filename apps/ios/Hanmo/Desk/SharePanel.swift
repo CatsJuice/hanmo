@@ -130,7 +130,12 @@ struct SharePanel: View {
                 }
             }.value
             working = false
-            if let url { onReady(url) } else { failed = true }
+            if let url {
+                onReady(url)
+            } else {
+                failed = true
+                ReviewPrompt.trouble()
+            }
         }
     }
 }
@@ -199,6 +204,10 @@ struct ShareAnchor: UIViewRepresentable {
             }
 
             let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+            // Saved, sent or copied, not just closed: one of the good moments a rating is asked after.
+            sheet.completionWithItemsHandler = { _, completed, _, _ in
+                if completed { Task { @MainActor in ReviewPrompt.shared() } }
+            }
             if let popover = sheet.popoverPresentationController {
                 if let view {
                     popover.sourceView = view

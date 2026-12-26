@@ -17,6 +17,8 @@ interface Asset {
   fill?: boolean;
   /** 天头地脚 that is one mark at the foot. */
   mark?: boolean;
+  /** Accompanied by `<file>-accent.png` for the indigo layer. */
+  duo?: boolean;
 }
 
 const ASSETS: Asset[] = [
@@ -24,11 +26,11 @@ const ASSETS: Asset[] = [
   { id: 'shuangxian' }, { id: 'huiwen' }, { id: 'lianzhu' }, { id: 'fangsheng' },
   { id: 'xiangyun', file: 'ground-xiangyun' }, { id: 'mudan', file: 'ground-mudan' },
   { id: 'tuanlong', file: 'cell-tuanlong' }, { id: 'longfeng', file: 'cell-longfeng' },
-  { id: 'yuntuan', file: 'cell-yuntuan' }, { id: 'mudantuan', file: 'cell-mudantuan' },
+  { id: 'yuntuan', file: 'cell-yuntuan' }, { id: 'mudantuan', file: 'cell-mudantuan', duo: true },
   { id: 'baoxiang', file: 'cell-baoxiang' }, { id: 'jiexiang', file: 'cell-jiexiang' },
   { id: 'yanhua', file: 'cell-yanhua' }, { id: 'yunkaiguang', file: 'cell-yunkaiguang', fill: true },
   { id: 'yun-corner', file: 'corner-ruyi' }, { id: 'bat-corner', file: 'corner-bianfu' },
-  { id: 'lanyun-corner', file: 'corner-lanyun' }, { id: 'mudan-corner', file: 'corner-mudan' },
+  { id: 'lanyun-corner', file: 'corner-lanyun', duo: true }, { id: 'mudan-corner', file: 'corner-mudan', duo: true },
   { id: 'ends-erlong', file: 'ends-erlong' }, { id: 'ends-ruyi', file: 'ends-ruyi' },
   { id: 'ends-mudan', file: 'ends-mudan' }, { id: 'ends-huiwen', file: 'ends-huiwen' },
   { id: 'tu2027', file: 'emblem-tu2027', mark: true },
@@ -52,7 +54,16 @@ const masks = new Map<string, Promise<ImageBitmap | null>>();
 function mask(file: string): Promise<ImageBitmap | null> {
   let kept = masks.get(file);
   if (!kept) {
-    kept = host.asset.bitmap(`decor/${file}.png`).catch(() => null);
+    kept = host.asset
+      .bitmap(`decor/${file}.png`)
+      .then((bm) => {
+        if (!bm) masks.delete(file);
+        return bm;
+      })
+      .catch(() => {
+        masks.delete(file);
+        return null;
+      });
     masks.set(file, kept);
   }
   return kept;
@@ -66,8 +77,9 @@ function canvas(w: number, h: number) {
 }
 
 /** A picture's mask filled with the colour, the accent's blue under its lines. */
-async function tinted(file: string, color: RGB): Promise<HTMLCanvasElement | null> {
-  const [m, accent] = await Promise.all([mask(file), mask(`${file}-accent`)]);
+async function tinted(asset: Asset, color: RGB): Promise<HTMLCanvasElement | null> {
+  const file = asset.file!;
+  const [m, accent] = await Promise.all([mask(file), asset.duo ? mask(`${file}-accent`) : Promise.resolve(null)]);
   if (!m) return null;
   const c = canvas(m.width, m.height);
   const ctx = c.getContext('2d')!;
@@ -107,18 +119,19 @@ function cells(guide: GuideConfig, widthCM: number, heightCM: number): Rect[] {
  * along its longer side, premultiplied; null if there is nothing to draw.
  */
 export async function decorPicture(decor: Decor | null | undefined, widthCM: number, heightCM: number, guide: GuideConfig, longSide: number): Promise<ImageBitmap | null> {
-  if (!decor || widthCM <= 0 || heightCM <= 0) return null;
+  if (!decor || widthCM <= 0 || heightCM <= 0 || !(longSide > 0)) return null;
   const slots = [decor.ground, decor.cell, decor.edge, decor.corner, decor.ends].map(find);
   if (slots.every((a) => !a)) return null;
   const [ground, cell, edgeA, cornerA, endsA] = slots;
   const color = TONES[decor.tone ?? 'gold'] ?? TONES.gold;
   // The pictures first, so the drawing itself is all at once.
   const pics = new Map<string, HTMLCanvasElement | null>();
-  await Promise.all(slots.filter((a): a is Asset => !!a?.file).map(async (a) => pics.set(a.file!, await tinted(a.file!, color))));
+  await Promise.all(slots.filter((a): a is Asset => !!a?.file).map(async (a) => pics.set(a.file!, await tinted(a, color))));
   const pic = (a: Asset | null) => (a?.file ? pics.get(a.file) ?? null : null);
 
   const k = longSide / Math.max(widthCM, heightCM);
-  const W = Math.round(widthCM * k), H = Math.round(heightCM * k);
+  const W = Math.max(1, Math.round(widthCM * k)), H = Math.max(1, Math.round(heightCM * k));
+  const leafSeed = Math.max(0, Math.round(widthCM * 100)) * 7 + Math.max(0, Math.round(heightCM * 100)) * 13;
   const c = canvas(W, H);
   const ctx = c.getContext('2d')!;
   ctx.imageSmoothingQuality = 'high';
@@ -134,7 +147,7 @@ export async function decorPicture(decor: Decor | null | undefined, widthCM: num
     ctx.clip();
     // Gold leaf is laid on full; a pattern only faintly, a picture a little more.
     ctx.globalAlpha = ground.id === 'sajin' || ground.id === 'lengjin' ? 0.9 : ground.file ? 0.38 : 0.2;
-    drawGround(ctx, ground, pic(ground), paper, short * 0.16, color);
+    drawGround(ctx, ground, pic(ground), paper, short * 0.16, color, leafSeed);
     ctx.restore();
   }
   if (cell) {
@@ -194,16 +207,17 @@ function drawEmblem(ctx: Ctx, image: HTMLCanvasElement, sheet: Rect, edgeClear: 
 
 // MARK: 底纹
 
-function drawGround(ctx: Ctx, asset: Asset, image: HTMLCanvasElement | null, rect: Rect, t: number, color: RGB) {
+function drawGround(ctx: Ctx, asset: Asset, image: HTMLCanvasElement | null, rect: Rect, t: number, color: RGB, leafSeed: number) {
   if (asset.file) {
     if (!image) return;
     // A seamless tile, repeated.
-    for (let y = rect.y; y < rect.y + rect.h; y += t * 2)
-      for (let x = rect.x; x < rect.x + rect.w; x += t * 2) ctx.drawImage(image, x, y, t * 2, t * 2);
+    const step = Math.max(1, t * 2);
+    for (let y = rect.y; y < rect.y + rect.h; y += step)
+      for (let x = rect.x; x < rect.x + rect.w; x += step) ctx.drawImage(image, x, y, step, step);
     return;
   }
   ctx.fillStyle = css(color);
-  leaf(ctx, asset.id === 'lengjin', rect);
+  leaf(ctx, asset.id === 'lengjin', rect, leafSeed);
 }
 
 /** The same numbers for the same seed, as on iOS (a 64-bit LCG). */
@@ -219,12 +233,13 @@ class Seeded {
 }
 
 /** 洒金: flakes of gold leaf scattered at random; `fine` is 细金, many small specks. */
-function leaf(ctx: Ctx, fine: boolean, rect: Rect) {
+function leaf(ctx: Ctx, fine: boolean, rect: Rect, seed: number) {
   const short = Math.min(rect.w, rect.h);
-  const rng = new Seeded(rect.w * 7 + rect.h * 13);
+  if (!(short > 0) || !(rect.w > 0) || !(rect.h > 0)) return;
+  const rng = new Seeded(seed);
   const biggest = short * (fine ? 0.006 : 0.016);
-  const spacing = short * (fine ? 0.035 : 0.075);
-  const count = Math.floor((rect.w * rect.h) / (spacing * spacing));
+  const spacing = Math.max(0.5, short * (fine ? 0.035 : 0.075));
+  const count = Math.min(200_000, Math.floor((rect.w * rect.h) / (spacing * spacing)));
   ctx.beginPath();
   for (let n = 0; n < count; n++) {
     const cx = rect.x + rng.unit() * rect.w, cy = rect.y + rng.unit() * rect.h;
@@ -240,6 +255,10 @@ function leaf(ctx: Ctx, fine: boolean, rect: Rect) {
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
+    if ((n + 1) % 1024 === 0) {
+      ctx.fill();
+      ctx.beginPath();
+    }
   }
   ctx.fill();
 }

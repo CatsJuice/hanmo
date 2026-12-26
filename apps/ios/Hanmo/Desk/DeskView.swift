@@ -6,8 +6,14 @@ struct DeskView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var artwork: Artwork
+    /// The desk has faded in and is all there, and not yet on its way out.
+    var shown = true
     /// Where the canvas sits on screen, for the zoom out of and back into the gallery.
-    var onCanvasFrame: (CGRect) -> Void = { _ in }
+    /// Also the width over the height of the sheet now on the desk: the dock stands where that
+    /// leaves the sheet most room, so where the canvas is goes with the sheet's shape.
+    var onCanvasFrame: (CGRect, CGFloat) -> Void = { _, _ in }
+    /// The work's ink is on the sheet: the desk is as it was left.
+    var onLaid: () -> Void = {}
     let onClose: () -> Void
 
     @StateObject private var session = DeskSession()
@@ -24,7 +30,12 @@ struct DeskView: View {
     /// where the inkstone, the water bowl and the gauge were.
     @State private var sealing = false
     @StateObject private var sealHand = SealHand()
+    /// 制印: the sheet a seal of one's own is cut on.
+    @State private var makingSeal = false
+    @State private var wantsSealMaker = false
     @State private var shareAnchor = ShareAnchor.Box()
+    /// The work's ink has been read and put on the sheet.
+    @State private var laid = false
     @State private var inkDirty = false
     @State private var metaDirty = false
     @State private var thumbDirty = false
@@ -55,8 +66,6 @@ struct DeskView: View {
     /// The dock's corners, each concentric with the screen corner nearest to it.
     private var dockRadii: RectangleCornerRadii? { screenCorners?.radii(for: dockFrame) }
     @State private var canvasFrame: CGRect = .zero
-    /// How tall the brushes stand, which can set the height of the dock along the bottom.
-    @State private var brushHeight: CGFloat = 0
     /// Where the sheet lies at rest, on screen: the canvas less what covers it.
     private var restFrame: CGRect {
         let i = sheetInsets
@@ -80,6 +89,8 @@ struct DeskView: View {
     /// Where the desk's own buttons along the top end: 10 down, 44 tall.
     private static let topButtonsBottom: CGFloat = 54
     private var columnTop: CGFloat { deskSize.width > deskSize.height ? 120 : 170 }
+
+    private var sheetAspect: CGFloat { CGFloat(artwork.widthCM / max(artwork.heightCM, 0.01)) }
 
     private var inkColor: Color { session.ink.color.rgb.color }
 
@@ -125,6 +136,7 @@ struct DeskView: View {
                         Color.clear.popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
                         Color.clear.popover(isPresented: panelBinding(.effects)) { EffectsPanel(session: session, snow: $artwork.snow, preview: { canvas.setSnow($0) }).panelBackground() }
                         Color.clear.modifier(clearConfirmation)
+                        Color.clear.modifier(resetConfirmation)
                     }
                 }
                 // The desk runs on under the bar.
@@ -148,12 +160,6 @@ struct DeskView: View {
         }
         .overlay { dockLayer }
         .overlay { if resetting { resetCover } }
-        .confirmationDialog("恢复成范例原样？", isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button("恢复范例", role: .destructive, action: resetSample)
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。")
-        }
         .overlay(alignment: .top) {
             coupletSwitcher
                 .padding(.top, (ownBar ? Self.topButtonsBottom : bars.top) + 6)
@@ -172,7 +178,7 @@ struct DeskView: View {
                 .ignoresSafeArea()
             }
         }
-        .task { open() }
+        .task { await lay() }
         .onChanged(of: artwork.paperID) { _ in
             canvas.setPaper(artwork.paper)
             markMetaDirty(thumbnail: true)
@@ -192,7 +198,11 @@ struct DeskView: View {
             markMetaDirty(thumbnail: true)
         }
         .onChanged(of: rubber) { canvas.setRubber($0) }
-        .onChanged(of: sealing) { canvas.setSeal($0 ? sealHand : nil) }
+        .onChanged(of: shown) { canvas.setDeskUp($0) }
+        .onChanged(of: sealing) { on in
+            if on { sealHand.takeUp() }
+            canvas.setSeal(on ? sealHand : nil)
+        }
         .onChanged(of: sealHand.seal) { _ in if sealing { canvas.setSeal(sealHand) } }
         .onChanged(of: snow) { canvas.setSnow($0, settled: artwork.snow?.fill ?? 0) }
         .onChanged(of: artwork.snow?.size) { _ in markMetaDirty(thumbnail: true) }
@@ -221,12 +231,17 @@ struct DeskView: View {
                 if inkDirty || metaDirty { scheduleSave() }
             }
         }
+        .sheet(isPresented: $makingSeal) {
+            SealMakerView { sealHand.seal = $0 }
+        }
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
             if let replay {
                 PlaybackView(artwork: artwork, recording: replay) { self.replay = nil }
             }
         }
         .persistentSystemOverlays(.hidden)
+        // Not before the work's own ink is on the sheet.
+        .allowsHitTesting(laid)
     }
 
     // MARK: Pieces
@@ -243,6 +258,8 @@ struct DeskView: View {
         // The desk runs on under the bar and over the home indicator, and under the column down
         // the side where there is one.
         .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
+        // A keyboard comes up only over a sheet (制印): the desk under it stays as it is.
+        .ignoresSafeArea(.keyboard)
     }
 
     /// The dock, floating over the canvas and over the navigation bar too: where it runs up
@@ -279,12 +296,17 @@ struct DeskView: View {
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { deskSize = $0 }
+        // Before iOS 18 a UIKit view in SwiftUI takes every touch within its frame, whatever its
+        // own `isUserInteractionEnabled` says: these two cover the sheet, and would keep the
+        // brush off it.
         .background { HingeReader(partlyOpen: $hingeBent).allowsHitTesting(false) }
         .background { ScreenCornerReader(corners: $screenCorners).ignoresSafeArea().allowsHitTesting(false) }
         .animation(.spring(duration: 0.45, bounce: 0.12), value: folded)
         // Beside the column down the right, the dock along the bottom runs on under it, to the
         // screen's edge.
         .ignoresSafeArea(.container, edges: ownBar ? .all : [.top, .bottom])
+        // A keyboard comes up only over a sheet (制印): the desk under it stays as it is.
+        .ignoresSafeArea(.keyboard)
     }
 
     /// The Duo's upright dock: the bar's buttons along its top, then the inkstone and the water
@@ -297,6 +319,12 @@ struct DeskView: View {
         let brushWidth: CGFloat = height == nil ? 230 : 200
         let left = width - 24 - 2 * padding - brushWidth - 16
         let bowl = min(height == nil ? 210 : 240, (left - 18) / 2)
+        // The brushes stand about as tall as the bowls, the gauge and the paper beside them do,
+        // or as the half below the crease leaves them: fewer of them rather than a taller dock.
+        let paper = min(130, left * 0.36) / 2.0.squareRoot() + 20
+        let beside = bowl + 16 + paper
+        let room = max(beside * Self.brushOverhang, height.map { $0 - 12 - 2 * padding - 40 - 2 * 18 } ?? 0)
+        let brushes = BrushDock.count(fitting: room, scale: dockScale)
         return VStack(spacing: 18) {
             tallButtons
             if height != nil { Spacer(minLength: 0) }
@@ -312,7 +340,7 @@ struct DeskView: View {
                     }
                 }
                 .frame(width: left)
-                brushDock
+                brushDock(count: brushes)
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -padding)
                     .touchesInside()
@@ -399,6 +427,7 @@ struct DeskView: View {
             .modifier(clearConfirmation)
         if store.isSample(artwork) {
             tallButton("恢复范例", "arrow.counterclockwise", width: width) { confirmingReset = true }
+                .modifier(resetConfirmation)
         }
         tallButton("字帖：铺一张图片照着写", "photo", width: width) { panel = .copybook }
             .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
@@ -436,7 +465,7 @@ struct DeskView: View {
         let side = sideBowl + 52 + 12
         let across = size.width - 24 - 28 - 250 - 24 - 6 * 12 - 10
         let bottomBowl = max(72, min(170, across / 2.7))
-        let bottom = max(bottomBowl + 64, bottomBowl + 30 + 28, brushHeight + 28) + 12
+        let bottom = max(bottomBowl + 64, bottomBowl + 30 + 28, BrushDock.height(scale: dockScale, count: bottomBrushes(bowl: bottomBowl)) + 28) + 12
         /// The sheet's area fitted into a free space, 16 clear of its edges as the canvas does.
         func shown(_ w: CGFloat, _ h: CGFloat) -> CGFloat {
             let fw = max(0, min(w - 32, (h - 32) * aspect))
@@ -451,8 +480,35 @@ struct DeskView: View {
     /// two bowls, the gauge, the brushes, the paper (about 0.7 of a bowl, and its label) and the
     /// gaps, padding and margins would not fit otherwise.
     private func sideBowl(height: CGFloat) -> CGFloat {
+        min(176, height * 0.165, sideBowl(height: height, brushes: sideBrushes(height: height)))
+    }
+
+    /// The bowls' size down the side with so many brushes on the rest, were the height all that
+    /// held them back.
+    private func sideBowl(height: CGFloat, brushes: Int) -> CGFloat {
         let fixed: CGFloat = 24 + 28 + 22 + 6 * 10 + 20
-        return min(176, height * 0.165, (height - fixed - brushHeight) / 2.71)
+        return (height - fixed - BrushDock.height(scale: dockScale, count: brushes)) / 2.71
+    }
+
+    /// How many brushes lie on the rest down the side: as many as leave the bowls near enough
+    /// the size they would have with the room to spare.
+    private func sideBrushes(height: CGFloat) -> Int {
+        let wanted = min(176, height * 0.165) * 0.85
+        return (1...BrushKind.presets.count).last { sideBowl(height: height, brushes: $0) >= wanted } ?? 1
+    }
+
+    /// How many brushes lie on the rest along the bottom: as many as stand about as tall as
+    /// the bowls make the dock, so that the sheet above keeps the room.
+    private func bottomBrushes(bowl: CGFloat) -> Int {
+        BrushDock.count(fitting: (bowl + 64 - 28) * Self.brushOverhang, scale: dockScale)
+    }
+
+    /// How much taller than what lies beside them the brushes may stand before one is put away.
+    private static let brushOverhang: CGFloat = 1.08
+
+    /// Bigger brushes where the screen has the room.
+    private var dockScale: CGFloat {
+        compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
     }
 
     /// What covers the canvas's edges, in screen terms (leading is the left edge): the bar
@@ -564,6 +620,7 @@ struct DeskView: View {
                     .modifier(clearConfirmation)
                 if store.isSample(artwork) {
                     Button { confirmingReset = true } label: { Label("恢复范例", systemImage: "arrow.counterclockwise") }
+                        .modifier(resetConfirmation)
                 }
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
                     .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
@@ -622,15 +679,20 @@ struct DeskView: View {
     /// Asks before the sheet is thrown away for a fresh one.
     private var clearConfirmation: some ViewModifier { ClearConfirmation(shown: $confirmingClear) { changeSheet { canvas.clear() } } }
 
+    /// Asks before a sample goes back to how it came. Like the one above it hangs on the button
+    /// that asks, or on the desk where that button sits in a menu: on an iPad the question comes
+    /// up as a popover, and one hung on the whole desk has nowhere to show.
+    private var resetConfirmation: some ViewModifier { ResetConfirmation(shown: $confirmingReset, reset: resetSample) }
+
     private var sheet: some View {
         let insets = sheetInsets
         return PaperCanvas(controller: canvas, brush: session.brushState, insets: insets)
             .opacity(sheetHidden ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                 canvasFrame = $0
-                onCanvasFrame(restFrame)
+                onCanvasFrame(restFrame, sheetAspect)
             }
-            .onChanged(of: restFrame) { onCanvasFrame($0) }
+            .onChanged(of: restFrame) { onCanvasFrame($0, sheetAspect) }
             .overlay(alignment: .bottom) { if canvas.placingCopybook { placingBar.padding(.bottom, insets.bottom) } }
             .overlay(alignment: .bottom) {
                 if sealing, !canvas.placingCopybook {
@@ -822,7 +884,7 @@ struct DeskView: View {
                 .padding(.top, landscape ? 6 : 0)
             Spacer(minLength: 0)
             if landscape {
-                brushDock
+                brushDock(count: sideBrushes(height: size.height), margin: onLeft ? 12 : 0)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, -14)
                     .touchesInside()
@@ -833,7 +895,7 @@ struct DeskView: View {
                 // landscape: only the heads, the handles running off the dock's edge.
                 paperCorner(landscape: false).frame(height: bowl + 30)
                 Spacer(minLength: 0)
-                brushDock
+                brushDock(count: bottomBrushes(bowl: bowl))
                     .frame(width: brushWidth, alignment: .leading)
                     .padding(.trailing, -14)
                     .touchesInside()
@@ -861,6 +923,10 @@ struct DeskView: View {
         let brushWidth: CGFloat = 178
         let left = max(120, size.width - 24 - 24 - brushWidth - 10)
         let bowl = (left - 10) / 2
+        // The brushes stand about as tall as the bowls, the gauge and the paper beside them:
+        // fewer of them on a narrow screen, rather than a dock taller than the rest needs.
+        let beside = bowl + 10 + 14 + 10 + left * 0.66 / 2.0.squareRoot() + 20
+        let brushes = BrushDock.count(fitting: beside * Self.brushOverhang, scale: dockScale)
         return HStack(alignment: .center, spacing: 10) {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
@@ -871,7 +937,7 @@ struct DeskView: View {
                 paperCorner(landscape: true).frame(width: left * 0.66)
             }
             .frame(width: left)
-            brushDock
+            brushDock(count: brushes)
                 .frame(width: brushWidth, alignment: .leading)
                 .padding(.trailing, -12)
                 .touchesInside()
@@ -885,10 +951,9 @@ struct DeskView: View {
         .padding([.horizontal, .bottom], 12)
     }
 
-    private var brushDock: some View {
-        // Bigger brushes where the screen has the room.
-        let dockScale: CGFloat = compact ? 0.8 : UIScreen.main.bounds.height > 950 || UIScreen.main.bounds.width > 1300 ? 1.3 : 1.1
-        var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, sealing: sealing) { kind in
+    /// `margin`: how far in from the layer's left edge the dock itself starts.
+    private func brushDock(count: Int, margin: CGFloat = 12) -> some View {
+        var dock = BrushDock(session: session, meter: session.meter, scale: dockScale, count: count, sealing: sealing) { kind in
             if sealing {
                 // Taking a brush puts the seal down.
                 sealing = false
@@ -921,11 +986,19 @@ struct DeskView: View {
             }
         }
         dock.sealPanel = panelBinding(.seal)
+        dock.leading = dockFrame.width > 1 ? dockFrame.minX + margin : nil
         dock.onSealFrame = { canvas.setSealRest($0) }
         dock.sealSolid = SealArt.solid
-        dock.sealChoices = AnyView(SealPanel(hand: sealHand) { panel = nil }.panelBackground())
+        dock.sealChoices = AnyView(SealPanel(hand: sealHand, onPick: { panel = nil }, onMake: {
+            wantsSealMaker = true
+            panel = nil
+        }).panelBackground().onDisappear {
+            // Only once the panel has gone: a sheet does not come up over one that is leaving.
+            guard wantsSealMaker else { return }
+            wantsSealMaker = false
+            makingSeal = true
+        })
         return dock
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !compact { brushHeight = $0 } }
         .popover(isPresented: panelBinding(.brush), arrowEdge: .trailing) { BrushPanel(session: session).panelBackground() }
         // On a view of its own: two popovers on one view do not both present.
         .background {
@@ -1188,13 +1261,32 @@ struct DeskView: View {
 
     // MARK: Loading & saving
 
-    private func open() {
+    /// The work the desk opens with. Its ink is read off the main thread, so the sheet flying in
+    /// from the gallery is not held up; until it is down, nothing on the desk is touched or saved.
+    private func lay() async {
+        let active = NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification)
+        let sheet = await store.loadSheet(for: artwork)
+        // Left for the background meanwhile: the system turns away what is sent to the GPU from
+        // there, and the sheet would be called laid with its paper or its ink missing. What was
+        // read is kept, and goes on the sheet when the app is back.
+        if UIApplication.shared.applicationState == .background {
+            for await _ in active { break }
+        }
+        guard !Task.isCancelled else { return }
+        open(sheet)
+        laid = true
+        onLaid()
+    }
+
+    /// Puts `artwork` on the desk, with its ink as given or else read here and now.
+    private func open(_ sheet: (ink: Data?, fine: Data?, recording: InkRecording?)? = nil) {
+        let sheet = sheet ?? (store.loadInk(for: artwork), store.loadFine(for: artwork), store.loadRecording(for: artwork))
         store.editing = artwork.id
         canvas.setPaper(artwork.paper)
         canvas.setGuide(artwork.guide)
         canvas.setEvaporation(session.ink.evaporation)
-        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: store.loadInk(for: artwork),
-                      fine: store.loadFine(for: artwork), recording: store.loadRecording(for: artwork))
+        canvas.layOut(widthCM: artwork.widthCM, heightCM: artwork.heightCM, ink: sheet.ink,
+                      fine: sheet.fine, recording: sheet.recording)
         setDecor()
         // The snow lies again as deep as it had grown when the work was put away.
         canvas.setSnow(snow, settled: artwork.snow?.fill ?? 0)
@@ -1263,6 +1355,8 @@ struct DeskView: View {
         saveTask?.cancel()
         // Whatever is on the desk while a sample is put back is not to be kept.
         if resetting { return }
+        // Nor a sheet still bare, its ink not yet read: that would be saved over the ink.
+        guard laid else { return }
         let allowGPU = canUseGPU
         // How deep the snow lies now goes with the work, and into its thumbnail.
         let fill = artwork.snow != nil ? canvas.snowFill : nil
@@ -1302,6 +1396,21 @@ private extension View {
     /// Duo held sideways the bar's buttons stand in a column just past the dock, and a finger
     /// meant for them would pick up a brush instead.
     func touchesInside() -> some View { contentShape(Rectangle()) }
+}
+
+/// "Put the sample back as it was?"
+private struct ResetConfirmation: ViewModifier {
+    @Binding var shown: Bool
+    let reset: () -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("恢复成范例原样？", isPresented: $shown, titleVisibility: .visible) {
+            Button("恢复范例", role: .destructive, action: reset)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。")
+        }
+    }
 }
 
 /// "Lay a new sheet? The writing will be lost."

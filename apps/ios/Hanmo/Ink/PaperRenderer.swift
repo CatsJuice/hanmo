@@ -1,3 +1,4 @@
+import Accelerate
 import Metal
 import QuartzCore
 import UIKit
@@ -603,8 +604,12 @@ final class PaperRenderer {
         }
     }
 
-    private func backupFineRegion(_ blit: MTLBlitCommandEncoder, _ box: Box) {
-        guard let fine, let content = fineContent, let hit = Self.intersect(box, content) else { return }
+    /// Keeps what the detail layer holds inside `box`, tile by tile, before the open step writes
+    /// to it directly. Only where there is ink to lose, unless `beyondContent`: what lays ink down
+    /// where there was none (a seal) needs the bare sheet kept too, to be taken back to it.
+    private func backupFineRegion(_ blit: MTLBlitCommandEncoder, _ box: Box, beyondContent: Bool = false) {
+        guard let fine, let content = beyondContent ? (0, 0, fineWidth, fineHeight) : fineContent,
+              let hit = Self.intersect(box, content) else { return }
         let ts = Self.fineTileSize
         let cols = max(1, (fineWidth + ts - 1) / ts)
         let rows = max(1, (fineHeight + ts - 1) / ts)
@@ -993,18 +998,9 @@ final class PaperRenderer {
         let fb: Box = (max(0, Int(Float(box.x0) * fineScale)), max(0, Int(Float(box.y0) * fineScale)),
                        min(fineWidth, Int((Float(box.x1) * fineScale).rounded(.up))), min(fineHeight, Int((Float(box.y1) * fineScale).rounded(.up))))
         // The detail layer is written directly, so what it held is kept first, as for the rubber.
-        if stepOpen, let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
-            let kept = pendingFine
-            let all = Self.union(kept?.box, fb)
-            if kept == nil || all != kept!.box, let blit = cb.makeBlitCommandEncoder() {
-                let snap = snapshot(blit, of: fine, all)
-                if let kept {
-                    copyBox(blit, from: kept.tex, at: (0, 0), size: (kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0),
-                            to: snap, at: (kept.box.x0 - all.x0, kept.box.y0 - all.y0))
-                }
-                blit.endEncoding()
-                pendingFine = (all, snap)
-            }
+        if stepOpen, fb.x1 > fb.x0, fb.y1 > fb.y0, let blit = cb.makeBlitCommandEncoder() {
+            backupFineRegion(blit, fb, beyondContent: true)
+            blit.endEncoding()
         }
         func uniforms(_ scale: Float) -> SealUniforms {
             SealUniforms(rect: SIMD4(center.x, center.y, size.x / 2, size.y / 2) * scale,
@@ -1525,7 +1521,7 @@ final class PaperRenderer {
         data.withUnsafeBytes { raw in
             let pixels = raw.baseAddress! + headerBytes
             // Gold is a number below zero in alpha: as a half float, one with its sign bit set.
-            hasGold = (0..<(w * h)).contains { pixels.loadUnaligned(fromByteOffset: $0 * 8 + 6, as: UInt16.self) > 0x8000 }
+            hasGold = Self.holdsGold(pixels, count: w * h)
             if fullW == fineWidth, fullH == fineHeight {
                 fine.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 8)
                 fineContent = (x, y, x + w, y + h)
@@ -1551,6 +1547,30 @@ final class PaperRenderer {
             fineContent = (max(0, Int(Double(x) * sx)), max(0, Int(Double(y) * sy)),
                            min(fineWidth, Int((Double(x + w) * sx).rounded(.up))), min(fineHeight, Int((Double(y + h) * sy).rounded(.up))))
         }
+    }
+
+    /// Whether any of `count` RGBA16F pixels has gold in it: a number below zero in alpha, as a
+    /// half float one with its sign bit set. Every pixel of a sheet is looked at on the way to
+    /// the desk, so this is done a block at a time by vDSP rather than one by one.
+    private static func holdsGold(_ pixels: UnsafeRawPointer, count: Int) -> Bool {
+        let alpha = pixels + 6
+        guard Int(bitPattern: alpha) % MemoryLayout<UInt16>.alignment == 0 else {
+            return (0..<count).contains { alpha.loadUnaligned(fromByteOffset: $0 * 8, as: UInt16.self) > 0x8000 }
+        }
+        let halves = alpha.assumingMemoryBound(to: UInt16.self)
+        let block = 1 << 16
+        var floats = [Float](repeating: 0, count: block)
+        var at = 0
+        while at < count {
+            let n = min(block, count - at)
+            var most: Float = 0
+            // Every fourth half is an alpha.
+            vDSP_vfltu16(halves + at * 4, 4, &floats, 1, vDSP_Length(n))
+            vDSP_maxv(floats, 1, &most, vDSP_Length(n))
+            if most > 0x8000 { return true }
+            at += n
+        }
+        return false
     }
 
     /// Files from before there was gold hold the strokes' cover, above zero, where gold now goes.

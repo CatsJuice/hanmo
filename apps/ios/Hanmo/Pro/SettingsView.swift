@@ -8,6 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: ArtworkStore
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var paywall: PaywallReason?
 
@@ -63,11 +64,33 @@ struct SettingsView: View {
                 .padding(.top, 28)
                 SettingsFootnote(text: Text(cloudFooter))
 
+                SettingsCard {
+                    // To the store's page: the system's own question cannot be had on demand.
+                    Button {
+                        openURL(ReviewPrompt.writeURL)
+                    } label: {
+                        SettingsRow(symbol: "star.fill", title: "给翰墨评分") {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(SettingsRowButtonStyle())
+                }
+                .padding(.top, 28)
+
                 VStack(spacing: 14) {
                     MadeWithAirBuild()
                     (Text("版本") + Text(verbatim: " \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
+                    // The seal script is another's work, used under a licence that asks for this.
+                    Link(destination: SealScript.creditURL) {
+                        Text("篆书字体：崇羲篆體 © 中央研究院，CC BY-ND 3.0 TW")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)

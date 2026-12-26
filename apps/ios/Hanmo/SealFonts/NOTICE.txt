@@ -1,0 +1,10 @@
+崇羲篆體 (Chongxi Small Seal Script) — chongxi_seal.otf
+
+Copyright © 中央研究院 (Academia Sinica).
+Source: https://xiaoxue.iis.sinica.edu.tw/chongxi/
+Terms: https://xiaoxue.iis.sinica.edu.tw/chongxi/copyright.htm
+
+Licensed under Creative Commons Attribution-NoDerivs 3.0 Taiwan (CC BY-ND 3.0 TW):
+https://creativecommons.org/licenses/by-nd/3.0/tw/legalcode
+
+The font file is distributed here whole and unmodified.

@@ -33,22 +33,40 @@ enum SealArt {
         /// right, bottom right, bottom left), in the same shares. The face reads backward, so
         /// they do not run the way a picture's corners do.
         let corners: [CGPoint]
+        /// Nothing is cut in the face of this picture: it is the stone alone, and what is cut
+        /// in the seal is laid over it.
+        var plain = false
     }
 
     static func face(of seal: Seal) -> Face? {
         if let kept = faces[seal.id] { return kept }
+        // Only the seals the app comes with have a picture of their own.
+        if !seal.made, let own = face(named: seal.id) {
+            faces[seal.id] = own
+            return own
+        }
+        guard let url = seal.faceURL, let print = UIImage(contentsOfFile: url.path) else { return nil }
+        let name = print.size.width < print.size.height * 0.75 ? "blank-tall" : "blank"
+        guard var bare = face(named: name) else { return nil }
+        bare.plain = true
+        faces[seal.id] = bare
+        return bare
+    }
+
+    private static func face(named name: String) -> Face? {
+        if let kept = faces["#" + name] { return kept }
         struct Place: Decodable {
             let corners: [[Double]]
             let on: [Double]
         }
-        guard let bare = picture("face-\(seal.id)"), let pasted = picture("face-\(seal.id)-on"),
-              let url = Bundle.main.url(forResource: "face-\(seal.id)", withExtension: "json", subdirectory: "Seals"),
+        guard let bare = picture("face-\(name)"), let pasted = picture("face-\(name)-on"),
+              let url = Bundle.main.url(forResource: "face-\(name)", withExtension: "json", subdirectory: "Seals"),
               let data = try? Data(contentsOf: url), let place = try? JSONDecoder().decode(Place.self, from: data),
               place.corners.count == 4, place.corners.allSatisfy({ $0.count == 2 }), place.on.count == 4 else { return nil }
         let face = Face(bare: bare, pasted: pasted,
                         pastedFrame: CGRect(x: place.on[0], y: place.on[1], width: place.on[2], height: place.on[3]),
                         corners: place.corners.map { CGPoint(x: $0[0], y: $0[1]) })
-        faces[seal.id] = face
+        faces["#" + name] = face
         return face
     }
     private static var faces: [String: Face] = [:]
