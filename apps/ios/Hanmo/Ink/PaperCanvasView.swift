@@ -77,7 +77,13 @@ final class CanvasController: ObservableObject {
     /// Settled ink layers, how they were written, and a thumbnail, for saving.
     func export() -> (ink: Data, fine: Data?, recording: InkRecording?, width: Int, height: Int, thumbnail: UIImage?)? {
         guard let view, let renderer = view.renderer, let ink = renderer.inkData() else { return nil }
-        let fine = renderer.fineData()
+        let fine: Data?
+        if !Perf.noFine, renderer.fineWidth > 0, renderer.fineHeight > 0 {
+            guard let mergedFine = renderer.fineData() else { return nil }
+            fine = mergedFine
+        } else {
+            fine = nil
+        }
         view.syncHistory()
         return (ink, fine, view.recorder.recording, renderer.width, renderer.height, thumbnail())
     }
