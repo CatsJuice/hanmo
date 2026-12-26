@@ -102,15 +102,6 @@ struct GalleryView: View {
             }
             Button("取消", role: .cancel) { renamingFolder = nil }
         }
-        .confirmationDialog("删除「\(deleting?.title ?? "")」？此操作无法撤销",
-                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let work = deleting { store.delete(work) }
-                deleting = nil
-            }
-            Button("取消", role: .cancel) { deleting = nil }
-        }
     }
 
     @ViewBuilder
@@ -394,7 +385,9 @@ struct GalleryView: View {
             }
         }
         .draggable(work.id.uuidString) {
-            thumbnail(work).frame(width: 150)
+            // The picture carried under the finger is drawn outside the gallery: on iOS 17 it has
+            // none of the gallery's environment, and a couplet's picture asks for the store.
+            thumbnail(work).frame(width: 150).environmentObject(store)
         }
         .contextMenu {
             // Not until its ink is down.
@@ -442,6 +435,17 @@ struct GalleryView: View {
                     Label("删除", systemImage: "trash")
                 }
             }
+        }
+        // Hung on the work itself: on an iPad the question comes up as a popover, and one hung on
+        // the whole gallery has nowhere to show.
+        .confirmationDialog("删除「\(work.title)」？此操作无法撤销",
+                            isPresented: Binding(get: { deleting?.id == work.id }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                store.delete(work)
+                deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
         }
     }
 

@@ -113,6 +113,7 @@ struct DeskView: View {
                         Color.clear.popover(isPresented: panelBinding(.pen)) { PenPanel(session: session).panelBackground() }
                         Color.clear.popover(isPresented: panelBinding(.effects)) { EffectsPanel(session: session, snow: $artwork.snow, preview: { canvas.setSnow($0) }).panelBackground() }
                         Color.clear.modifier(clearConfirmation)
+                        Color.clear.modifier(resetConfirmation)
                     }
                 }
                 // The desk runs on under the bar.
@@ -136,12 +137,6 @@ struct DeskView: View {
         }
         .overlay { dockLayer }
         .overlay { if resetting { resetCover } }
-        .confirmationDialog("恢复成范例原样？", isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button("恢复范例", role: .destructive, action: resetSample)
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。")
-        }
         .overlay(alignment: .top) {
             coupletSwitcher
                 .padding(.top, (ownBar ? Self.topButtonsBottom : bars.top) + 6)
@@ -370,6 +365,7 @@ struct DeskView: View {
             .modifier(clearConfirmation)
         if store.isSample(artwork) {
             tallButton("恢复范例", "arrow.counterclockwise", width: width) { confirmingReset = true }
+                .modifier(resetConfirmation)
         }
         tallButton("字帖：铺一张图片照着写", "photo", width: width) { panel = .copybook }
             .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
@@ -535,6 +531,7 @@ struct DeskView: View {
                     .modifier(clearConfirmation)
                 if store.isSample(artwork) {
                     Button { confirmingReset = true } label: { Label("恢复范例", systemImage: "arrow.counterclockwise") }
+                        .modifier(resetConfirmation)
                 }
                 Button { panel = .copybook } label: { Label("字帖：铺一张图片照着写", systemImage: "photo") }
                     .popover(isPresented: panelBinding(.copybook)) { copybookPanel }
@@ -592,6 +589,11 @@ struct DeskView: View {
 
     /// Asks before the sheet is thrown away for a fresh one.
     private var clearConfirmation: some ViewModifier { ClearConfirmation(shown: $confirmingClear) { changeSheet { canvas.clear() } } }
+
+    /// Asks before a sample goes back to how it came. Like the one above it hangs on the button
+    /// that asks, or on the desk where that button sits in a menu: on an iPad the question comes
+    /// up as a popover, and one hung on the whole desk has nowhere to show.
+    private var resetConfirmation: some ViewModifier { ResetConfirmation(shown: $confirmingReset, reset: resetSample) }
 
     private var sheet: some View {
         let insets = sheetInsets
@@ -1148,6 +1150,21 @@ private extension View {
     /// Duo held sideways the bar's buttons stand in a column just past the dock, and a finger
     /// meant for them would pick up a brush instead.
     func touchesInside() -> some View { contentShape(Rectangle()) }
+}
+
+/// "Put the sample back as it was?"
+private struct ResetConfirmation: ViewModifier {
+    @Binding var shown: Bool
+    let reset: () -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("恢复成范例原样？", isPresented: $shown, titleVisibility: .visible) {
+            Button("恢复范例", role: .destructive, action: reset)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("纸张、尺寸、格子、装饰和字迹都回到范例原来的样子，之后写的和改的都会丢掉。")
+        }
+    }
 }
 
 /// "Lay a new sheet? The writing will be lost."
