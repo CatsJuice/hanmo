@@ -249,8 +249,11 @@ struct DeskView: View {
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { deskSize = $0 }
-        .background { HingeReader(partlyOpen: $hingeBent) }
-        .background { ScreenCornerReader(corners: $screenCorners).ignoresSafeArea() }
+        // Before iOS 18 a UIKit view in SwiftUI takes every touch within its frame, whatever its
+        // own `isUserInteractionEnabled` says: these two cover the sheet, and would keep the
+        // brush off it.
+        .background { HingeReader(partlyOpen: $hingeBent).allowsHitTesting(false) }
+        .background { ScreenCornerReader(corners: $screenCorners).ignoresSafeArea().allowsHitTesting(false) }
         .animation(.spring(duration: 0.45, bounce: 0.12), value: folded)
         // Beside the column down the right, the dock along the bottom runs on under it, to the
         // screen's edge.
