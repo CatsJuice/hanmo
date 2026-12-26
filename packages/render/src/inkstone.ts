@@ -54,11 +54,12 @@ export class Inkstone {
   private lastFrame = 0;
   private flowUntil = 0;
   private dyeUntil = 0;
+  private poolDye = 0;
   private rippleUntil = 0;
   private filmUntil = 0;
   private dirty = true;
   private steppedOnce = false;
-  private waterDirty = false;
+  private lastWaterMurk: Vec2 | [number, number, number];
   private readonly start = now();
   private disposed = false;
 
@@ -104,6 +105,7 @@ export class Inkstone {
     this.wave = [t(), t()];
     this.dvg = t(f.r16f);
     this.film = [t(f.r16f, FILM_GRID), t(f.r16f, FILM_GRID)];
+    this.lastWaterMurk = brush.waterMurk;
     for (const x of [...this.vel, ...this.prs, ...this.dye, ...this.wave, ...this.film, this.dvg]) x.clear();
   }
 
@@ -114,17 +116,18 @@ export class Inkstone {
     this.gl.deleteVertexArray(this.vao);
   }
 
-  /** Clears stirred flow, dye streaks and surface ripples (e.g. when replacing murky water). */
+  /** Clears stirred flow, dye streaks and surface ripples (e.g. when replacing water). */
   clearLiquid() {
     if (this.disposed) return;
     for (const x of [...this.vel, ...this.prs, ...this.dye, ...this.wave, this.dvg]) x.clear();
     this.flowUntil = 0;
     this.dyeUntil = 0;
+    this.poolDye = 0;
     this.rippleUntil = 0;
     this.velocity[0] = 0;
     this.velocity[1] = 0;
     this.impulse = 0;
-    this.waterDirty = false;
+    this.lastWaterMurk = this.brush.waterMurk;
     this.dirty = true;
   }
 
@@ -135,17 +138,20 @@ export class Inkstone {
     return (
       this.dirty ||
       this.touching ||
-      (this.tuftVisible && !this.hovering && t - this.liftTime <= 1.25) ||
+      (this.tuftVisible && !this.hovering) ||
       t < this.flowUntil ||
-      t < this.dyeUntil ||
+      (this.poolDye > 0 && t < this.dyeUntil) ||
       t < this.rippleUntil ||
       t < this.filmUntil
     );
   }
 
   wake() {
-    if (this.water && this.waterDirty && this.brush.waterMurk[0] === 0 && this.brush.waterMurk[1] === 0 && this.brush.waterMurk[2] === 0) {
-      this.clearLiquid();
+    if (this.water && this.brush.waterMurk !== this.lastWaterMurk) {
+      this.lastWaterMurk = this.brush.waterMurk;
+      if (this.brush.waterMurk[0] === 0 && this.brush.waterMurk[1] === 0 && this.brush.waterMurk[2] === 0) {
+        this.clearLiquid();
+      }
     }
     this.dirty = true;
     this.onWake?.();
@@ -299,9 +305,6 @@ export class Inkstone {
       if (this.water) releasing = this.brush.rinse(dt, Math.min(1, speed * 1.2));
       else this.brush.dip(dt, this.press);
     }
-    if (this.water && (releasing || this.brush.waterMurk[0] + this.brush.waterMurk[1] + this.brush.waterMurk[2] > 0)) {
-      this.waterDirty = true;
-    }
 
     const kind = this.brush.kind;
     const rootRadius = Math.max(0.012, (this.brush.maxWidthCM * 0.42) / DIAMETER_CM);
@@ -362,8 +365,12 @@ export class Inkstone {
     this.uOrigin[2] = this.gold;
     this.uOrigin[3] = 0;
 
+    const injectingDye = inPool && (this.water ? releasing : speed > 1e-4);
     if (inPool && speed > 1e-4) this.flowUntil = t + 6;
-    if (inPool && (this.water ? releasing : speed > 1e-4)) this.dyeUntil = t + 6;
+    if (injectingDye) {
+      this.poolDye = 1;
+      this.dyeUntil = t + 6;
+    }
     if (rippleImpulse !== 0) this.rippleUntil = t + 5;
     if (onWall && this.filmLevel > 0.001) this.filmUntil = t + 6;
 
@@ -372,7 +379,7 @@ export class Inkstone {
     this.impulse = 0;
 
     const runFlow = t < this.flowUntil;
-    const runDye = t < this.dyeUntil;
+    const runDye = this.poolDye > 0 && (t < this.dyeUntil || runFlow);
     const runFilm = t < this.filmUntil;
     const runWave = t < this.rippleUntil;
 
@@ -405,6 +412,15 @@ export class Inkstone {
       if (runDye) {
         this.run(P.dye, this.dye[1], 'uDye', this.dye[0], 'uVel', this.vel[0]);
         this.swap(this.dye);
+        if (!injectingDye) {
+          this.poolDye *= Math.max(0, 1 - (this.gold ? 0.12 : 0.35) * dt);
+          if (this.poolDye < 0.003) {
+            this.dye[0].clear();
+            this.dye[1].clear();
+            this.poolDye = 0;
+            this.dyeUntil = 0;
+          }
+        }
       }
       if (runFilm) {
         this.run(P.film, this.film[1], 'uFilmT', this.film[0]);

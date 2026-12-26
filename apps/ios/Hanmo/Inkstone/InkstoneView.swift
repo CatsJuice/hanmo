@@ -167,6 +167,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
     // Each field runs only until its motion has settled back to rest.
     private var flowUntil: CFTimeInterval = 0
     private var dyeUntil: CFTimeInterval = 0
+    private var poolDye: Float = 0
     private var rippleUntil: CFTimeInterval = 0
     private var filmUntil: CFTimeInterval = 0
     private var needsRedraw = true
@@ -288,6 +289,7 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         clearTextures(targets)
         flowUntil = 0
         dyeUntil = 0
+        poolDye = 0
         rippleUntil = 0
         velocity = .zero
         impulse = 0
@@ -465,8 +467,8 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         let sway = swayUV()
         let swinging = simd_length_squared(slosh) + simd_length_squared(sloshSpeed) * 0.005 > 0.0004
         if swinging || sway != .zero { rippleUntil = max(rippleUntil, now + 5) }
-        let liftActive = tuftVisible && !touching && !hovering && now - liftTime <= 1.25
-        let simActive = now < flowUntil || now < dyeUntil || now < rippleUntil || now < filmUntil || swinging || sway != .zero
+        let liftActive = tuftVisible && !touching && !hovering
+        let simActive = now < flowUntil || (poolDye > 0 && now < dyeUntil) || now < rippleUntil || now < filmUntil || swinging || sway != .zero
         if !needsRedraw && !touching && !simActive && !liftActive {
             lastFrame = now
             isPaused = true
@@ -522,15 +524,20 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         }
         u.sway = SIMD4(sway.x * 0.03, sway.y * 0.03, slosh.x, slosh.y)
 
+        let injectingDye = inPool && (water ? releasing : speed > 1e-4)
         if inPool && speed > 1e-4 { flowUntil = now + 6 }
-        if inPool && (water ? releasing : speed > 1e-4) { dyeUntil = now + 6 }
+        if injectingDye {
+            poolDye = 1
+            dyeUntil = now + 6
+        }
         if u.brushInk.w != 0 { rippleUntil = max(rippleUntil, now + 5) }
         if onWall && u.film.x > 0.001 { filmUntil = now + 6 }
 
         filmLevel = 0
         impulse = 0
 
-        if now < flowUntil {
+        let runFlow = now < flowUntil
+        if runFlow {
             run(cb, advectPSO, target: vel[1], textures: [vel[0]], uniforms: &u)
             vel.swapAt(0, 1)
             run(cb, divergencePSO, target: dvg, textures: [vel[0]], uniforms: &u)
@@ -541,9 +548,25 @@ final class InkstoneView: MTKView, MTKViewDelegate {
             run(cb, projectPSO, target: vel[1], textures: [vel[0], prs[0]], uniforms: &u)
             vel.swapAt(0, 1)
         }
-        if now < dyeUntil {
+        if poolDye > 0 && (now < dyeUntil || runFlow) {
             run(cb, dyePSO, target: dye[1], textures: [dye[0], vel[0]], uniforms: &u)
             dye.swapAt(0, 1)
+            if !injectingDye {
+                let decay: Float = u.metal.x > 0.5 ? 0.12 : 0.35
+                poolDye *= max(0, 1 - decay * dt)
+                if poolDye < 0.003 {
+                    for tex in dye {
+                        let rp = MTLRenderPassDescriptor()
+                        rp.colorAttachments[0].texture = tex
+                        rp.colorAttachments[0].loadAction = .clear
+                        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                        rp.colorAttachments[0].storeAction = .store
+                        cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
+                    }
+                    poolDye = 0
+                    dyeUntil = 0
+                }
+            }
         }
         if now < rippleUntil {
             // The surface is stepped per sixtieth of a second, so ripples travel as fast at
@@ -573,8 +596,8 @@ final class InkstoneView: MTKView, MTKViewDelegate {
         // Settling ripples can run at half rate.
         let rate = touching || hovering ? 60 : 30
         if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
-        let keepAwake = touching || (tuftVisible && !hovering && now - liftTime <= 1.25)
-            || now < flowUntil || now < dyeUntil || now < rippleUntil || now < filmUntil
+        let keepAwake = touching || (tuftVisible && !hovering)
+            || now < flowUntil || (poolDye > 0 && now < dyeUntil) || now < rippleUntil || now < filmUntil
             || swinging || sway != .zero
         if !keepAwake { isPaused = true }
     }
