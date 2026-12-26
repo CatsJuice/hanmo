@@ -1,4 +1,9 @@
+import CryptoKit
 import SwiftUI
+
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
 
 /// File-backed library of works: `Documents/works/<id>/{meta.json, ink.bin, fine.bin, strokes.bin, thumb.jpg}`.
 @MainActor
@@ -15,6 +20,8 @@ final class ArtworkStore: ObservableObject {
 
     /// Where syncing with iCloud stands, for the gallery to show.
     @Published private(set) var cloudState = CloudSync.State.off
+    /// Non-nil when the most recent disk write failed (e.g. out of storage space).
+    @Published var lastSaveError: String?
     /// The work open on the desk: syncing leaves it alone until it is closed.
     var editing: UUID? {
         didSet { if editing != oldValue { sync() } }
@@ -22,6 +29,33 @@ final class ArtworkStore: ObservableObject {
 
     private let root: URL
     private let cloud: CloudSync
+    private var memoryWarningObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    private var preparingInk = false
+
+    private struct PendingInk {
+        var seq: UInt64
+        var writeToken: UInt64
+        var raw: Data
+        var fine: Data?
+        var recording: InkRecording?
+    }
+    private var saveSeq: UInt64 = 0
+    /// Latest ink payload still compressing on disk, so switching couplet sheets or sharing
+    /// immediately after writing reads fresh ink instead of stale or missing files.
+    private var pendingInk: [UUID: PendingInk] = [:]
+    private var saveChain: [UUID: Task<Void, Never>] = [:]
+
+    var hasUnsavedInk: Set<UUID> { Set(pendingInk.keys) }
+
+    /// Tries again to write the ink whose last save failed (the disk was full, say): it is
+    /// still held here. Called when the app comes back to the front, and before a pass of syncing.
+    func retryFailedSaves() {
+        for (id, pending) in pendingInk where saveChain[id] == nil {
+            guard let work = works.first(where: { $0.id == id }) else { continue }
+            saveInk(pending.raw, fine: pending.fine, recording: pending.recording, thumbnail: thumbnails[id], for: work)
+        }
+    }
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -33,6 +67,20 @@ final class ArtworkStore: ObservableObject {
         prepareInk()
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.loaded.removeAll()
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.retryFailedSaves()
+            }
+        }
         setCloud(ProStore.cloudWanted)
     }
 
@@ -78,8 +126,23 @@ final class ArtworkStore: ObservableObject {
         guard let source = sampleSource(work.id),
               let data = try? Data(contentsOf: source.appendingPathComponent("meta.json")),
               var fresh = try? JSONDecoder().decode(Artwork.self, from: data) else { return nil }
+        let id = work.id
+        saveSeq &+= 1
+        let resetToken = cloud.beginWriting(id)
+        if let old = pendingInk.removeValue(forKey: id) {
+            cloud.endWriting(id, token: old.writeToken)
+        }
+        defer {
+            cloud.endWriting(id, token: resetToken)
+            sync()
+        }
+        if let inflight = saveChain[id] {
+            inflight.cancel()
+            _ = await inflight.value
+            saveChain[id] = nil
+        }
         let fm = FileManager.default
-        let here = dir(work.id)
+        let here = dir(id)
         try? fm.createDirectory(at: here, withIntermediateDirectories: true)
         // Everything of its own goes (ink, its detail, a copybook), and the sample's files come back.
         for file in (try? fm.contentsOfDirectory(at: here, includingPropertiesForKeys: nil)) ?? [] {
@@ -89,15 +152,15 @@ final class ArtworkStore: ObservableObject {
             try? fm.copyItem(at: file, to: here.appendingPathComponent(file.lastPathComponent))
         }
         fresh.folderID = work.folderID
-        thumbnails[work.id] = nil
-        loaded[work.id] = nil
+        thumbnails[id] = nil
+        loaded[id] = nil
         update(fresh)
-        preparing[work.id] = 0
+        preparing[id] = 0
         await rebuildInk(for: fresh)
-        preparing[work.id] = nil
+        preparing[id] = nil
         // New ink, for syncing to send on to the other devices.
-        inkLanded(work.id)
-        return works.first { $0.id == work.id }
+        inkLanded(id, hashes: computeWorkHashes(id))
+        return works.first { $0.id == id }
     }
 
     /// How many works count towards the free plan's limit: all but the samples. A couplet's
@@ -175,7 +238,9 @@ final class ArtworkStore: ObservableObject {
         offered.formUnion(fresh.map(\.lastPathComponent))
         defaults.set(offered.sorted(), forKey: "samplesOffered")
         defaults.set(true, forKey: "samplesAdded")
-        let gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+        let gone = cloud.withLocalLock {
+            (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+        }
         for source in fresh {
             guard let data = try? Data(contentsOf: source.appendingPathComponent("meta.json")),
                   let work = try? JSONDecoder().decode(Artwork.self, from: data),
@@ -185,26 +250,32 @@ final class ArtworkStore: ObservableObject {
     }
 
     /// Compares the library with iCloud soon. Called after every change, and when the app
-    /// comes to the front.
+    /// comes to the front. Holds all sheets of an active couplet and any in-flight saves.
     func sync() {
-        cloud.kick(holding: editing.map { [$0] } ?? [])
+        var hold = Set(pendingInk.keys)
+        if let editing { hold.insert(editing) }
+        cloud.kick(holding: withMembers(hold))
     }
 
     /// Reads the library again after syncing replaced or removed works on disk.
     private func reload() {
         loaded = [:]
-        // What is on disk is now the newer picture.
-        thumbnails = thumbnails.filter { $0.key == editing }
+        let heldIDs = withMembers((editing.map { Set([$0]) } ?? []).union(pendingInk.keys))
+        // Keep in-memory thumbnails only for works currently open or saving.
+        thumbnails = thumbnails.filter { heldIDs.contains($0.key) }
         load()
+        prepareInk()
     }
 
     private var goneURL: URL { root.appendingPathComponent("deleted.json") }
 
     /// Notes a deletion, so syncing removes the thing elsewhere instead of bringing it back.
     private func noteDeleted(_ id: UUID) {
-        var gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
-        gone[id.uuidString] = Date()
-        if let data = try? JSONEncoder().encode(gone) { try? data.write(to: goneURL, options: .atomic) }
+        cloud.withLocalLock {
+            var gone = (try? JSONDecoder().decode([String: Date].self, from: Data(contentsOf: goneURL))) ?? [:]
+            gone[id.uuidString] = Date()
+            if let data = try? JSONEncoder().encode(gone) { try? data.write(to: goneURL, options: .atomic) }
+        }
     }
 
     private func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -237,13 +308,20 @@ final class ArtworkStore: ObservableObject {
             return try? decoder.decode(Artwork.self, from: data)
         }
         .sorted { $0.updatedAt > $1.updatedAt }
-        if let data = try? Data(contentsOf: foldersURL), let saved = try? decoder.decode([WorkFolder].self, from: data) {
-            folders = saved
+        var gone: [String: Date] = [:]
+        cloud.withLocalLock {
+            if let data = try? Data(contentsOf: foldersURL), let saved = try? decoder.decode([WorkFolder].self, from: data) {
+                folders = saved
+            }
+            presets = (try? Data(contentsOf: presetsURL)).flatMap { try? decoder.decode([SheetPreset].self, from: $0) } ?? []
+            gone = (try? Data(contentsOf: goneURL)).flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
         }
-        presets = (try? Data(contentsOf: presetsURL)).flatMap { try? decoder.decode([SheetPreset].self, from: $0) } ?? []
-        // A work whose folder is gone belongs on the top level.
+        // Only unbind a work's folderID when that folder has an explicit deletion tombstone in
+        // `deleted.json`, so works arriving before `folders.json` (or across a cold launch while
+        // `folders.json` is still downloading) never lose their folder assignment.
         let known = Set(folders.map(\.id))
-        for i in works.indices where works[i].folderID.map({ !known.contains($0) }) == true {
+        for i in works.indices {
+            guard let fid = works[i].folderID, !known.contains(fid), gone[fid.uuidString] != nil else { continue }
             works[i].folderID = nil
             works[i].changedAt = Date()
             writeMeta(works[i])
@@ -253,8 +331,10 @@ final class ArtworkStore: ObservableObject {
     // MARK: 常用纸样
 
     private func writePresets() {
-        if let data = try? JSONEncoder().encode(presets) {
-            try? data.write(to: presetsURL, options: .atomic)
+        cloud.withLocalLock {
+            if let data = try? JSONEncoder().encode(presets) {
+                try? data.write(to: presetsURL, options: .atomic)
+            }
         }
         sync()
     }
@@ -283,13 +363,23 @@ final class ArtworkStore: ObservableObject {
     // MARK: Folders
 
     private func writeFolders() {
-        if let data = try? JSONEncoder().encode(folders) {
-            try? data.write(to: foldersURL, options: .atomic)
+        cloud.withLocalLock {
+            if let data = try? JSONEncoder().encode(folders) {
+                try? data.write(to: foldersURL, options: .atomic)
+            }
         }
         sync()
     }
 
-    func works(in folder: UUID?) -> [Artwork] { works.filter { $0.folderID == folder } }
+    /// The works of a folder, or of the top level. A work whose folder is not known here (its
+    /// list has yet to arrive from iCloud) shows on the top level meanwhile, not nowhere.
+    func works(in folder: UUID?) -> [Artwork] {
+        guard let folder else {
+            let known = Set(folders.map(\.id))
+            return works.filter { $0.folderID.map { !known.contains($0) } ?? true }
+        }
+        return works.filter { $0.folderID == folder }
+    }
 
     @discardableResult
     func createFolder(name: String) -> WorkFolder {
@@ -372,9 +462,12 @@ final class ArtworkStore: ObservableObject {
         } catch {
             try? FileManager.default.createDirectory(at: dir(copy.id), withIntermediateDirectories: true)
         }
-        // A thumbnail still on its way to disk exists only here.
+        // A thumbnail or ink payload still on its way to disk exists only in memory.
         if let fresh = thumbnails[work.id] { thumbnails[copy.id] = fresh }
         update(copy)
+        if let pending = pendingInk[work.id] {
+            saveInk(pending.raw, fine: pending.fine, recording: pending.recording, thumbnail: thumbnails[copy.id], for: copy)
+        }
         return copy
     }
 
@@ -382,10 +475,21 @@ final class ArtworkStore: ObservableObject {
         var work = work
         work.changedAt = Date()
         let known = works.firstIndex { $0.id == work.id }
-        // The ink's revision is the store's to set: a caller's older copy must not put it back.
-        if let known { work.inkRev = works[known].inkRev }
-        writeMeta(work)
-        defer { sync() }
+        // Revisions and companion-file hashes are the store's to maintain.
+        if let known {
+            work.inkRev = works[known].inkRev
+            work.thumbRev = works[known].thumbRev
+            // A caller's copy may be older than the files: `saveCopybook` and `inkLanded` keep
+            // the hashes here, and a stale one would stop the work from ever being sent.
+            var hashes = works[known].fileHashes
+            if work.copybook == nil { hashes?.removeValue(forKey: CloudSync.copybookFile) }
+            work.fileHashes = hashes
+        }
+        // Do not overwrite on-disk meta.json with newerink dimensions while `saveInk` is still
+        // compressing to disk; `inkLanded` commits the new metadata once all files are persisted.
+        let deferDiskMeta = pendingInk[work.id] != nil
+        if !deferDiskMeta { writeMeta(work) }
+        defer { if !deferDiskMeta { sync() } }
         if let i = known {
             works[i] = work
         } else {
@@ -399,7 +503,7 @@ final class ArtworkStore: ObservableObject {
                 works[i].title = work.title
                 works[i].folderID = work.folderID
                 works[i].changedAt = Date()
-                writeMeta(works[i])
+                if pendingInk[works[i].id] == nil { writeMeta(works[i]) }
             }
         }
     }
@@ -410,6 +514,13 @@ final class ArtworkStore: ObservableObject {
     }
 
     private func deleteOne(_ work: Artwork) {
+        saveSeq &+= 1
+        if let old = pendingInk.removeValue(forKey: work.id) {
+            cloud.endWriting(work.id, token: old.writeToken)
+        }
+        cloud.cancelWriting(work.id)
+        saveChain[work.id]?.cancel()
+        saveChain[work.id] = nil
         try? FileManager.default.removeItem(at: dir(work.id))
         noteDeleted(work.id)
         defer { sync() }
@@ -418,7 +529,19 @@ final class ArtworkStore: ObservableObject {
         loaded[work.id] = nil
     }
 
+    private func computeWorkHashes(_ id: UUID) -> [String: String] {
+        var hashes: [String: String] = [:]
+        let d = dir(id)
+        for name in CloudSync.workFiles + [CloudSync.copybookFile] {
+            if let data = try? Data(contentsOf: d.appendingPathComponent(name)) {
+                hashes[name] = sha256Hex(data)
+            }
+        }
+        return hashes
+    }
+
     private func writeMeta(_ work: Artwork) {
+        try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(work) {
             try? data.write(to: metaURL(work.id), options: .atomic)
         }
@@ -428,50 +551,193 @@ final class ArtworkStore: ObservableObject {
     /// `fine` is the display-resolution detail layer (see `PaperRenderer.fineData`).
     /// `recording` is how the ink was written (see `InkRecording`); nil removes any older one.
     func saveInk(_ raw: Data, fine: Data?, recording: InkRecording?, thumbnail: UIImage?, for work: Artwork) {
+        let id = work.id
+        saveSeq &+= 1
+        let seq = saveSeq
+        let writeToken = cloud.beginWriting(id)
+        if let old = pendingInk[id] {
+            cloud.endWriting(id, token: old.writeToken)
+        }
+        pendingInk[id] = PendingInk(seq: seq, writeToken: writeToken, raw: raw, fine: fine, recording: recording)
+        lastSaveError = nil
+
         var work = work
         work.updatedAt = Date()
         work.replayable = recording?.isReplayable ?? false
+        // Ensure the directory exists before launching background writes without exposing
+        // unpersisted ink dimensions to CloudSync ahead of the companion files.
+        try? FileManager.default.createDirectory(at: dir(id), withIntermediateDirectories: true)
         update(work)
-        if let i = works.firstIndex(where: { $0.id == work.id }), works[i].replayable != work.replayable {
+        if let i = works.firstIndex(where: { $0.id == id }) {
             works[i].replayable = work.replayable
-            writeMeta(works[i])
         }
-        if let thumbnail { thumbnails[work.id] = thumbnail }
-        let inkURL = inkURL(work.id), thumbURL = thumbURL(work.id), fineURL = fineURL(work.id), id = work.id
-        let strokesURL = strokesURL(work.id)
-        Task.detached(priority: .utility) {
-            if let packed = recording?.encoded() {
-                try? packed.write(to: strokesURL, options: .atomic)
-            } else {
-                try? FileManager.default.removeItem(at: strokesURL)
+        if let thumbnail { thumbnails[id] = thumbnail }
+        let workDir = dir(id), inkURL = inkURL(id), thumbURL = thumbURL(id), fineURL = fineURL(id)
+        let strokesURL = strokesURL(id), copybookURL = copybookURL(id)
+        let previous = saveChain[id]
+        saveChain[id] = Task.detached(priority: .utility) { [weak self] in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return }
+            let stillLatest = await MainActor.run { [weak self] in self?.pendingInk[id]?.seq == seq }
+            guard stillLatest else { return }
+
+            do {
+                try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                let inkData = try (raw as NSData).compressed(using: .lzfse) as Data
+                let fineData: Data? = if let fine { try (fine as NSData).compressed(using: .lzfse) as Data } else { nil }
+                let strokesData: Data?
+                if let recording {
+                    guard let packed = recording.encoded() else {
+                        throw CocoaError(.coderInvalidValue)
+                    }
+                    strokesData = packed
+                } else {
+                    strokesData = nil
+                }
+                let jpgData = thumbnail?.jpegData(compressionQuality: 0.85)
+                guard !Task.isCancelled else { return }
+                let canCommit = await MainActor.run { [weak self] in
+                    guard let self else { return false }
+                    return self.pendingInk[id]?.seq == seq && self.works.contains(where: { $0.id == id })
+                }
+                guard canCommit else { return }
+
+                // Write to sequence-scoped staging files first so neither failed writes nor
+                // cancelled tasks can half-overwrite the committed revision on disk.
+                let fm = FileManager.default
+                let inkTmp = workDir.appendingPathComponent(".ink.\(seq).tmp")
+                let fineTmp = workDir.appendingPathComponent(".fine.\(seq).tmp")
+                let strokesTmp = workDir.appendingPathComponent(".strokes.\(seq).tmp")
+                let thumbTmp = workDir.appendingPathComponent(".thumb.\(seq).tmp")
+                defer {
+                    for u in [inkTmp, fineTmp, strokesTmp, thumbTmp] { try? fm.removeItem(at: u) }
+                }
+                try inkData.write(to: inkTmp, options: .atomic)
+                if let fineData { try fineData.write(to: fineTmp, options: .atomic) }
+                if let strokesData { try strokesData.write(to: strokesTmp, options: .atomic) }
+                if let jpgData { try jpgData.write(to: thumbTmp, options: .atomic) }
+
+                guard !Task.isCancelled else { return }
+                let readyToSwap = await MainActor.run { [weak self] in
+                    guard let self else { return false }
+                    return self.pendingInk[id]?.seq == seq && self.works.contains(where: { $0.id == id })
+                }
+                guard readyToSwap else { return }
+
+                let targets = [inkURL, fineURL, strokesURL, thumbURL]
+                var backups: [(bak: URL, dst: URL)] = []
+                for dst in targets where fm.fileExists(atPath: dst.path) {
+                    let bak = workDir.appendingPathComponent(".\(dst.lastPathComponent).\(seq).bak")
+                    try? fm.removeItem(at: bak)
+                    if (try? fm.linkItem(at: dst, to: bak)) != nil || (try? fm.copyItem(at: dst, to: bak)) != nil {
+                        backups.append((bak, dst))
+                    }
+                }
+                defer {
+                    for (bak, _) in backups { try? fm.removeItem(at: bak) }
+                }
+
+                let replaceAtomically = { (tmp: URL, dst: URL) throws in
+                    if fm.fileExists(atPath: dst.path) {
+                        _ = try fm.replaceItemAt(dst, withItemAt: tmp)
+                    } else {
+                        try fm.moveItem(at: tmp, to: dst)
+                    }
+                }
+                do {
+                    try replaceAtomically(inkTmp, inkURL)
+                    if fineData != nil {
+                        try replaceAtomically(fineTmp, fineURL)
+                    } else {
+                        try? fm.removeItem(at: fineURL)
+                    }
+                    if strokesData != nil {
+                        try replaceAtomically(strokesTmp, strokesURL)
+                    } else {
+                        try? fm.removeItem(at: strokesURL)
+                    }
+                    if jpgData != nil {
+                        try replaceAtomically(thumbTmp, thumbURL)
+                    }
+                } catch {
+                    // Roll back any already-swapped files so on-disk revision stays atomic.
+                    let backedUp = Set(backups.map { $0.dst.path })
+                    for dst in targets where !backedUp.contains(dst.path) {
+                        try? fm.removeItem(at: dst)
+                    }
+                    for (bak, dst) in backups {
+                        try? fm.removeItem(at: dst)
+                        try? fm.moveItem(at: bak, to: dst)
+                    }
+                    throw error
+                }
+
+                var hashes: [String: String] = ["ink.bin": sha256Hex(inkData)]
+                if let fineData { hashes["fine.bin"] = sha256Hex(fineData) }
+                if let strokesData { hashes["strokes.bin"] = sha256Hex(strokesData) }
+                if let jpgData {
+                    hashes["thumb.jpg"] = sha256Hex(jpgData)
+                } else if let existingThumb = try? Data(contentsOf: thumbURL) {
+                    hashes["thumb.jpg"] = sha256Hex(existingThumb)
+                }
+                if let copyData = try? Data(contentsOf: copybookURL) {
+                    hashes[CloudSync.copybookFile] = sha256Hex(copyData)
+                }
+                let finalHashes = hashes
+                let wroteThumb = jpgData != nil
+
+                await MainActor.run { [weak self] in
+                    guard let self, self.pendingInk[id]?.seq == seq else { return }
+                    self.pendingInk[id] = nil
+                    self.saveChain[id] = nil
+                    self.cloud.endWriting(id, token: writeToken)
+                    self.inkLanded(id, hashes: finalHashes, bumpedThumb: wroteThumb)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.pendingInk[id]?.seq == seq else { return }
+                    // Keep pendingInk intact so retry or export can still read the latest strokes,
+                    // and do NOT advance inkRev or upload partial state to iCloud.
+                    self.saveChain[id] = nil
+                    self.lastSaveError = error.localizedDescription
+                }
             }
-            if let packed = try? (raw as NSData).compressed(using: .lzfse) {
-                try? (packed as Data).write(to: inkURL, options: .atomic)
-            }
-            if let fine, let packed = try? (fine as NSData).compressed(using: .lzfse) {
-                try? (packed as Data).write(to: fineURL, options: .atomic)
-            }
-            if let jpg = thumbnail?.jpegData(compressionQuality: 0.85) {
-                try? jpg.write(to: thumbURL, options: .atomic)
-            }
-            await self.inkLanded(id)
         }
     }
 
     /// A new picture of a work whose ink has not changed (snow has settled on it since).
     func saveThumbnail(_ thumbnail: UIImage, for work: Artwork) {
-        thumbnails[work.id] = thumbnail
-        let url = thumbURL(work.id)
-        Task.detached(priority: .utility) {
-            if let jpg = thumbnail.jpegData(compressionQuality: 0.85) { try? jpg.write(to: url, options: .atomic) }
+        let id = work.id
+        thumbnails[id] = thumbnail
+        loaded[id] = nil
+        let url = thumbURL(id), metaURL = metaURL(id)
+        Task.detached(priority: .utility) { [weak self] in
+            guard FileManager.default.fileExists(atPath: metaURL.path),
+                  let jpg = thumbnail.jpegData(compressionQuality: 0.85),
+                  (try? jpg.write(to: url, options: .atomic)) != nil else { return }
+            let hash = sha256Hex(jpg)
+            await MainActor.run { [weak self] in
+                guard let self, let i = self.works.firstIndex(where: { $0.id == id }) else { return }
+                self.works[i].thumbRev = UUID().uuidString
+                var hashes = self.works[i].fileHashes ?? self.computeWorkHashes(id)
+                hashes["thumb.jpg"] = hash
+                self.works[i].fileHashes = hashes
+                self.works[i].changedAt = Date()
+                if self.pendingInk[id] == nil {
+                    self.writeMeta(self.works[i])
+                    self.sync()
+                }
+            }
         }
     }
 
     /// The ink files are on disk: only now is the work marked as having new ink, so syncing
     /// never sends a record that is ahead of its files.
-    private func inkLanded(_ id: UUID) {
+    private func inkLanded(_ id: UUID, hashes: [String: String]? = nil, bumpedThumb: Bool = true) {
         guard let i = works.firstIndex(where: { $0.id == id }) else { return }
         works[i].inkRev = UUID().uuidString
+        if bumpedThumb { works[i].thumbRev = UUID().uuidString }
+        works[i].fileHashes = hashes ?? computeWorkHashes(id)
         works[i].changedAt = Date()
         writeMeta(works[i])
         sync()
@@ -481,12 +747,21 @@ final class ArtworkStore: ObservableObject {
 
     /// 字帖: the picture a work is written over, kept as the image file it is; nil takes it away.
     func saveCopybook(_ picture: Data?, for work: Artwork) {
-        let url = copybookURL(work.id)
+        let id = work.id
+        let url = copybookURL(id)
         if let picture {
-            try? FileManager.default.createDirectory(at: dir(work.id), withIntermediateDirectories: true)
-            try? picture.write(to: url, options: .atomic)
+            try? FileManager.default.createDirectory(at: dir(id), withIntermediateDirectories: true)
+            if (try? picture.write(to: url, options: .atomic)) != nil,
+               let i = works.firstIndex(where: { $0.id == id }) {
+                var hashes = works[i].fileHashes ?? computeWorkHashes(id)
+                hashes[CloudSync.copybookFile] = sha256Hex(picture)
+                works[i].fileHashes = hashes
+            }
         } else {
             try? FileManager.default.removeItem(at: url)
+            if let i = works.firstIndex(where: { $0.id == id }) {
+                works[i].fileHashes?.removeValue(forKey: CloudSync.copybookFile)
+            }
         }
     }
 
@@ -496,6 +771,9 @@ final class ArtworkStore: ObservableObject {
     }
 
     func loadInk(for work: Artwork) -> Data? {
+        if let pending = pendingInk[work.id], pending.raw.count == work.inkWidth * work.inkHeight * 8 {
+            return pending.raw
+        }
         guard let packed = try? Data(contentsOf: inkURL(work.id)),
               let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data,
               raw.count == work.inkWidth * work.inkHeight * 8 else { return nil }
@@ -504,6 +782,7 @@ final class ArtworkStore: ObservableObject {
 
     /// How the work's ink was written, if that was recorded.
     func loadRecording(for work: Artwork) -> InkRecording? {
+        if let pending = pendingInk[work.id] { return pending.recording }
         guard let data = try? Data(contentsOf: strokesURL(work.id)) else { return nil }
         return InkRecording.decode(data)
     }
@@ -511,20 +790,37 @@ final class ArtworkStore: ObservableObject {
     /// The ink is not on disk but the recording can write it again. The sample works come with
     /// their recordings only, and get their ink this way.
     private func needsInkRebuild(_ work: Artwork) -> Bool {
-        !FileManager.default.fileExists(atPath: inkURL(work.id).path) && (loadRecording(for: work)?.isReplayable ?? false)
+        pendingInk[work.id] == nil && preparing[work.id] == nil
+            && !FileManager.default.fileExists(atPath: inkURL(work.id).path)
+            && (loadRecording(for: work)?.isReplayable ?? false)
     }
 
     /// Writes the ink of every work that has a recording but no ink yet, newest first, one at a
     /// time. Until its ink is down a work is listed in `preparing` and cannot be opened.
     private func prepareInk() {
+        // One run at a time: each rebuild takes a renderer of its own. Works that arrive
+        // meanwhile are picked up when this run ends.
+        guard !preparingInk else { return }
         let waiting = works.filter(needsInkRebuild)
         guard !waiting.isEmpty else { return }
-        for work in waiting { preparing[work.id] = 0 }
+        preparingInk = true
+        var tokens: [UUID: UInt64] = [:]
+        for work in waiting {
+            preparing[work.id] = 0
+            tokens[work.id] = cloud.beginWriting(work.id)
+        }
+        let writeTokens = tokens
         Task {
             for work in waiting {
                 await rebuildInk(for: work)
                 preparing[work.id] = nil
+                if let token = writeTokens[work.id] {
+                    cloud.endWriting(work.id, token: token)
+                }
             }
+            preparingInk = false
+            sync()
+            prepareInk()
         }
     }
 
@@ -538,11 +834,12 @@ final class ArtworkStore: ObservableObject {
         // The display layer as fine as this screen shows the sheet at life size.
         let size = simulationSize(widthCM: widthCM, heightCM: heightCM)
         let detail = Float(132.0 * Double(UIScreen.main.nativeScale) / 2.54 / size.pxPerCM)
+        let weakSelf: ArtworkStore? = self
         await Task.detached(priority: .userInitiated) {
             let result = InkRebuild.run(recording, paper: paper, guide: guide, widthCM: widthCM, heightCM: heightCM,
                                         detail: detail) { p in
-                Task { @MainActor [weak self] in
-                    if self?.preparing[id] != nil { self?.preparing[id] = p }
+                Task { @MainActor in
+                    if weakSelf?.preparing[id] != nil { weakSelf?.preparing[id] = p }
                 }
             }
             // Deleted meanwhile: leave no stray files behind.
@@ -558,6 +855,7 @@ final class ArtworkStore: ObservableObject {
     }
 
     func loadFine(for work: Artwork) -> Data? {
+        if let pending = pendingInk[work.id] { return pending.fine }
         guard let packed = try? Data(contentsOf: fineURL(work.id)) else { return nil }
         return try? (packed as NSData).decompressed(using: .lzfse) as Data
     }

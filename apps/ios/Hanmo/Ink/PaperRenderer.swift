@@ -603,8 +603,12 @@ final class PaperRenderer {
         }
     }
 
-    private func backupFineRegion(_ blit: MTLBlitCommandEncoder, _ box: Box) {
-        guard let fine, let content = fineContent, let hit = Self.intersect(box, content) else { return }
+    /// Keeps what the detail layer holds inside `box`, tile by tile, before the open step writes
+    /// to it directly. Only where there is ink to lose, unless `beyondContent`: what lays ink down
+    /// where there was none (a seal) needs the bare sheet kept too, to be taken back to it.
+    private func backupFineRegion(_ blit: MTLBlitCommandEncoder, _ box: Box, beyondContent: Bool = false) {
+        guard let fine, let content = beyondContent ? (0, 0, fineWidth, fineHeight) : fineContent,
+              let hit = Self.intersect(box, content) else { return }
         let ts = Self.fineTileSize
         let cols = max(1, (fineWidth + ts - 1) / ts)
         let rows = max(1, (fineHeight + ts - 1) / ts)
@@ -993,18 +997,9 @@ final class PaperRenderer {
         let fb: Box = (max(0, Int(Float(box.x0) * fineScale)), max(0, Int(Float(box.y0) * fineScale)),
                        min(fineWidth, Int((Float(box.x1) * fineScale).rounded(.up))), min(fineHeight, Int((Float(box.y1) * fineScale).rounded(.up))))
         // The detail layer is written directly, so what it held is kept first, as for the rubber.
-        if stepOpen, let fine, fb.x1 > fb.x0, fb.y1 > fb.y0 {
-            let kept = pendingFine
-            let all = Self.union(kept?.box, fb)
-            if kept == nil || all != kept!.box, let blit = cb.makeBlitCommandEncoder() {
-                let snap = snapshot(blit, of: fine, all)
-                if let kept {
-                    copyBox(blit, from: kept.tex, at: (0, 0), size: (kept.box.x1 - kept.box.x0, kept.box.y1 - kept.box.y0),
-                            to: snap, at: (kept.box.x0 - all.x0, kept.box.y0 - all.y0))
-                }
-                blit.endEncoding()
-                pendingFine = (all, snap)
-            }
+        if stepOpen, fb.x1 > fb.x0, fb.y1 > fb.y0, let blit = cb.makeBlitCommandEncoder() {
+            backupFineRegion(blit, fb, beyondContent: true)
+            blit.endEncoding()
         }
         func uniforms(_ scale: Float) -> SealUniforms {
             SealUniforms(rect: SIMD4(center.x, center.y, size.x / 2, size.y / 2) * scale,

@@ -114,7 +114,11 @@ const files = new Set<string>();
 const contents: Record<string, () => unknown> = {
   'hanmo.kv': () => {
     const o: Record<string, string> = {};
-    kv.forEach((v, k) => (o[k] = v));
+    kv.forEach((v, k) => {
+      // Without persistent file storage, sample flags must stay session-only so samples return next launch.
+      if (!fs && (k === 'hanmo.samplesOffered' || k === 'hanmo.samplesAdded')) return;
+      o[k] = v;
+    });
     return o;
   },
   'hanmo.works': () => Array.from(docs.works.values()),
@@ -133,17 +137,21 @@ function keep(key: string): Promise<void> {
   if (!p) {
     p = new Promise<void>((resolve) => setTimeout(resolve, 30)).then(() => {
       waiting.delete(key);
-      const done = writing.then(async () => {
+      const run = writing.then(async () => {
         try {
           const result = await call('setStorage', { key, data: JSON.stringify(contents[key]()) });
           if (!result || result.errMsg !== 'setStorage:ok') throw new Error(result?.errMsg ?? 'not confirmed');
         } catch (e) {
           console.warn('Not saved', key, e);
           tell('保存没有成功，刚才的改动可能不会保留。请检查小红书的存储空间后重试。');
+          throw e;
         }
       });
-      writing = done;
-      return done;
+      writing = run.then(
+        () => {},
+        () => {},
+      );
+      return run;
     });
     waiting.set(key, p);
   }
@@ -172,6 +180,14 @@ let readChunk = 0;
 /** Where files are kept when there is no file system: until the page is closed. */
 const memory = new Map<string, Blob>();
 let filing: Promise<unknown> = Promise.resolve();
+/** Per-work deletion generation and tombstones so in-flight multi-file saves never resurrect deleted works. */
+const workGen = new Map<string, number>();
+const deletedWorks = new Set<string>();
+const workIdOfKey = (key: string): string | null => {
+  const slash = key.indexOf('/');
+  return slash > 0 ? key.slice(0, slash) : null;
+};
+const isWorkStale = (id: string | null, gen: number) => id !== null && ((workGen.get(id) ?? 0) !== gen || deletedWorks.has(id));
 
 const pathOf = (key: string) => `${root}/hanmo/${key.replace(/\//g, '.')}`;
 
@@ -194,7 +210,8 @@ async function readFile(key: string): Promise<Blob> {
   const filePath = pathOf(key);
   const parts: Uint8Array[] = [];
   if (readChunk > 0) {
-    const length = Math.max(1, Math.floor((readChunk * 3) / 4));
+    // Keep chunk byte length a multiple of 3 so base64 chunks never split 24-bit groups.
+    const length = Math.max(3, Math.floor((readChunk * 3) / 4 / 3) * 3);
     for (let position = 0; ; ) {
       const { data, bytesRead, eof } = await call('readFile', { filePath, encoding: 'base64', position, length });
       if (data) parts.push(fromBase64([data]));
@@ -359,9 +376,13 @@ async function boot() {
     // Works without their files would open blank next time: they are not put on record either
     // (and what is on record is left as it is). Settings are still kept, where they can be.
     for (const k of ['hanmo.works', 'hanmo.folders', 'hanmo.files']) unread.add(k);
+    kv.delete('hanmo.samplesOffered');
+    kv.delete('hanmo.samplesAdded');
     docs.works.clear();
     docs.folders.clear();
     files.clear();
+    workGen.clear();
+    deletedWorks.clear();
     if (xhs) tell('这个版本的小红书还不能保存作品，这次写的字退出后不会保留。更新小红书后就可以保存了。');
     else console.warn('Not in the 小红书 container: nothing is kept after the page is closed.');
   }
@@ -376,31 +397,134 @@ export const host: Host = {
     get: (key) => (kv.has(key) ? kv.get(key)! : null),
     set(key, value) {
       kv.set(key, value);
-      void keep('hanmo.kv');
+      void keep('hanmo.kv').catch(() => {});
     },
   },
 
   db: {
+    get ephemeral() {
+      return !fs;
+    },
     open: () => host.ready,
     all: <T,>(store: DocStore) => Promise.resolve(Array.from(docs[store].values()) as unknown as T[]),
     put(store, value) {
+      if (store === 'works') deletedWorks.delete(value.id);
       docs[store].set(value.id, value);
       return keep(`hanmo.${store}`);
     },
     remove(store, id) {
+      if (store === 'works') {
+        workGen.set(id, (workGen.get(id) ?? 0) + 1);
+        deletedWorks.add(id);
+      }
       docs[store].delete(id);
       return keep(`hanmo.${store}`);
     },
     removeWorks(ids, keys) {
-      for (const id of ids) docs.works.delete(id);
-      void keep('hanmo.works');
-      void host.db.deleteBlobs(keys);
+      for (const id of ids) {
+        workGen.set(id, (workGen.get(id) ?? 0) + 1);
+        deletedWorks.add(id);
+        docs.works.delete(id);
+      }
+      const done = filing
+        .catch(() => {})
+        .then(async () => {
+          for (const id of ids) {
+            if (deletedWorks.has(id)) docs.works.delete(id);
+          }
+          if (!fs) {
+            for (const k of keys) memory.delete(k);
+            await keep('hanmo.works');
+            return;
+          }
+          for (const key of keys) {
+            const had = files.delete(key);
+            try {
+              await call('unlink', { filePath: pathOf(key) });
+            } catch (e) {
+              if (had) console.warn('Could not remove', key, e);
+            }
+          }
+          await Promise.all([keep('hanmo.works'), keep('hanmo.files')]);
+        });
+      filing = done.then(
+        () => {},
+        () => {},
+      );
+      done.catch(() => {});
+      return done;
+    },
+    saveWork(work, puts, deletes) {
+      deletedWorks.delete(work.id);
+      const gen = workGen.get(work.id) ?? 0;
+      const done = filing
+        .catch(() => {})
+        .then(async () => {
+          if (isWorkStale(work.id, gen)) return;
+          if (!fs) {
+            for (const [k, b] of puts) memory.set(k, b);
+            for (const k of deletes) memory.delete(k);
+            docs.works.set(work.id, work);
+            await keep('hanmo.works');
+            return;
+          }
+          const writtenKeys: string[] = [];
+          for (const [key, blob] of puts) {
+            if (isWorkStale(work.id, gen)) return;
+            files.delete(key);
+            try {
+              await writeFile(key, blob);
+            } catch (e) {
+              void keep('hanmo.files').catch(() => {});
+              tell('保存没有成功，刚才的改动可能不会保留。请检查小红书的存储空间后重试。');
+              throw e;
+            }
+            if (isWorkStale(work.id, gen)) {
+              try {
+                await call('unlink', { filePath: pathOf(key) });
+              } catch {
+                /* cleaned up by removeWorks */
+              }
+              return;
+            }
+            files.add(key);
+            writtenKeys.push(key);
+          }
+          for (const key of deletes) {
+            if (isWorkStale(work.id, gen)) return;
+            if (!files.has(key)) continue;
+            files.delete(key);
+            try {
+              await call('unlink', { filePath: pathOf(key) });
+            } catch (e) {
+              console.warn('Could not remove', key, e);
+            }
+          }
+          if (isWorkStale(work.id, gen)) {
+            for (const key of writtenKeys) {
+              files.delete(key);
+              try {
+                await call('unlink', { filePath: pathOf(key) });
+              } catch {
+                /* cleaned up by removeWorks */
+              }
+            }
+            return;
+          }
+          docs.works.set(work.id, work);
+          await Promise.all([keep('hanmo.files'), keep('hanmo.works')]);
+        });
+      filing = done.then(
+        () => {},
+        () => {},
+      );
+      return done;
     },
     async getBlob(key) {
       if (!fs) return memory.get(key);
-      if (!files.has(key)) return undefined;
-      // After whatever is being written to it.
+      // Wait for any queued write/delete before inspecting `files` (which drops `key` mid-write).
       await filing.catch(() => {});
+      if (!files.has(key)) return undefined;
       try {
         return await readFile(key);
       } catch (e) {
@@ -408,28 +532,75 @@ export const host: Host = {
         return undefined;
       }
     },
-    hasBlob: (key) => Promise.resolve(fs ? files.has(key) : memory.has(key)),
-    putBlob(key, blob) {
+    getBlobs(keys) {
       if (!fs) {
-        memory.set(key, blob);
+        const out = new Map<string, Blob>();
+        for (const k of keys) {
+          const b = memory.get(k);
+          if (b) out.set(k, b);
+        }
+        return Promise.resolve(out);
+      }
+      const snap = filing
+        .catch(() => {})
+        .then(async () => {
+          const out = new Map<string, Blob>();
+          for (const key of keys) {
+            if (!files.has(key)) continue;
+            try {
+              out.set(key, await readFile(key));
+            } catch (e) {
+              console.warn('Could not read', key, e);
+            }
+          }
+          return out;
+        });
+      filing = snap.then(
+        () => {},
+        () => {},
+      );
+      return snap;
+    },
+    async hasBlob(key) {
+      if (!fs) return memory.has(key);
+      await filing.catch(() => {});
+      return files.has(key);
+    },
+    putBlob(key, blob) {
+      const wid = workIdOfKey(key);
+      const gen = wid ? (workGen.get(wid) ?? 0) : 0;
+      if (!fs) {
+        if (!isWorkStale(wid, gen)) memory.set(key, blob);
         return Promise.resolve();
       }
       const done = filing
         .catch(() => {})
         .then(async () => {
+          if (isWorkStale(wid, gen)) return;
           // Off the list while it is half written.
           files.delete(key);
           try {
             await writeFile(key, blob);
           } catch (e) {
-            void keep('hanmo.files');
+            void keep('hanmo.files').catch(() => {});
             tell('保存没有成功，刚才的改动可能不会保留。请检查小红书的存储空间后重试。');
             throw e;
+          }
+          if (isWorkStale(wid, gen)) {
+            try {
+              await call('unlink', { filePath: pathOf(key) });
+            } catch {
+              /* cleaned up by removeWorks */
+            }
+            return;
           }
           files.add(key);
           await keep('hanmo.files');
         });
-      filing = done;
+      filing = done.then(
+        () => {},
+        () => {},
+      );
       return done;
     },
     deleteBlob: (key) => host.db.deleteBlobs([key]),
@@ -452,7 +623,10 @@ export const host: Host = {
           }
           await keep('hanmo.files');
         });
-      filing = done;
+      filing = done.then(
+        () => {},
+        () => {},
+      );
       return done;
     },
   },

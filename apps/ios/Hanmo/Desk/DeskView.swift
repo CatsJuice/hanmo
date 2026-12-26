@@ -651,8 +651,8 @@ struct DeskView: View {
             }
             .animation(.spring(duration: 0.3), value: sealing)
             .overlay(alignment: .top) {
-                if dryShown {
-                    dryNotice
+                if dryShown || store.lastSaveError != nil {
+                    notice(dryShown ? "笔上已经没有墨了，先去蘸墨吧" : "没能保存，请检查设备的存储空间")
                         // Below the desk's own buttons along the top, which float over the sheet.
                         .padding(.top, insets.top + (ownBar ? Self.topButtonsBottom + 10 : 16))
                         .padding(.leading, insets.leading)
@@ -661,12 +661,13 @@ struct DeskView: View {
                 }
             }
             .animation(.spring(duration: 0.3), value: dryShown)
+            .animation(.spring(duration: 0.3), value: store.lastSaveError != nil)
     }
 
-    /// Tells the writer the brush has no ink left on it. It takes no touches, so the pen can go
-    /// on over it.
-    private var dryNotice: some View {
-        Text("笔上已经没有墨了，先去蘸墨吧")
+    /// Tells the writer the brush has no ink left on it, or that the work could not be saved. It
+    /// takes no touches, so the pen can go on over it.
+    private func notice(_ text: LocalizedStringKey) -> some View {
+        Text(text)
             .font(.system(size: 15, weight: .semibold, design: .serif))
             .lineLimit(2)
             .multilineTextAlignment(.center)

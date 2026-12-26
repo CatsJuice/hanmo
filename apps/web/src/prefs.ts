@@ -5,8 +5,12 @@ import { host } from './host';
 
 const KEY = 'hanmo.deskMaterial';
 const listeners = new Set<() => void>();
-const scheme = matchMedia('(prefers-color-scheme: dark)');
-scheme.addEventListener('change', () => listeners.forEach((l) => l()));
+const scheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+const notifyScheme = () => listeners.forEach((l) => l());
+if (scheme) {
+  if (typeof scheme.addEventListener === 'function') scheme.addEventListener('change', notifyScheme);
+  else scheme.addListener?.(notifyScheme);
+}
 
 export function onPrefsChange(l: () => void) {
   listeners.add(l);
@@ -29,7 +33,7 @@ export interface Desk {
 
 export function currentDesk(): Desk {
   const id = host.kv.get(KEY) ?? AUTOMATIC_DESK;
-  const dark = scheme.matches;
+  const dark = scheme?.matches ?? false;
   const material = findDesk(id, dark);
   const isLight = deskIsLight(material);
   return {
