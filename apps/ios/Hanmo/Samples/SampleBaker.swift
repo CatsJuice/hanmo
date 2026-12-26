@@ -65,14 +65,16 @@ enum SampleBaker {
             .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for file in files {
-            do {
-                let script = try JSONDecoder().decode(Script.self, from: Data(contentsOf: file))
-                if let only, !only.split(separator: ",").contains(Substring(script.slug)) { continue }
-                let began = Date()
-                try bake(script, into: out)
-                print("[bake] \(script.slug) in \(Int(Date().timeIntervalSince(began)))s")
-            } catch {
-                print("[bake] \(file.lastPathComponent) failed: \(error)")
+            autoreleasepool {
+                do {
+                    let script = try JSONDecoder().decode(Script.self, from: Data(contentsOf: file))
+                    if let only, !only.split(separator: ",").contains(Substring(script.slug)) { return }
+                    let began = Date()
+                    try bake(script, into: out)
+                    print("[bake] \(script.slug) in \(Int(Date().timeIntervalSince(began)))s")
+                } catch {
+                    print("[bake] \(file.lastPathComponent) failed: \(error)")
+                }
             }
         }
     }
@@ -103,11 +105,15 @@ enum SampleBaker {
         work.changedAt = stamp
         work.inkRev = "sample-" + script.slug
         work.replayable = recording.isReplayable
+        let thumbData = thumb?.jpegData(compressionQuality: 0.85)
+        var bakedHashes: [String: String] = ["strokes.bin": sha256Hex(packedRecording)]
+        if let thumbData { bakedHashes["thumb.jpg"] = sha256Hex(thumbData) }
+        work.fileHashes = bakedHashes
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(work).write(to: dir.appendingPathComponent("meta.json"))
         try packedRecording.write(to: dir.appendingPathComponent("strokes.bin"))
-        try thumb?.jpegData(compressionQuality: 0.85)?.write(to: dir.appendingPathComponent("thumb.jpg"))
+        try thumbData?.write(to: dir.appendingPathComponent("thumb.jpg"))
         // A large picture for judging the result; not part of the library.
         let previews = out.appendingPathComponent("_previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)

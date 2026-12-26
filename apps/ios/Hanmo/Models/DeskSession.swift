@@ -93,6 +93,7 @@ enum EraserMode: String {
 @MainActor
 final class LoadMeter: ObservableObject {
     @Published var value: Double = 0
+    @Published var inkRGB = SIMD3<Float>(repeating: 0.09)
 }
 
 @MainActor
@@ -169,12 +170,15 @@ final class DeskSession: ObservableObject {
         brushState.pigment = ink.pigment
         brushState.poolMetal = ink.metal
         brushState.metal = ink.metal
+        meter.inkRGB = brushState.inkRGB
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 let load = Double(self.brushState.load)
                 if abs(load - self.meter.value) > 0.004 { self.meter.value = load }
+                let rgb = self.brushState.inkRGB
+                if simd_distance(rgb, self.meter.inkRGB) > 0.01 { self.meter.inkRGB = rgb }
             }
         }
     }
