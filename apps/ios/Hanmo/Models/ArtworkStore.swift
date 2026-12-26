@@ -30,6 +30,8 @@ final class ArtworkStore: ObservableObject {
     private let root: URL
     private let cloud: CloudSync
     private var memoryWarningObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    private var preparingInk = false
 
     private struct PendingInk {
         var seq: UInt64
@@ -46,6 +48,15 @@ final class ArtworkStore: ObservableObject {
 
     var hasUnsavedInk: Set<UUID> { Set(pendingInk.keys) }
 
+    /// Tries again to write the ink whose last save failed (the disk was full, say): it is
+    /// still held here. Called when the app comes back to the front, and before a pass of syncing.
+    func retryFailedSaves() {
+        for (id, pending) in pendingInk where saveChain[id] == nil {
+            guard let work = works.first(where: { $0.id == id }) else { continue }
+            saveInk(pending.raw, fine: pending.fine, recording: pending.recording, thumbnail: thumbnails[id], for: work)
+        }
+    }
+
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("works", isDirectory: true)
@@ -61,6 +72,13 @@ final class ArtworkStore: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.loaded.removeAll()
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.retryFailedSaves()
             }
         }
         setCloud(ProStore.cloudWanted)
@@ -353,7 +371,15 @@ final class ArtworkStore: ObservableObject {
         sync()
     }
 
-    func works(in folder: UUID?) -> [Artwork] { works.filter { $0.folderID == folder } }
+    /// The works of a folder, or of the top level. A work whose folder is not known here (its
+    /// list has yet to arrive from iCloud) shows on the top level meanwhile, not nowhere.
+    func works(in folder: UUID?) -> [Artwork] {
+        guard let folder else {
+            let known = Set(folders.map(\.id))
+            return works.filter { $0.folderID.map { !known.contains($0) } ?? true }
+        }
+        return works.filter { $0.folderID == folder }
+    }
 
     @discardableResult
     func createFolder(name: String) -> WorkFolder {
@@ -453,11 +479,11 @@ final class ArtworkStore: ObservableObject {
         if let known {
             work.inkRev = works[known].inkRev
             work.thumbRev = works[known].thumbRev
-            if var hashes = works[known].fileHashes {
-                if work.copybook == nil { hashes.removeValue(forKey: CloudSync.copybookFile) }
-                else if let ch = work.fileHashes?[CloudSync.copybookFile] { hashes[CloudSync.copybookFile] = ch }
-                work.fileHashes = hashes
-            }
+            // A caller's copy may be older than the files: `saveCopybook` and `inkLanded` keep
+            // the hashes here, and a stale one would stop the work from ever being sent.
+            var hashes = works[known].fileHashes
+            if work.copybook == nil { hashes?.removeValue(forKey: CloudSync.copybookFile) }
+            work.fileHashes = hashes
         }
         // Do not overwrite on-disk meta.json with newerink dimensions while `saveInk` is still
         // compressing to disk; `inkLanded` commits the new metadata once all files are persisted.
@@ -772,8 +798,12 @@ final class ArtworkStore: ObservableObject {
     /// Writes the ink of every work that has a recording but no ink yet, newest first, one at a
     /// time. Until its ink is down a work is listed in `preparing` and cannot be opened.
     private func prepareInk() {
+        // One run at a time: each rebuild takes a renderer of its own. Works that arrive
+        // meanwhile are picked up when this run ends.
+        guard !preparingInk else { return }
         let waiting = works.filter(needsInkRebuild)
         guard !waiting.isEmpty else { return }
+        preparingInk = true
         var tokens: [UUID: UInt64] = [:]
         for work in waiting {
             preparing[work.id] = 0
@@ -788,7 +818,9 @@ final class ArtworkStore: ObservableObject {
                     cloud.endWriting(work.id, token: token)
                 }
             }
+            preparingInk = false
             sync()
+            prepareInk()
         }
     }
 
