@@ -16,8 +16,6 @@ final class Perf {
     // of glass and materials over it, and a canvas layer nothing shows through.
     static let noGlass = ProcessInfo.processInfo.arguments.contains("-perfNoGlass")
     static let opaque = ProcessInfo.processInfo.arguments.contains("-perfOpaque")
-    // The ink stepped 240 times a second, as it used to be, instead of 120.
-    static let step240 = ProcessInfo.processInfo.arguments.contains("-perfStep240")
     private static let lock = NSLock()
     private static var frames: [String: Int] = [:]
     private static var gpu: [String: Double] = [:]

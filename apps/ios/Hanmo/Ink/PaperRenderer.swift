@@ -152,6 +152,12 @@ final class PaperRenderer {
     private var liveCount = 0
     private var simClock: Double = 0
     private var simAge: Double = 0
+    /// Water laid by one stroke does not pile up on itself (its footprints are merged), but it
+    /// does on what earlier strokes left: each tile remembers how long it still had to dry when
+    /// the stroke now being written first reached it.
+    private var tileCarry: [Double] = []
+    private var tileStroke: [Int] = []
+    private var strokeID = 0
     /// 240 steps a second keeps the explicit 8-neighbour capillary stencil strictly below its CFL limit.
     private let stepDT: Double = 1.0 / 240.0
     /// A slow frame catches up by at most a thirtieth of a second of steps.
@@ -370,7 +376,6 @@ final class PaperRenderer {
               let newInkGroups = device.makeBuffer(length: newGroupsLen, options: .storageModePrivate) else {
             return false
         }
-        if fit < 1, pxPerCM > 0 { pxPerCM *= Float(fit) }
         width = w
         height = h
         fineScale = newFineScale
@@ -398,6 +403,8 @@ final class PaperRenderer {
         tilesX = (w + tileSize - 1) / tileSize
         tilesY = (h + tileSize - 1) / tileSize
         tileUntil = Array(repeating: 0, count: tilesX * tilesY)
+        tileCarry = Array(repeating: 0, count: tileUntil.count)
+        tileStroke = Array(repeating: -1, count: tileUntil.count)
         baseDirtyTiles = Array(repeating: true, count: tileUntil.count)
         inkGroups = newInkGroups
         liveCount = 0
@@ -438,6 +445,7 @@ final class PaperRenderer {
         for i in tileUntil.indices { tileUntil[i] = 0 }
         liveCount = 0
         simClock = 0
+        strokeID += 1
     }
 
     private func tileRect(_ tx0: Int, _ ty: Int, _ tx1: Int) -> Box {
@@ -469,6 +477,29 @@ final class PaperRenderer {
                 baseDirtyTiles[i] = true
                 if tileUntil[i] == 0 { liveCount += 1 }
                 tileUntil[i] = max(tileUntil[i], untilAge)
+            }
+        }
+    }
+
+    /// Keeps the tiles under `box` simulating for the `drying` seconds this stroke's water needs,
+    /// on top of whatever earlier strokes left there still wet: water from crossing strokes adds up.
+    private func markWet(_ box: Box, drying: Double) {
+        guard tilesX > 0, box.x1 > box.x0, box.y1 > box.y0 else { return }
+        if liveCount == 0 { simClock = 0 }
+        let tx0 = max(0, box.x0 / tileSize), ty0 = max(0, box.y0 / tileSize)
+        let tx1 = min(tilesX - 1, (box.x1 - 1) / tileSize), ty1 = min(tilesY - 1, (box.y1 - 1) / tileSize)
+        guard tx1 >= tx0, ty1 >= ty0 else { return }
+        let longest = dryingTime
+        for ty in ty0...ty1 {
+            for tx in tx0...tx1 {
+                let i = ty * tilesX + tx
+                baseDirtyTiles[i] = true
+                if tileStroke[i] != strokeID {
+                    tileStroke[i] = strokeID
+                    tileCarry[i] = max(0, tileUntil[i] - simAge)
+                }
+                if tileUntil[i] == 0 { liveCount += 1 }
+                tileUntil[i] = max(tileUntil[i], simAge + min(longest, tileCarry[i] + drying))
             }
         }
     }
@@ -928,6 +959,7 @@ final class PaperRenderer {
 
     /// Starts a fresh stroke layer.
     func beginStroke() {
+        strokeID += 1
         // Without an undo step open (the demo), the last stroke's detail still has to be folded in.
         if !stepOpen { closeStep() }
         guard let layer, let layerDone, let cb = queue.makeCommandBuffer() else { return }
@@ -1059,7 +1091,7 @@ final class PaperRenderer {
         var peakWater: Float = 0.22
         for s in contact { peakWater = max(peakWater, s.pigment.w) }
         if !seep.isEmpty { peakWater = 3 }
-        markLive((x0, y0, x1, y1), until: simAge + dryingTimeFor(peakWater))
+        markWet((x0, y0, x1, y1), drying: dryingTimeFor(peakWater))
         if stepOpen { stepBox = Self.union(stepBox, (x0, y0, x1, y1)) }
     }
 

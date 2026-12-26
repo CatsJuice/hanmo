@@ -124,6 +124,12 @@ export class PaperRenderer {
   private liveCount = 0;
   private simClock = 0;
   private simAge = 0;
+  // Water laid by one stroke does not pile up on itself (its footprints are merged), but it does
+  // on what earlier strokes left: each tile remembers how long it still had to dry when the
+  // stroke now being written first reached it.
+  private tileCarry: number[] = [];
+  private tileStroke: number[] = [];
+  private strokeID = 0;
   private readonly stepDT = 1 / 240;
 
   paper: PaperKind = PAPERS[0];
@@ -218,7 +224,6 @@ export class PaperRenderer {
     const fit = Math.min(1, max / Math.max(rawW, rawH));
     w = Math.max(1, Math.min(max, Math.round(rawW * fit)));
     h = Math.max(1, Math.min(max, Math.round(rawH * fit)));
-    if (fit < 1 && this.pxPerCM > 0) this.pxPerCM *= fit;
     this.width = w;
     this.height = h;
     const cap = Math.min(Math.sqrt(this.fineBudget / Math.max(1, w * h)), max / Math.max(w, h));
@@ -245,6 +250,8 @@ export class PaperRenderer {
     this.tilesX = Math.ceil(w / this.tileSize);
     this.tilesY = Math.ceil(h / this.tileSize);
     this.tileUntil = new Array(this.tilesX * this.tilesY).fill(0);
+    this.tileCarry = new Array(this.tileUntil.length).fill(0);
+    this.tileStroke = new Array(this.tileUntil.length).fill(-1);
     this.baseDirtyTiles = new Array(this.tileUntil.length).fill(true);
     this.liveCount = 0;
     this.simClock = 0;
@@ -263,6 +270,7 @@ export class PaperRenderer {
     this.baseDirtyTiles.fill(true);
     this.liveCount = 0;
     this.simClock = 0;
+    this.strokeID++;
   }
 
   private tileRect(tx0: number, ty: number, tx1: number): Box {
@@ -277,6 +285,29 @@ export class PaperRenderer {
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
         this.baseDirtyTiles[ty * this.tilesX + tx] = true;
+      }
+    }
+  }
+
+  /** Keeps the tiles under `box` simulating for the `drying` seconds this stroke's water needs, on
+   *  top of whatever earlier strokes left there still wet: water from crossing strokes adds up. */
+  private markWet(box: Box, drying: number) {
+    if (this.tilesX === 0 || box.x1 <= box.x0 || box.y1 <= box.y0) return;
+    if (this.liveCount === 0) this.simClock = 0;
+    const tx0 = Math.max(0, Math.floor(box.x0 / this.tileSize)), ty0 = Math.max(0, Math.floor(box.y0 / this.tileSize));
+    const tx1 = Math.min(this.tilesX - 1, Math.floor((box.x1 - 1) / this.tileSize));
+    const ty1 = Math.min(this.tilesY - 1, Math.floor((box.y1 - 1) / this.tileSize));
+    const longest = this.dryingTime;
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const i = ty * this.tilesX + tx;
+        this.baseDirtyTiles[i] = true;
+        if (this.tileStroke[i] !== this.strokeID) {
+          this.tileStroke[i] = this.strokeID;
+          this.tileCarry[i] = Math.max(0, this.tileUntil[i] - this.simAge);
+        }
+        if (this.tileUntil[i] === 0) this.liveCount++;
+        this.tileUntil[i] = Math.max(this.tileUntil[i], this.simAge + Math.min(longest, this.tileCarry[i] + drying));
       }
     }
   }
@@ -759,6 +790,7 @@ export class PaperRenderer {
 
   /** Starts a fresh stroke layer. */
   beginStroke() {
+    this.strokeID++;
     if (!this.stepOpen) this.closeStep();
     this.layer?.clear();
     this.layerDone?.clear();
@@ -849,7 +881,7 @@ export class PaperRenderer {
     let peakWater = 0.22;
     for (let i = 0; i < contact.count; i++) peakWater = Math.max(peakWater, contact.data[i * STAMP_FLOATS + 11]);
     if (seep.count > 0) peakWater = 3;
-    this.markLive(box, this.simAge + this.dryingTimeFor(peakWater));
+    this.markWet(box, this.dryingTimeFor(peakWater));
     if (this.stepOpen) this.stepBox = union(this.stepBox, box);
   }
 
