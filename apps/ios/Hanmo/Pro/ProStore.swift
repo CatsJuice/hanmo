@@ -113,6 +113,11 @@ final class ProStore: ObservableObject {
         do {
             switch try await product.purchase() {
             case .success(.verified(let transaction)):
+                // Tell AirPayment about the sale; it never decides the entitlement.
+                PurchaseReporter.report(
+                    .verified(transaction),
+                    attribution: PurchaseAttributionContext(source: "paywall")
+                )
                 await transaction.finish()
                 set(true)
             case .success(.unverified):
