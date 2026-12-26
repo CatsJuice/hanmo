@@ -15,6 +15,7 @@ export const PAGES = [
 ];
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+const plain = (s) => String(s).replace(/<[^>]*>/g, '');
 
 // ctx: { t, locale, locales, page, base, href(pageId, locale?) }
 function head(ctx, { title, description, og }) {
@@ -181,6 +182,7 @@ function liveApp(src, title) {
         frame.height = H;
         frame.addEventListener('load', fit);
         screen.insertBefore(frame, screen.querySelector('.status'));
+        fit();
         new ResizeObserver(fit).observe(screen);
       };
       addEventListener('message', (e) => {
@@ -204,7 +206,7 @@ function privacy(ctx) {
   const p = t.privacyPage;
   const fill = (s) => s.replace('{host}', HOST_PRIVACY).replace('{support}', ctx.href('support'));
   const list = (items) => `    <ul>\n${items.map((li) => `      <li>${li}</li>`).join('\n')}\n    </ul>`;
-  return `${head(ctx, { title: `${t.privacy} — ${t.siteName}` })}
+  return `${head(ctx, { title: `${t.privacy} — ${t.siteName}`, description: plain(p.intro) })}
 <body>
 ${innerHeader(ctx)}
   <main class="wrap doc">
@@ -238,7 +240,7 @@ ${footer(ctx, [['home', t.home.nav], ['support', t.support]])}
 function support(ctx) {
   const { t } = ctx;
   const s = t.supportPage;
-  return `${head(ctx, { title: `${t.support} — ${t.siteName}` })}
+  return `${head(ctx, { title: `${t.support} — ${t.siteName}`, description: `${plain(s.meta)} — ${plain(s.intro)}` })}
 <body>
 ${innerHeader(ctx)}
   <main class="wrap doc">

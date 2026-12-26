@@ -40,6 +40,6 @@ export function buildSite(out = resolve(site, 'dist'), { clean = true } = {}) {
   console.log(`Site built in ${out} (${LOCALES.length} languages × ${PAGES.length} pages)`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   buildSite(process.argv[2] ? resolve(process.argv[2]) : undefined);
 }
