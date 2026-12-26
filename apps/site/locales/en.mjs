@@ -46,6 +46,7 @@ export default {
       'When you buy Hanmo Pro on iPad or iPhone, and when the app finds at launch a purchase completed elsewhere, it sends that purchase to the AirBuild service the developer uses (apps.air.build) to count sales.',
       'It sends only: the transaction signed by Apple (transaction ID, product, purchase date, price, currency and storefront), the app version and build number, the OS version, and the device type (iPad or iPhone). It does not include your Apple ID, name, email, or any of your works.',
       'This record is not linked to your identity and is not used for advertising or cross-app tracking.',
+      'There is no set retention period; the record is kept. Because it is not linked to you, we cannot tell which record is yours, so we cannot delete one on request. Apple keeps its own copy of the transaction under its privacy policy.',
       'Whether Pro is unlocked is decided by Apple StoreKit on your device. If the record fails to send, Pro still works.',
       'The web version has no purchases and sends no record.',
     ],

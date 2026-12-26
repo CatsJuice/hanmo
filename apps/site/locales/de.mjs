@@ -46,6 +46,7 @@ export default {
       'Wenn Sie Hanmo Pro auf dem iPad oder iPhone kaufen, und wenn die App beim Start einen anderswo abgeschlossenen Kauf findet, sendet sie diesen Kauf an den AirBuild-Dienst, den der Entwickler nutzt (apps.air.build), um Verkäufe zu zählen.',
       'Gesendet werden nur: die von Apple signierte Transaktion (Transaktions-ID, Produkt, Kaufzeitpunkt, Preis, Währung und Store-Land), Version und Build-Nummer der App, die Systemversion und der Gerätetyp (iPad oder iPhone). Nicht enthalten sind Ihre Apple-ID, Ihr Name, Ihre E-Mail-Adresse oder Ihre Werke.',
       'Dieser Datensatz wird nicht mit Ihrer Identität verknüpft und nicht für Werbung oder App-übergreifendes Tracking verwendet.',
+      'Es ist keine Aufbewahrungsfrist festgelegt; der Datensatz wird aufbewahrt. Da er nicht mit Ihnen verknüpft ist, können wir nicht erkennen, welcher Datensatz Ihrer ist, und ihn daher nicht auf Anfrage löschen. Apple bewahrt die Transaktion gemäß seiner Datenschutzrichtlinie selbst auf.',
       'Ob Pro freigeschaltet ist, entscheidet Apple StoreKit auf Ihrem Gerät. Schlägt das Senden fehl, funktioniert Pro trotzdem.',
       'Die Webversion hat keine Käufe und sendet keinen Datensatz.',
     ],
