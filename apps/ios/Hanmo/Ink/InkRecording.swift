@@ -360,6 +360,7 @@ final class InkPlayer {
     /// Samples (or rubber points) of the current op already used.
     private var used = 0
     private var strokeOpen = false
+    private var strokeClock: Double = 0
 
     init(recording: InkRecording) {
         self.recording = recording
@@ -387,8 +388,7 @@ final class InkPlayer {
 
     /// Moves the clock on by `dt` and feeds the engine and the renderer what happened meanwhile.
     /// Returns areas the rubber changed, and whether the whole sheet changed.
-    func advance(dt: Double, engine: StrokeEngine, renderer: PaperRenderer) -> (rubbed: [PaperRenderer.Box], cleared: Bool) {
-        let prevClock = clock
+    func advance(dt: Double, engine: StrokeEngine, renderer: PaperRenderer, now stampNow: CFTimeInterval? = nil) -> (rubbed: [PaperRenderer.Box], cleared: Bool) {
         clock = min(duration, clock + max(0, dt))
         var rubbed: [PaperRenderer.Box] = []
         var cleared = false
@@ -397,11 +397,24 @@ final class InkPlayer {
             Float(max(1, renderer.height)) / Float(max(1, recording.height))
         )
         let kr = (scale.x + scale.y) * 0.5
+        func tickTo(_ until: Double) {
+            let span = min(10.0, until - strokeClock)
+            guard span > 1e-6 else {
+                if until > strokeClock { strokeClock = until }
+                return
+            }
+            let steps = max(1, Int((span / (1.0 / 60.0)).rounded(.up)))
+            let sub = span / Double(steps)
+            for s in 1...steps {
+                engine.tick(dt: Float(sub), now: strokeClock + sub * Double(s))
+            }
+            strokeClock = until
+        }
         func flush() {
             guard engine.hasPendingStamps, let cb = renderer.queue.makeCommandBuffer() else { return }
             let box = engine.withPendingStamps { pending -> PaperRenderer.Box? in
                 guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
-                renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: clock)
+                renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: (pending.min, pending.max), into: cb, now: stampNow ?? clock)
                 return (Int(pending.min.x) - 24, Int(pending.min.y) - 24, Int(pending.max.x) + 24, Int(pending.max.y) + 24)
             }
             cb.commit()
@@ -422,14 +435,17 @@ final class InkPlayer {
                     flush()
                     apply(stroke, engine: engine, renderer: renderer)
                     renderer.beginStroke()
-                    engine.begin(stroke.sample(0, startingAt: start, scale: scale), seed: stroke.seed)
+                    let first = stroke.sample(0, startingAt: start, scale: scale)
+                    engine.begin(first, seed: stroke.seed)
+                    strokeClock = first.time
                     used = 1
                     strokeOpen = true
                 }
-                var lastSampleTime: Float = used > 0 ? stroke.time(used - 1) : 0
                 while used < stroke.count, stroke.time(used) <= local {
-                    lastSampleTime = stroke.time(used)
-                    engine.move(stroke.sample(used, startingAt: start, scale: scale))
+                    let next = stroke.sample(used, startingAt: start, scale: scale)
+                    if next.time - strokeClock > 0.025 { tickTo(next.time) }
+                    engine.move(next)
+                    tickTo(next.time)
                     used += 1
                 }
                 if used >= stroke.count {
@@ -438,15 +454,7 @@ final class InkPlayer {
                     done = true
                 } else {
                     // Resting brushes keep seeping on the playback's clock, sub-stepped for 4x/8x speeds.
-                    let tickFrom = max(prevClock, start + Double(lastSampleTime))
-                    let span = min(0.5, max(0, clock - tickFrom))
-                    if span > 0 {
-                        let steps = max(1, Int((span / (1.0 / 60.0)).rounded(.up)))
-                        let sub = span / Double(steps)
-                        for s in 1...steps {
-                            engine.tick(dt: Float(sub), now: tickFrom + sub * Double(s))
-                        }
-                    }
+                    tickTo(clock)
                 }
             case .erase:
                 flush()

@@ -220,14 +220,15 @@ final class StrokeEngine {
             speed += (segLength / dt - speed) * 0.35
             let spacing = max(0.75, min(width, newWidth) * 0.09)
             let count = max(1, Int((segLength / spacing).rounded(.up)))
-            let stepLength = totalStep / Float(count)
+            let distStep = segLength / Float(count)
+            let inkStep = totalStep / Float(count)
             for i in 1...count {
                 let t = Float(i) / Float(count)
                 let r = root + seg * t
                 let tp = tip + (newTip - tip) * t
                 let w = width + (newWidth - width) * t
-                distance += stepLength
-                deposit(root: r, tip: tp, width: w, stepLength: stepLength)
+                distance += distStep
+                deposit(root: r, tip: tp, width: w, stepLength: inkStep)
             }
             root = newRoot
             tip = newTip

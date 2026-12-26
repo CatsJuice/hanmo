@@ -307,14 +307,15 @@ export class StrokeEngine {
       this.speed += (segLength / dt - this.speed) * 0.35;
       const spacing = Math.max(0.75, Math.min(this.width, newWidth) * 0.09);
       const count = Math.max(1, Math.ceil(segLength / spacing));
-      const stepLength = totalStep / count;
+      const distStep = segLength / count;
+      const inkStep = totalStep / count;
       for (let i = 1; i <= count; i++) {
         const t = i / count;
         const r: Vec2 = [this.root[0] + sx * t, this.root[1] + sy * t];
         const tp: Vec2 = [this.tip[0] + (newTip[0] - this.tip[0]) * t, this.tip[1] + (newTip[1] - this.tip[1]) * t];
         const w = this.width + (newWidth - this.width) * t;
-        this.distance += stepLength;
-        this.deposit(r, tp, w, stepLength);
+        this.distance += distStep;
+        this.deposit(r, tp, w, inkStep);
       }
       this.root = newRoot;
       this.tip = newTip;

@@ -125,6 +125,60 @@ describe('InkPlayer', () => {
     expect(events).toEqual(['beginStroke', 'stamps:20', 'beginStroke', 'eraseBox', 'clear', 'beginStroke', 'stamps:80']);
   });
 
+  it('preserves stationary dwell seep across 1x, 4x, and 8x playback speeds (both 120Hz and 2-point)', () => {
+    const measureSeep = (continuous120Hz: boolean, speed: number) => {
+      const rec = new InkRecorder();
+      const brush = new BrushState();
+      brush.load = 1.0;
+      rec.reset(200, 200, null, true);
+      rec.beginStroke(brush, PAPERS[0], 0.3, 0.25, sample(100, 0));
+      if (continuous120Hz) {
+        for (let i = 1; i <= 120; i++) rec.add(sample(100, i / 120));
+      } else {
+        rec.add(sample(100, 1.0));
+      }
+      rec.finish();
+
+      let seepWater = 0;
+      let tickTotal = 0;
+      const engine = new StrokeEngine(new BrushState());
+      const origTick = engine.tick.bind(engine);
+      engine.tick = (dt, now) => {
+        tickTotal += dt;
+        origTick(dt, now);
+      };
+      const sheet: PlaybackSheet = {
+        evaporation: 0,
+        beginStroke() {},
+        applyStamps(_contact, seep) {
+          for (let i = 0; i < seep.count; i++) seepWater += seep.data[i * 20 + 11];
+        },
+        erase: () => null,
+        eraseBox: () => null,
+        clear() {},
+      };
+      const player = new InkPlayer(rec.recording);
+      while (player.clock < player.duration) {
+        player.advance((1 / 60) * speed, engine, sheet, 100);
+        const pending = engine.takeStamps();
+        for (let i = 0; i < pending.seep.count; i++) seepWater += pending.seep.data[i * 20 + 11];
+      }
+      return { seepWater, tickTotal };
+    };
+
+    for (const continuous of [true, false]) {
+      const s1 = measureSeep(continuous, 1);
+      const s4 = measureSeep(continuous, 4);
+      const s8 = measureSeep(continuous, 8);
+      expect(s1.tickTotal).toBeCloseTo(1.0, 2);
+      expect(s4.tickTotal).toBeCloseTo(1.0, 2);
+      expect(s8.tickTotal).toBeCloseTo(1.0, 2);
+      expect(s1.seepWater).toBeGreaterThan(0.5);
+      expect(s4.seepWater).toBeGreaterThan(s1.seepWater * 0.92);
+      expect(s8.seepWater).toBeGreaterThan(s1.seepWater * 0.92);
+    }
+  });
+
   it('rejects malformed recording JSON', () => {
     expect(decodeRecording('{"version":null,"ops":[]}')).toBeNull();
     expect(decodeRecording('{"version":1,"width":0,"height":100,"ops":[]}')).toBeNull();

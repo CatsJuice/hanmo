@@ -362,6 +362,7 @@ export class InkPlayer {
   /** Samples (or rubber points) of the current op already used. */
   private used = 0;
   private strokeOpen = false;
+  private strokeClock = 0;
 
   constructor(
     readonly recording: InkRecording,
@@ -402,17 +403,27 @@ export class InkPlayer {
 
   /** Moves the clock on by `dt` and feeds the engine and the sheet what happened meanwhile.
    *  Returns areas the rubber changed, and whether the whole sheet changed. */
-  advance(dt: number, engine: StrokeEngine, sheet: PlaybackSheet): { rubbed: SheetBox[]; cleared: boolean } {
-    const prevClock = this.clock;
+  advance(dt: number, engine: StrokeEngine, sheet: PlaybackSheet, stampNow?: number): { rubbed: SheetBox[]; cleared: boolean } {
     this.clock = Math.min(this.duration, this.clock + Math.max(0, dt));
     const rubbed: SheetBox[] = [];
     let cleared = false;
     const ops = this.recording.ops, kx = this.scale, ky = this.scaleY, kr = (kx + ky) * 0.5;
+    const tickTo = (until: number) => {
+      const span = Math.min(10, until - this.strokeClock);
+      if (span <= 1e-6) {
+        if (until > this.strokeClock) this.strokeClock = until;
+        return;
+      }
+      const steps = Math.max(1, Math.ceil(span / (1 / 60)));
+      const sub = span / steps;
+      for (let s = 1; s <= steps; s++) engine.tick(sub, this.strokeClock + sub * s);
+      this.strokeClock = until;
+    };
     const flush = () => {
       if (!engine.hasPendingStamps || !sheet.applyStamps) return;
       const b = engine.takeStamps();
       if (b.contact.count > 0 || b.seep.count > 0) {
-        sheet.applyStamps(b.contact, b.seep, b.min, b.max, this.clock);
+        sheet.applyStamps(b.contact, b.seep, b.min, b.max, stampNow ?? this.clock);
         rubbed.push({
           x0: Math.floor(b.min[0]) - 24,
           y0: Math.floor(b.min[1]) - 24,
@@ -436,14 +447,18 @@ export class InkPlayer {
             flush();
             this.apply(stroke, engine, sheet);
             sheet.beginStroke();
-            engine.begin(this.sample(stroke, 0, start), stroke.seed);
+            const first = this.sample(stroke, 0, start);
+            engine.begin(first, stroke.seed);
+            this.strokeClock = first.time;
             this.used = 1;
             this.strokeOpen = true;
           }
-          let lastSampleTime = this.used > 0 ? stroke.samples[(this.used - 1) * STROKE_STRIDE] : 0;
           while (this.used < count && stroke.samples[this.used * STROKE_STRIDE] <= local) {
-            lastSampleTime = stroke.samples[this.used * STROKE_STRIDE];
-            engine.move(this.sample(stroke, this.used, start));
+            const next = this.sample(stroke, this.used, start);
+            // If the hand rested still before this sample, let it seep at its resting spot first.
+            if (next.time - this.strokeClock > 0.025) tickTo(next.time);
+            engine.move(next);
+            tickTo(next.time);
             this.used++;
           }
           if (this.used >= count) {
@@ -451,14 +466,8 @@ export class InkPlayer {
             this.strokeOpen = false;
             done = true;
           } else {
-            // Resting brushes keep seeping, on the playback's clock, sub-stepped so 4x/8x speeds keep full seep.
-            const tickFrom = Math.max(prevClock, start + lastSampleTime);
-            const span = Math.min(0.5, Math.max(0, this.clock - tickFrom));
-            if (span > 0) {
-              const steps = Math.max(1, Math.ceil(span / (1 / 60)));
-              const sub = span / steps;
-              for (let s = 1; s <= steps; s++) engine.tick(sub, tickFrom + sub * s);
-            }
+            // Resting brushes keep seeping on the playback's clock, sub-stepped so 4x/8x speeds keep full seep.
+            tickTo(this.clock);
           }
         }
       } else if (op.kind === 'erase') {

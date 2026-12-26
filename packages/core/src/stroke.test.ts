@@ -62,6 +62,28 @@ describe('StrokeEngine', () => {
     expect(feather).toBeGreaterThan(2);
     expect(100 - batch.min[0]).toBeGreaterThanOrEqual(rootR + 3 + feather);
   });
+
+  it('does not double-count distance when accelerating out of a 240Hz micro-step drag', () => {
+    const brush = new BrushState();
+    brush.load = 0.8;
+    brush.stabilizer = 0;
+    const engine = new StrokeEngine(brush);
+    engine.begin(sample(100, 100, 0, 0.5));
+    let x = 100;
+    let t = 0;
+    for (let i = 0; i < 16; i++) {
+      x += 0.1;
+      t += 1 / 240;
+      engine.move(sample(x, 100, t, 0.5));
+    }
+    x += 2.0;
+    t += 1 / 240;
+    engine.move(sample(x, 100, t, 0.5));
+    const rootMoved = engine.pose!.root[0] - 100;
+    const batch = engine.takeStamps();
+    const recordedDist = batch.contact.data[(batch.contact.count - 1) * STAMP_FLOATS + 7];
+    expect(recordedDist).toBeCloseTo(rootMoved, 2);
+  });
 });
 
 describe('StrokeEngine without a force sensor', () => {

@@ -43,7 +43,8 @@ export async function rebuildInk(work: Artwork, recording: InkRecording, progres
     renderer.fineBudget = 8_000_000;
     renderer.paper = findPaper(work.paperID);
     renderer.guide = { ...work.guide };
-    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS, maxTex);
     // The detail layer as the desk would make it on this screen (see PaperScene.layOut).
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
@@ -115,7 +116,8 @@ export async function inkPicture(work: Artwork, ink: Uint16Array, fine: ArrayBuf
     renderer.fineBudget = 8_000_000;
     renderer.paper = findPaper(work.paperID);
     renderer.guide = { ...work.guide };
-    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS);
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const size = simulationSize(work.widthCM, work.heightCM, WEB_SIM_PIXELS, maxTex);
     if (size.width !== work.inkWidth || size.height !== work.inkHeight) return null;
     const dpr = Math.min(2, devicePixelRatio || 1);
     renderer.resize(size.width, size.height, ((96 / 2.54) * dpr) / size.pxPerCM);
