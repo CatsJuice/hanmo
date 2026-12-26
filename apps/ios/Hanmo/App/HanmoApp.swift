@@ -12,6 +12,8 @@ struct HanmoApp: App {
         #if DEBUG
         SampleBaker.runIfAsked()
         #endif
+        // Settled before the library is set up, which is what tells a new user from an old one.
+        _ = OnboardingView.wanted
         // AirPayment: report purchases that finish outside the buy flow.
         PurchaseReporter.start()
     }
@@ -72,6 +74,8 @@ struct RootView: View {
     /// The size of the whole screen, and what it was when the desk last said where its canvas is.
     @State private var screen: CGSize = .zero
     @State private var canvasScreen: CGSize = .zero
+    /// The welcome is over everything until a new user has been through it.
+    @State private var welcoming = OnboardingView.wanted
 
     @Environment(\.requestReview) private var requestReview
 
@@ -99,6 +103,14 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .zIndex(2)
+            if welcoming {
+                OnboardingView {
+                    UserDefaults.standard.set(true, forKey: "onboarded")
+                    welcoming = false
+                    store.welcomed()
+                }
+                .zIndex(3)
+            }
         }
         .onChanged(of: open?.id) { store.editing = $0 }
         .onAppear {

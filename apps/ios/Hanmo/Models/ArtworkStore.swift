@@ -64,7 +64,9 @@ final class ArtworkStore: ObservableObject {
         cloud = CloudSync(local: root)
         addSamplesOnce()
         load()
-        prepareInk()
+        // On a first launch the samples' ink is written by playing their recordings on the GPU,
+        // which the welcome's own drawing would stutter under: that waits until it is over.
+        if !OnboardingView.wanted { prepareInk() }
         cloud.onState = { [weak self] state in self?.cloudState = state }
         cloud.onLocalChange = { [weak self] in self?.reload() }
         memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -821,6 +823,11 @@ final class ArtworkStore: ObservableObject {
         pendingInk[work.id] == nil && preparing[work.id] == nil
             && !FileManager.default.fileExists(atPath: inkURL(work.id).path)
             && (loadRecording(for: work)?.isReplayable ?? false)
+    }
+
+    /// The welcome has been seen through: what was put off for it starts now.
+    func welcomed() {
+        if OnboardingView.wanted { prepareInk() }
     }
 
     /// Writes the ink of every work that has a recording but no ink yet, newest first, one at a
