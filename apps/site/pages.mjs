@@ -118,7 +118,6 @@ function home(ctx) {
       <div class="actions">
         <a class="btn primary" href="${base}app/">${h.write}</a>
         <a class="btn" href="${APP_STORE}">${h.download}</a>
-        <a class="btn" href="${GITHUB}">${h.source}</a>
       </div>
       <p class="note">${h.note}</p>
     </section>
