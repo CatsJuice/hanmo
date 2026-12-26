@@ -11,6 +11,58 @@ enum Device {
     }
 }
 
+/// Tracks whether the process may submit Metal work right now, safe to query from any thread.
+final class GPULifecycle: @unchecked Sendable {
+    static let shared = GPULifecycle()
+
+    private let lock = NSLock()
+    private var backgrounded = false
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        if Thread.isMainThread {
+            backgrounded = MainActor.assumeIsolated { UIApplication.shared.applicationState == .background }
+        }
+        observers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.setBackgrounded(true)
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.setBackgrounded(false)
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.setBackgrounded(false)
+        })
+    }
+
+    private func setBackgrounded(_ value: Bool) {
+        lock.lock()
+        backgrounded = value
+        lock.unlock()
+    }
+
+    @MainActor func start() {
+        setBackgrounded(UIApplication.shared.applicationState == .background)
+    }
+
+    static var isAllowed: Bool {
+        let s = shared
+        s.lock.lock()
+        let bg = s.backgrounded
+        s.lock.unlock()
+        if bg { return false }
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { UIApplication.shared.applicationState != .background }
+        }
+        return true
+    }
+}
+
 /// An iPhone writes upright only; the opened-out inside of a Duo turns either way.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {

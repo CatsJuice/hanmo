@@ -137,6 +137,19 @@ struct CoupletSharePanel: View {
         .frame(width: 340)
     }
 
+    /// Builds a safe, bounded `.png` filename while keeping an optional role suffix distinct even
+    /// when `title` exceeds 80 characters.
+    static func exportFilename(title: String, roleSuffix: String? = nil) -> String {
+        let cleaned = title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = cleaned.isEmpty ? "翰墨" : cleaned
+        let tail = roleSuffix.map { " \($0).png" } ?? ".png"
+        let maxBase = max(1, 80 - tail.count)
+        return String(base.prefix(maxBase)) + tail
+    }
+
     private func share() {
         failed = false
         working = true
@@ -144,10 +157,20 @@ struct CoupletSharePanel: View {
         let roles = [CoupletRole.banner, .upper, .lower].filter(chosen.contains)
         Task {
             try? await Task.sleep(for: .milliseconds(30))
+            guard canvas.canUseGPU else {
+                working = false
+                failed = true
+                return
+            }
             var pictures: [CoupletRole: UIImage] = [:]
             var sizes: [CoupletRole: CGSize] = [:]
             let sheetSide = together ? 3600 : 6000
             for sheet in sheets {
+                guard canvas.canUseGPU else {
+                    working = false
+                    failed = true
+                    return
+                }
                 guard let role = sheet.couplet?.role else { continue }
                 sizes[role] = CGSize(width: sheet.widthCM, height: sheet.heightCM)
                 guard roles.contains(role) else { continue }
@@ -158,25 +181,24 @@ struct CoupletSharePanel: View {
                 }
                 await Task.yield()
             }
-            var files: [(String, UIImage)] = []
+            var files: [(filename: String, image: UIImage)] = []
             if together {
                 if let image = CoupletPictures.hanging(pictures, spec: spec, sizes: sizes, paper: paper, maxSide: 6000) {
-                    files.append((title, image))
+                    files.append((Self.exportFilename(title: title), image))
                 }
             } else {
-                for role in roles { if let image = pictures[role] { files.append(("\(title) \(role.localizedName)", image)) } }
+                for role in roles {
+                    if let image = pictures[role] {
+                        files.append((Self.exportFilename(title: title, roleSuffix: role.localizedName), image))
+                    }
+                }
             }
             pictures.removeAll()
             let urls = await Task.detached(priority: .userInitiated) { () -> [URL] in
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                return files.compactMap { name, image in
-                    let cleaned = name
-                        .replacingOccurrences(of: "/", with: "-")
-                        .replacingOccurrences(of: ":", with: "-")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(80))
-                    let url = dir.appendingPathComponent(stem + ".png")
+                return files.compactMap { filename, image in
+                    let url = dir.appendingPathComponent(filename)
                     guard let data = autoreleasepool(invoking: { image.pngData() }),
                           (try? data.write(to: url, options: .atomic)) != nil else { return nil }
                     return url

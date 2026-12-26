@@ -38,6 +38,12 @@ struct DeskView: View {
     /// The old sheet being thrown away and the new one unrolled; the live sheet hides meanwhile.
     @State private var swap: PaperSwap?
     @State private var sheetHidden = false
+    /// Sheet layout/clear work deferred because the app entered background mid-transition.
+    @State private var deferredSheetAction: (() -> Void)?
+
+    private var canUseGPU: Bool {
+        scenePhase != .background && GPULifecycle.isAllowed && canvas.canUseGPU
+    }
     /// The "dip the brush" notice, shown for a while after the pen writes with a dry brush.
     @State private var dryShown = false
     @State private var dryTask: Task<Void, Never>?
@@ -199,6 +205,21 @@ struct DeskView: View {
         .onChange(of: scenePhase) { old, phase in
             // Save once while leaving `.active` (before `.background` revokes Metal command submission).
             if old == .active, phase != .active { save() }
+            if phase == .active {
+                if let pending = deferredSheetAction {
+                    deferredSheetAction = nil
+                    swap = nil
+                    sheetHidden = false
+                    pending()
+                    canvas.resetZoom()
+                    markInkDirty()
+                    canvas.redraw()
+                } else if sheetHidden, swap == nil {
+                    sheetHidden = false
+                    canvas.redraw()
+                }
+                if inkDirty || metaDirty { scheduleSave() }
+            }
         }
         .fullScreenCover(isPresented: Binding(get: { replay != nil }, set: { if !$0 { replay = nil } })) {
             if let replay {
@@ -981,8 +1002,12 @@ struct DeskView: View {
         Task {
             if let fresh = await store.resetSample(artwork) {
                 artwork = fresh
-                open()
-                canvas.resetZoom()
+                if canUseGPU {
+                    open()
+                    canvas.resetZoom()
+                } else {
+                    deferredSheetAction = { open() }
+                }
             }
             // The changes to the work above are not edits to be saved: let them pass first.
             try? await Task.sleep(for: .milliseconds(300))
@@ -1029,6 +1054,7 @@ struct DeskView: View {
         Task {
             for sheet in others {
                 try? await Task.sleep(for: .milliseconds(50))
+                guard canUseGPU else { break }
                 if let image = CoupletPictures.picture(sheet, store: store, guides: true, paper: true, maxSide: 900) {
                     store.saveThumbnail(image, for: sheet)
                 }
@@ -1087,19 +1113,35 @@ struct DeskView: View {
     /// Lays a new sheet with `lay`, crumpling the old one into the waste-paper basket on the way.
     /// A zoomed sheet first eases back to rest, so it is the whole sheet that is thrown away.
     private func changeSheet(_ lay: @escaping () -> Void) {
+        guard canUseGPU else {
+            deferredSheetAction = lay
+            return
+        }
         guard canvas.isZoomed, !reduceMotion, swap == nil else { throwAwaySheet(lay); return }
         Task {
             await canvas.unzoom()
+            guard canUseGPU else {
+                deferredSheetAction = lay
+                return
+            }
             throwAwaySheet(lay)
         }
     }
 
     private func throwAwaySheet(_ lay: @escaping () -> Void) {
+        guard canUseGPU else {
+            deferredSheetAction = lay
+            return
+        }
         let scale = UIScreen.main.scale
         let side = { (r: CGRect) in Int(max(r.width, r.height) * scale) }
-        guard !reduceMotion, swap == nil, UIApplication.shared.applicationState != .background,
+        guard !reduceMotion, swap == nil,
               let from = canvas.sheetFrame,
               let old = canvas.picture(guides: true, effects: true, maxSide: side(from)) else {
+            guard canUseGPU else {
+                deferredSheetAction = lay
+                return
+            }
             lay()
             canvas.resetZoom()
             markInkDirty()
@@ -1117,17 +1159,23 @@ struct DeskView: View {
             // The old sheet's picture is up first, then the sheet under it is changed: the
             // emptied sheet is never seen flat.
             try? await Task.sleep(for: .seconds(0.05))
+            guard canUseGPU else {
+                if swap?.id == next.id { swap = nil }
+                sheetHidden = false
+                deferredSheetAction = lay
+                return
+            }
             lay()
             canvas.resetZoom()
             markInkDirty()
-            if UIApplication.shared.applicationState != .background, let to = canvas.sheetFrame {
+            if canUseGPU, let to = canvas.sheetFrame {
                 swap?.to = to
                 swap?.fresh = canvas.picture(guides: true, maxSide: side(to))
             }
             // Shown a little before the picture over it starts to fade, so it has drawn by then.
             try? await Task.sleep(for: .seconds(SwapTiming.reveal - 0.25))
             sheetHidden = false
-            canvas.redraw()
+            if canUseGPU { canvas.redraw() }
             try? await Task.sleep(for: .seconds(SwapTiming.total - SwapTiming.reveal + 0.2))
             if swap?.id == next.id { swap = nil }
         }
@@ -1215,14 +1263,14 @@ struct DeskView: View {
         saveTask?.cancel()
         // Whatever is on the desk while a sample is put back is not to be kept.
         if resetting { return }
-        let canUseGPU = UIApplication.shared.applicationState != .background
+        let allowGPU = canUseGPU
         // How deep the snow lies now goes with the work, and into its thumbnail.
         let fill = artwork.snow != nil ? canvas.snowFill : nil
         let settled = fill != nil && abs((fill ?? 0) - (artwork.snow?.fill ?? 0)) > 0.02
         if let fill { artwork.snow?.fill = fill }
         guard inkDirty else {
             if metaDirty || settled {
-                if canUseGPU, thumbDirty || settled, let thumbnail = canvas.thumbnail() {
+                if allowGPU, thumbDirty || settled, let thumbnail = canvas.thumbnail() {
                     store.saveThumbnail(thumbnail, for: artwork)
                 }
                 thumbDirty = false
@@ -1231,7 +1279,7 @@ struct DeskView: View {
             }
             return
         }
-        guard canUseGPU, let export = canvas.export() else {
+        guard allowGPU, let export = canvas.export() else {
             if metaDirty {
                 metaDirty = false
                 store.update(artwork)

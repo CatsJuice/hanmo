@@ -25,12 +25,33 @@ final class PlaybackVideo: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cancelled = false
+    private var bgObserver: NSObjectProtocol?
 
     init(recording: InkRecording, artwork: Artwork, speed: Double, quality: Quality) {
         self.recording = recording
         self.artwork = artwork
         self.speed = speed
         self.quality = quality
+        if !GPULifecycle.isAllowed {
+            self.cancelled = true
+        }
+        self.bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.cancel()
+        }
+    }
+
+    deinit {
+        removeObserver()
+    }
+
+    private func removeObserver() {
+        lock.lock()
+        let obs = bgObserver
+        bgObserver = nil
+        lock.unlock()
+        if let obs { NotificationCenter.default.removeObserver(obs) }
     }
 
     func cancel() {
@@ -41,24 +62,23 @@ final class PlaybackVideo: @unchecked Sendable {
 
     private var isCancelled: Bool {
         lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+        let c = cancelled
+        lock.unlock()
+        return c || Task.isCancelled || !GPULifecycle.isAllowed
     }
 
     /// Renders the whole video to `url`. `progress` is called with 0…1 from the rendering thread.
     /// Returns false if it was cancelled.
     func render(to url: URL, progress: @escaping (Double) -> Void) throws -> Bool {
-        guard let device = MTLCreateSystemDefaultDevice(), let renderer = PaperRenderer(device: device) else { throw Failure.setup }
-
-        let bgObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
-        ) { [weak self] _ in
-            self?.cancel()
-        }
         var succeeded = false
         defer {
-            NotificationCenter.default.removeObserver(bgObserver)
+            removeObserver()
             if !succeeded { try? FileManager.default.removeItem(at: url) }
+        }
+        guard !isCancelled else { return false }
+        guard let device = MTLCreateSystemDefaultDevice(), !isCancelled, let renderer = PaperRenderer(device: device) else {
+            if isCancelled { return false }
+            throw Failure.setup
         }
 
         // The sheet, as the desk lays it out.
@@ -120,6 +140,7 @@ final class PlaybackVideo: @unchecked Sendable {
         renderer.paper = artwork.paper
         renderer.guide = artwork.guide
         renderer.diamond = diamond
+        guard !isCancelled else { return false }
         renderer.resize(width: sim.width, height: sim.height, detail: Float(max(1, fit)))
 
         let engine = StrokeEngine(brush: BrushState())
@@ -127,6 +148,7 @@ final class PlaybackVideo: @unchecked Sendable {
         engine.pxPerCM = Float(sim.pxPerCM)
         renderer.pxPerCM = Float(sim.pxPerCM)
         if let decor = artwork.printedDecor {
+            guard !isCancelled else { return false }
             renderer.setDecorImage(DecorPainter.image(
                 decor, widthCM: artwork.widthCM, heightCM: artwork.heightCM,
                 layout: artwork.guide.layout(widthCM: artwork.widthCM, heightCM: artwork.heightCM),
@@ -134,6 +156,7 @@ final class PlaybackVideo: @unchecked Sendable {
                 diamond: diamond
             ))
         }
+        guard !isCancelled else { return false }
         let player = InkPlayer(recording: recording)
 
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
@@ -180,6 +203,10 @@ final class PlaybackVideo: @unchecked Sendable {
                 // step gets its own command buffer, committed in order.
                 if !player.isFinished || player.clock < player.duration {
                     _ = player.advance(dt: simDT, engine: engine, renderer: renderer, now: clock)
+                }
+                if isCancelled {
+                    writer.cancelWriting()
+                    return false
                 }
                 guard let step = renderer.queue.makeCommandBuffer() else { throw Failure.writing }
                 let pending = engine.takeStamps()

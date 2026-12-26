@@ -104,6 +104,11 @@ struct SharePanel: View {
         Task {
             // Let the button show that it is working before the sheet is drawn.
             try? await Task.sleep(for: .milliseconds(30))
+            guard canvas.canUseGPU else {
+                working = false
+                failed = true
+                return
+            }
             // Drawing the sheet is quick; packing it into a PNG is the slow part and is kept
             // off the main thread.
             let image = canvas.picture(guides: guides, paper: paper, copybook: copybook, effects: effects)

@@ -204,6 +204,7 @@ struct VideoExportPanel: View {
     }
 
     private func start() {
+        guard GPULifecycle.isAllowed else { return }
         failed = false
         progress = 0
         let video = PlaybackVideo(recording: recording, artwork: artwork, speed: speed, quality: quality)
@@ -212,10 +213,12 @@ struct VideoExportPanel: View {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(80))
+        let suffix = " " + String(localized: "书写") + ".mp4"
+        let maxBase = max(1, 80 - suffix.count)
+        let stem = String((cleaned.isEmpty ? "翰墨" : cleaned).prefix(maxBase))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(stem + " " + String(localized: "书写") + ".mp4")
+        let url = dir.appendingPathComponent(stem + suffix)
         Task {
             let result: Bool? = await Task.detached(priority: .userInitiated) {
                 try? video.render(to: url) { value in

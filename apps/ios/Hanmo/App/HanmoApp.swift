@@ -8,6 +8,7 @@ struct HanmoApp: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
+        GPULifecycle.shared.start()
         #if DEBUG
         SampleBaker.runIfAsked()
         #endif

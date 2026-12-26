@@ -20,6 +20,7 @@ final class CanvasController: ObservableObject {
     /// The pen is writing with a brush that has no ink left on it.
     var onDry: (() -> Void)?
     var hasDrawingTouch: Bool { view?.hasDrawingTouch == true }
+    var canUseGPU: Bool { view?.canUseGPU ?? GPULifecycle.isAllowed }
     /// 字帖: the copybook is being placed, so the pen moves it about instead of writing.
     @Published fileprivate(set) var placingCopybook = false
     /// The copybook was moved, sized or turned by hand on the sheet.
@@ -97,7 +98,7 @@ final class CanvasController: ObservableObject {
     func play(_ recording: InkRecording) { view?.play(recording) }
     func pause() { view?.setPaused(true) }
     func resume() {
-        if let view, playLength > 0, playhead >= playLength {
+        if let view, view.isPlaybackAtEnd || (playLength > 0 && playhead >= playLength) {
             view.restart()
         } else {
             view?.setPaused(false)
@@ -173,6 +174,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     private var player: InkPlayer?
     private var playbackPaused = false
     var playbackSpeed: Double = 1
+    private var playSimClock: Double = 0
     private var lastPlayheadSync: CFTimeInterval = 0
     #if DEBUG
     private lazy var probe = ReplayProbe.make()
@@ -189,8 +191,15 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
     private var pendingFingerTouch: UITouch?
     private var pendingFingerOrigin: CGPoint = .zero
+    private var pendingFingerLastPoint: CGPoint = .zero
     private var pendingFingerSamples: [BrushSample] = []
+    private var pendingFingerCommit: DispatchWorkItem?
     fileprivate var hasDrawingTouch: Bool { drawingTouch != nil || pendingFingerTouch != nil }
+    fileprivate var canUseGPU: Bool { !inBackground && GPULifecycle.isAllowed }
+    fileprivate var isPlaybackAtEnd: Bool {
+        guard let player else { return false }
+        return player.clock >= player.duration
+    }
     private var pencilSeen = false
     private var strokeHasSnapshot = false
     private var strokeStartLoad: Float = 0
@@ -388,6 +397,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     deinit {
         bgObservers.forEach(NotificationCenter.default.removeObserver)
+        pendingFingerCommit?.cancel()
         pendingDry?.cancel()
         if drawingTouch != nil { DeskMotion.shared.writing = false }
     }
@@ -398,11 +408,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     // MARK: Sheet configuration
 
     func layOut(widthCM: Double, heightCM: Double, ink: Data?, fine: Data? = nil, recording: InkRecording? = nil) {
-        guard let renderer else { return }
+        guard let renderer, canUseGPU else { return }
         let size = simulationSize(widthCM: widthCM, heightCM: heightCM)
         // An iPad shows 132 points to the inch: at life size a centimetre is this many pixels.
         let screenPxPerCM = 132.0 * Double(UIScreen.main.nativeScale) / 2.54
         renderer.resize(width: size.width, height: size.height, detail: Float(screenPxPerCM / size.pxPerCM))
+        guard renderer.width == size.width, renderer.height == size.height else { return }
         if let ink { renderer.loadInk(ink) }
         if let fine { renderer.loadFine(fine) }
         recorder.reset(width: size.width, height: size.height, continuing: recording, blank: ink == nil)
@@ -423,7 +434,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         guard let renderer, renderer.paper != paper else { return }
         renderer.paper = paper
         engine.paper = paper
-        renderer.regeneratePaper()
+        if canUseGPU { renderer.regeneratePaper() }
         wake()
     }
 
@@ -604,7 +615,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     func redraw() { wake() }
 
     func clearSheet() {
-        guard player == nil, drawingTouch == nil, pendingFingerTouch == nil else { return }
+        guard canUseGPU, player == nil, drawingTouch == nil, pendingFingerTouch == nil else { return }
         renderer?.beginUndoStep(wholeSheet: true, tag: recorder.clear())
         renderer?.clear()
         snow?.inkChanged()
@@ -631,6 +642,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
 
     func setRubber(_ rubber: Rubber?) {
         guard self.rubber != rubber else { return }
+        cancelPendingFingerTouch()
         self.rubber = rubber
         cursor.isHidden = true
         renderer?.hover = .zero
@@ -989,31 +1001,34 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
     }
 
-    private func rub(_ touch: UITouch, final: Bool = false) {
+    private func rubAt(_ p: SIMD2<Float>, time: TimeInterval, final: Bool = false) {
         guard let rubber, let renderer else { return }
-        let p = sheetPoint(touch.preciseLocation(in: self))
         switch rubber {
         case .free(let diameter):
             let radius = Float(diameter) / 2 * engine.pxPerCM
             if !eraserStepOpen {
-                renderer.beginUndoStep(tag: recorder.beginErase(radius: radius, time: touch.timestamp))
+                renderer.beginUndoStep(tag: recorder.beginErase(radius: radius, time: time))
                 eraserStepOpen = true
             }
             if !final, let prev = rubbedAt, simd_distance(prev, p) < 0.5 { return }
             if let box = renderer.erase(from: rubbedAt ?? p, to: p, radius: radius) { rubbedBoxes.append(box) }
-            recorder.erased(at: p, time: touch.timestamp)
+            recorder.erased(at: p, time: time)
             rubbedAt = p
         case .cell:
             guard let cell = renderer.guideCell(at: p) else { return }
             if let last = rubbedCell, last == cell { return }
             if !eraserStepOpen {
-                renderer.beginUndoStep(tag: recorder.beginErase(radius: 0, time: touch.timestamp))
+                renderer.beginUndoStep(tag: recorder.beginErase(radius: 0, time: time))
                 eraserStepOpen = true
             }
             rubbedCell = cell
             if let box = renderer.erase(box: cell) { rubbedBoxes.append(box) }
-            recorder.erased(cell: cell, time: touch.timestamp)
+            recorder.erased(cell: cell, time: time)
         }
+    }
+
+    private func rub(_ touch: UITouch, final: Bool = false) {
+        rubAt(sheetPoint(touch.preciseLocation(in: self)), time: touch.timestamp, final: final)
     }
 
     private func syncController() {
@@ -1031,10 +1046,12 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     // MARK: Playback
 
     func play(_ recording: InkRecording) {
-        guard let renderer, renderer.width > 0 else { return }
+        guard let renderer, renderer.width > 0, canUseGPU else { return }
+        cancelPendingFingerTouch()
         renderer.clear()
         player = InkPlayer(recording: recording)
         playbackPaused = false
+        playSimClock = 0
         #if DEBUG
         if let probe {
             playbackSpeed = probe.speed
@@ -1042,7 +1059,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         #endif
         controller?.playLength = player?.duration ?? 0
-        syncPlayhead()
+        syncPlayhead(force: true)
         wake()
     }
 
@@ -1053,17 +1070,24 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     func setPaused(_ paused: Bool) {
+        guard playbackPaused != paused else { return }
         playbackPaused = paused
-        syncPlayhead()
-        if !paused { wake() }
+        syncPlayhead(force: true)
+        if !paused {
+            lastFrame = 0
+            wake(full: false)
+        }
     }
 
-    private func syncPlayhead() {
+    private func syncPlayhead(force: Bool = false) {
         guard let player else { return }
-        let playing = !playbackPaused && player.clock < player.duration
+        let finished = player.isFinished && player.clock >= player.duration
+        let playing = !playbackPaused && !finished && player.clock < player.duration
         if controller?.isPlaying != playing { controller?.isPlaying = playing }
-        if let controller, abs(controller.playhead - player.clock) > 0.005 {
-            controller.playhead = player.clock
+        let target = min(player.clock, player.duration)
+        let atBoundary = force || target <= 0 || player.clock >= player.duration || playbackPaused
+        if let controller, (atBoundary && controller.playhead != target) || abs(controller.playhead - target) > 0.005 {
+            controller.playhead = target
         }
     }
 
@@ -1292,20 +1316,47 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         wake(full: false)
     }
 
-    private func commitPendingFingerStroke() {
-        guard let touch = pendingFingerTouch, let first = pendingFingerSamples.first else { return }
-        let rest = Array(pendingFingerSamples.dropFirst())
+    private func cancelPendingFingerTouch() {
+        pendingFingerCommit?.cancel()
+        pendingFingerCommit = nil
         pendingFingerTouch = nil
         pendingFingerSamples.removeAll()
-        beginInkStroke(for: touch, first: first, trailing: rest)
+        dropPendingDry()
+        if rubber != nil { showCursor(at: nil) }
+    }
+
+    private func commitPendingFingerTouch() {
+        pendingFingerCommit?.cancel()
+        pendingFingerCommit = nil
+        guard let touch = pendingFingerTouch, let first = pendingFingerSamples.first, let renderer else {
+            pendingFingerTouch = nil
+            pendingFingerSamples.removeAll()
+            return
+        }
+        let samples = pendingFingerSamples
+        let lastPoint = pendingFingerLastPoint
+        pendingFingerTouch = nil
+        pendingFingerSamples.removeAll()
+        if rubber != nil {
+            drawingTouch = touch
+            renderer.hover.w = 0
+            eraserStepOpen = false
+            rubbedAt = nil
+            rubbedCell = nil
+            for (idx, s) in samples.enumerated() {
+                rubAt(s.position, time: s.time, final: idx == samples.count - 1)
+            }
+            showCursor(at: lastPoint)
+            wake(full: false)
+        } else {
+            beginInkStroke(for: touch, first: first, trailing: Array(samples.dropFirst()))
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // Another finger joined a finger stroke: that is a pinch or multi-finger tap, not writing.
+        // Another finger joined a finger stroke or eraser touch: that is a pinch or multi-finger tap, not writing.
         if pendingFingerTouch != nil {
-            pendingFingerTouch = nil
-            pendingFingerSamples.removeAll()
-            dropPendingDry()
+            cancelPendingFingerTouch()
             return
         }
         if let drawingTouch, drawingTouch.type != .pencil { dropPendingDry() }
@@ -1332,8 +1383,27 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         guard let touch = touches.first(where: { $0.type == .pencil }) ?? (pencilSeen ? nil : touches.first) else { return }
         if touch.type == .pencil { pencilSeen = true }
-        // Fingers only write when they are alone on the sheet; two fingers zoom.
+        // Fingers only write or erase when they are alone on the sheet; two fingers zoom/undo, three redo.
         if touch.type != .pencil, (event?.allTouches?.count ?? 1) > 1 { return }
+        if touch.type != .pencil {
+            // Hold a single finger briefly (both brush and rubber) so staggered 2-finger pinch/undo
+            // or 3-finger redo taps never open an undo step or wipe the redo stack, while still
+            // flushing automatically after 85 ms if the finger rests stationary on the paper.
+            pendingFingerCommit?.cancel()
+            pendingFingerTouch = touch
+            let loc = touch.location(in: self)
+            pendingFingerOrigin = loc
+            pendingFingerLastPoint = loc
+            pendingFingerSamples = [sample(touch)]
+            renderer.hover.w = 0
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.pendingFingerTouch === touch else { return }
+                self.commitPendingFingerTouch()
+            }
+            pendingFingerCommit = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.085, execute: work)
+            return
+        }
         if rubber != nil {
             drawingTouch = touch
             renderer.hover.w = 0
@@ -1343,15 +1413,6 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             rub(touch, final: true)
             showCursor(at: touch.location(in: self))
             wake(full: false)
-            return
-        }
-        if touch.type != .pencil {
-            // Hold a finger touch briefly so staggered 2-finger pinch or 3-finger redo taps
-            // never open an undo step or clear the redo stack.
-            pendingFingerTouch = touch
-            pendingFingerOrigin = touch.location(in: self)
-            pendingFingerSamples = [sample(touch)]
-            renderer.hover.w = 0
             return
         }
         beginInkStroke(for: touch, first: sample(touch))
@@ -1373,18 +1434,18 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         }
         if let pTouch = pendingFingerTouch, touches.contains(pTouch) {
             if (event?.allTouches?.count ?? 1) > 1 {
-                pendingFingerTouch = nil
-                pendingFingerSamples.removeAll()
+                cancelPendingFingerTouch()
                 return
             }
             for t in event?.coalescedTouches(for: pTouch) ?? [pTouch] {
                 pendingFingerSamples.append(sample(t))
             }
             let loc = pTouch.location(in: self)
+            pendingFingerLastPoint = loc
             let moved = hypot(loc.x - pendingFingerOrigin.x, loc.y - pendingFingerOrigin.y)
             let elapsed = pTouch.timestamp - (pendingFingerSamples.first?.time ?? pTouch.timestamp)
             if moved > 6 || elapsed > 0.085 {
-                commitPendingFingerStroke()
+                commitPendingFingerTouch()
             }
             return
         }
@@ -1457,11 +1518,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             return
         }
         if let pTouch = pendingFingerTouch, touches.contains(pTouch) {
+            pendingFingerLastPoint = pTouch.location(in: self)
             if (event?.allTouches?.count ?? 1) <= 1 {
-                commitPendingFingerStroke()
+                commitPendingFingerTouch()
             } else {
-                pendingFingerTouch = nil
-                pendingFingerSamples.removeAll()
+                cancelPendingFingerTouch()
                 return
             }
         }
@@ -1501,9 +1562,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             return
         }
         if let pTouch = pendingFingerTouch, touches.contains(pTouch) {
-            pendingFingerTouch = nil
-            pendingFingerSamples.removeAll()
-            dropPendingDry()
+            cancelPendingFingerTouch()
             return
         }
         guard let touch = drawingTouch, touches.contains(touch) else { return }
@@ -1540,7 +1599,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     /// not just where the ink is moving.
     private func wake(full: Bool = true) {
         if full { needsFull = true }
-        guard !inBackground, UIApplication.shared.applicationState != .background else { return }
+        guard canUseGPU else { return }
         // Whatever woke the view wants an answer at once, not at the drying rate.
         if preferredFramesPerSecond != 120 { preferredFramesPerSecond = 120 }
         lastActivity = CACurrentMediaTime()
@@ -1561,11 +1620,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard !inBackground, UIApplication.shared.applicationState != .background else {
+        guard canUseGPU else {
             isPaused = true
             return
         }
-        guard let renderer, renderer.width > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard let renderer, renderer.width > 0 else { return }
         let now = CACurrentMediaTime()
         var dt = lastFrame > 0 ? min(0.1, now - lastFrame) : 1.0 / 60.0
         #if DEBUG
@@ -1591,30 +1650,84 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             lastActivity = now
             if demo.isFinished { self.demo = nil }
         }
+
+        let frozenPlayback = player != nil && playbackPaused
+        var stampBounds: (min: SIMD2<Float>, max: SIMD2<Float>)?
+        var retiredBoxes: [PaperRenderer.Box] = []
+        let mergeStampBounds = { (bounds: (min: SIMD2<Float>, max: SIMD2<Float>)) in
+            if let cur = stampBounds {
+                stampBounds = (simd_min(cur.min, bounds.min), simd_max(cur.max, bounds.max))
+            } else {
+                stampBounds = bounds
+            }
+        }
+
+        let cb: MTLCommandBuffer
         if let player {
-            if !playbackPaused, !player.isFinished || player.clock < player.duration {
-                // The player ticks the engine itself, on its own clock.
-                let result = player.advance(dt: dt * playbackSpeed, engine: engine, renderer: renderer, now: now)
-                rubbedBoxes += result.rubbed
-                if result.cleared { needsFull = true }
-                lastActivity = now
-                lastInput = now
+            let playerRunning = !playbackPaused && (!player.isFinished || player.clock < player.duration)
+            let totalSim = playbackPaused ? 0 : dt * playbackSpeed
+            if totalSim > 0 && (playerRunning || renderer.isWet) {
+                let maxSlice = 7.0 / 240.0
+                let slices = max(1, Int((totalSim / maxSlice).rounded(.up)))
+                let sliceDT = totalSim / Double(slices)
+                var finalCB: MTLCommandBuffer?
+                for s in 0..<slices {
+                    playSimClock += sliceDT
+                    if !player.isFinished || player.clock < player.duration {
+                        let result = player.advance(dt: sliceDT, engine: engine, renderer: renderer, now: playSimClock)
+                        rubbedBoxes += result.rubbed
+                        if result.cleared { needsFull = true }
+                        lastActivity = now
+                        lastInput = now
+                    }
+                    guard let stepCB = renderer.queue.makeCommandBuffer() else { return }
+                    if let bounds = engine.withPendingStamps({ pending -> (min: SIMD2<Float>, max: SIMD2<Float>)? in
+                        guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
+                        let b = (min: pending.min, max: pending.max)
+                        renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: b, into: stepCB, now: playSimClock)
+                        return b
+                    }) {
+                        mergeStampBounds(bounds)
+                    }
+                    if !Perf.noSim {
+                        renderer.encodeSimulation(into: stepCB, dt: sliceDT, now: playSimClock)
+                        retiredBoxes += renderer.retiredRects
+                    }
+                    if s < slices - 1 {
+                        stepCB.commit()
+                    } else {
+                        finalCB = stepCB
+                    }
+                }
+                guard let built = finalCB else { return }
+                cb = built
+            } else {
+                guard let built = renderer.queue.makeCommandBuffer() else { return }
+                cb = built
             }
             if now - lastPlayheadSync > 0.1 || playbackPaused || player.clock >= player.duration {
                 lastPlayheadSync = now
                 syncPlayhead()
             }
-        } else if engine.isActive {
-            engine.tick(dt: Float(dt), now: uptime)
+        } else {
+            if engine.isActive {
+                engine.tick(dt: Float(dt), now: uptime)
+            }
+            guard let built = renderer.queue.makeCommandBuffer() else { return }
+            cb = built
+            if let bounds = engine.withPendingStamps({ pending -> (min: SIMD2<Float>, max: SIMD2<Float>)? in
+                guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
+                let b = (min: pending.min, max: pending.max)
+                renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: b, into: cb, now: now)
+                return b
+            }) {
+                mergeStampBounds(bounds)
+            }
+            if !Perf.noSim {
+                renderer.encodeSimulation(into: cb, dt: dt, now: now)
+                retiredBoxes += renderer.retiredRects
+            }
         }
-        let stampBounds = engine.withPendingStamps { pending -> (min: SIMD2<Float>, max: SIMD2<Float>)? in
-            guard !pending.contact.isEmpty || !pending.seep.isEmpty else { return nil }
-            let bounds = (min: pending.min, max: pending.max)
-            renderer.encodeStamps(contact: pending.contact, seep: pending.seep, bounds: bounds, into: cb, now: now)
-            return bounds
-        }
-        let simDT = player != nil ? (playbackPaused ? 0 : dt * playbackSpeed) : dt
-        if !Perf.noSim, simDT > 0 { renderer.encodeSimulation(into: cb, dt: simDT, now: now) }
         if let fallen = self.snow, !fallen.isLive { self.snow = nil }
         let snow = player == nil ? self.snow : nil
 
@@ -1643,10 +1756,10 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             if let b = stampBounds {
                 boxes.append((Int(b.min.x) - 24, Int(b.min.y) - 24, Int(b.max.x) + 24, Int(b.max.y) + 24))
             }
-            boxes += renderer.retiredRects
+            boxes += retiredBoxes
             boxes += rubbedBoxes
-            // Drying is slow to the eye: 15 to 20 times a second is plenty.
-            if frameCount % (preferredFramesPerSecond > 60 ? 6 : 2) == 0, !Perf.noDamp { boxes += renderer.wetRects }
+            // Drying is slow to the eye: 15 to 20 times a second is plenty; skip when playback is paused.
+            if !frozenPlayback, frameCount % (preferredFramesPerSecond > 60 ? 6 : 2) == 0, !Perf.noDamp { boxes += renderer.wetRects }
             if renderer.hover != drawnHover {
                 for h in [drawnHover, renderer.hover] where h.w > 0 {
                     let cx = Int(h.x * Float(renderer.width)), cy = Int(h.y * Float(renderer.height))
@@ -1660,7 +1773,7 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
             // Where the ink changed, the snow looks again at what it lies on. Wet ink creeps,
             // slowly: a few looks a second do.
             if let b = stampBounds { snow.inkChanged((Int(b.min.x) - 24, Int(b.min.y) - 24, Int(b.max.x) + 24, Int(b.max.y) + 24)) }
-            for box in rubbedBoxes + renderer.retiredRects { snow.inkChanged(box) }
+            for box in rubbedBoxes + retiredBoxes { snow.inkChanged(box) }
             if frameCount % 20 == 0 { for box in renderer.wetRects { snow.inkChanged(box) } }
             let r = sheetRect
             let kx = CGFloat(renderer.width) / max(r.width, 1), ky = CGFloat(renderer.height) / max(r.height, 1)
@@ -1715,11 +1828,11 @@ final class PaperCanvasView: MTKView, MTKViewDelegate {
         if let probe, let player, player.isFinished, player.clock >= player.duration, probe.loopFinished() { restart() }
         #endif
 
-        // Stop the display link once the ink has dried and nothing is moving.
-        if engine.isActive || renderer.isWet { lastActivity = now }
+        // Stop the display link once the ink has dried and nothing is moving (or while playback is paused).
+        if !frozenPlayback, (engine.isActive || renderer.isWet) { lastActivity = now }
         // Full rate only while the brush is down; drying ink does not need it.
         // Full rate while something is being moved by hand; drying alone gets by on 30.
-        var rate = engine.isActive || renderer.hover.w > 0 || now - lastInput < 0.3 ? 120 : 30
+        var rate = (!frozenPlayback && engine.isActive) || renderer.hover.w > 0 || now - lastInput < 0.3 ? 120 : 30
         if snow != nil {
             // Falling snow keeps the view drawing, at a rate that shows it falling smoothly.
             lastActivity = now
